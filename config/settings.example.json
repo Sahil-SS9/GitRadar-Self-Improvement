@@ -11,5 +11,11 @@
   },
   "trending": {
     "enrich_limit": 5
+  },
+  "enrich": {
+    "base_url": "https://llm.example.com/v1",
+    "model": "example-model",
+    "api_key_env": "EXAMPLE_API_KEY",
+    "audience": "a software developer"
   }
 }

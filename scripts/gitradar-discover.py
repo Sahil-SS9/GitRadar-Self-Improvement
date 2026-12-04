@@ -84,6 +84,18 @@ def _is_count(value):
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _is_env_name(value):
+    # A variable NAME, never a value: a pasted key fails this and is not echoed.
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is not None
+
+
+def _is_https_base_url(value):
+    if not isinstance(value, str):
+        return False
+    parts = urllib.parse.urlsplit(value)
+    return parts.scheme == "https" and bool(parts.hostname) and "@" not in parts.netloc
+
+
 Setting = collections.namedtuple("Setting", "check default wanted is_path", defaults=(False,))
 
 # dotted key -> Setting(check, default, what the value must be, is_path)
@@ -96,7 +108,20 @@ SETTING_SPECS = {
         _is_file_prefix, "gitradar", "letters, digits, dot, dash or underscore only"
     ),
     "trending.enrich_limit": Setting(_is_count, 5, "a whole number, 0 or more"),
+    # The hosted-model "why" line is off unless all three of these are set.
+    "enrich.base_url": Setting(_is_https_base_url, None, "an https URL without credentials"),
+    "enrich.model": Setting(_is_text, None, "a non-empty string"),
+    "enrich.api_key_env": Setting(
+        _is_env_name, None, "the NAME of an environment variable (letters, digits, underscore), not the key itself"
+    ),
+    "enrich.audience": Setting(_is_text, "a software developer", "a non-empty string"),
 }
+
+# A value here may be a pasted secret or hold credentials, so it is never echoed back.
+SECRET_SHAPED = {"enrich.api_key_env", "enrich.base_url"}
+
+# Settings that only make sense as a set: all of them or none.
+SETTING_GROUPS = (("enrich.base_url", "enrich.model", "enrich.api_key_env"),)
 
 _SETTING_SECTIONS = {
     ".".join(key.split(".")[:depth])
@@ -144,12 +169,18 @@ def load_settings(path):
             continue
         spec = SETTING_SPECS[dotted]
         if not spec.check(value):
-            problems.append(f'"{dotted}" must be {spec.wanted}, got {json.dumps(value)}')
+            shown = "(not shown)" if dotted in SECRET_SHAPED else json.dumps(value)
+            problems.append(f'"{dotted}" must be {spec.wanted}, got {shown}')
         elif spec.is_path:
             here = os.path.dirname(os.path.abspath(path))
             values[dotted] = os.path.normpath(os.path.join(here, os.path.expanduser(value)))
         else:
             values[dotted] = value
+    for group in SETTING_GROUPS:
+        given = [key for key in group if values[key] is not None]
+        if given and len(given) != len(group):
+            absent = ", ".join(key for key in group if values[key] is None)
+            problems.append(f"{', '.join(group)} must be set together; missing: {absent}")
     if problems:
         raise SettingsError(
             f"{path} has {len(problems)} problem(s):\n" + "\n".join(f"  - {line}" for line in problems)
@@ -175,6 +206,10 @@ except SettingsError as _settings_error:
 
 USER_AGENT = SETTINGS["http.user_agent"]
 TRENDING_ENRICH_LIMIT = SETTINGS["trending.enrich_limit"]  # bounded: at most this many lookups per run
+ENRICH_BASE_URL = SETTINGS["enrich.base_url"]
+ENRICH_MODEL = SETTINGS["enrich.model"]
+ENRICH_KEY_ENV = SETTINGS["enrich.api_key_env"]
+ENRICH_AUDIENCE = SETTINGS["enrich.audience"]
 
 # ── Data Paths ──────────────────────────────────────────────────────
 
@@ -990,6 +1025,51 @@ def enrich_trending_metadata(repos, limit=None):
     for repo in pending[cap:]:
         repo["metadata_status"] = "deferred"
     return repos
+
+def enrich_why(picks):
+    if not picks:
+        return
+    api_key = os.getenv(ENRICH_KEY_ENV) if ENRICH_KEY_ENV and ENRICH_BASE_URL and ENRICH_MODEL else None
+    if not api_key:
+        return
+    listing = "\n".join(
+        f"- {r['full_name']} ★{display_stars(r)} {r.get('language','')}: {r.get('description','')[:120]}"
+        for r in picks[:10]
+    )
+    prompt = (
+        f"You triage new GitHub repos for {ENRICH_AUDIENCE}. For each repo below, "
+        "write ONE concrete sentence (max 22 words) on why it matters or what is worth "
+        "taking from it. Be specific to the repo, not generic. No marketing fluff.\n\n"
+        f"{listing}\n\n"
+        'Reply with ONLY a JSON object mapping each repo full_name to its sentence, '
+        'e.g. {"owner/repo": "..."}.'
+    )
+    payload = json.dumps({
+        "model": ENRICH_MODEL,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.3,
+        "stream": False,
+    }).encode()
+    req = urllib.request.Request(f"{ENRICH_BASE_URL}/chat/completions", data=payload)
+    req.add_header("Authorization", f"Bearer {api_key}")
+    req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            data = json.loads(resp.read().decode())
+        content = data["choices"][0]["message"]["content"]
+        match = re.search(r"\{.*\}", content, re.DOTALL)
+        mapping = json.loads(match.group(0) if match else content)
+    except Exception as e:
+        print(f"ENRICH: failed, keeping deterministic text ({str(e).replace(api_key, '***')})", file=sys.stderr)
+        return
+    enriched = 0
+    for r in picks:
+        line = mapping.get(r["full_name"])
+        if isinstance(line, str) and line.strip():
+            r["why"] = line.strip()
+            r["why_enriched"] = True
+            enriched += 1
+    print(f"ENRICH: {enriched}/{len(picks)} top picks enriched", file=sys.stderr)
 
 # ── Repo Data ───────────────────────────────────────────────────────
 
