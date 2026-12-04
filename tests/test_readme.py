@@ -69,6 +69,15 @@ class ReadmeClaimsTests(unittest.TestCase):
         flat = " ".join(README.split()).lower()
         self.assertIn("a refused search no longer stops the run", flat)
 
+    def test_the_refusal_change_says_when_stopping_comes_back_in_words_a_user_can_use(self):
+        flat = " ".join(README.split()).lower()
+        self.assertIn("until stopping returns in a later release", flat)
+
+    def test_the_readme_uses_no_words_from_the_project_plan(self):
+        """A user cannot know what 'the next stage' or a checkpoint code means."""
+        hits = re.findall(r"(?i)\b(stages?|checkpoints?|cp\d|s[0-9]-cp\d|milestone)\b", README)
+        self.assertEqual(hits, [])
+
     def test_dry_run_and_the_settings_flag_are_documented(self):
         self.assertIn("DRY_RUN=1", README)
         self.assertIn("--settings", README)

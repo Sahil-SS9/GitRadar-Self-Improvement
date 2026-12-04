@@ -324,7 +324,7 @@ python3 -m unittest discover -s tests -v
 
 This release joins the community script and the one used in production into a single codebase. Here is what you would notice.
 
-- **A refused search no longer stops the run.** Until stopping returns in the next stage, a refused search (a rate limit, say) does not end the run: every remaining query is still tried, the refusal is recorded, and the run is marked partial.
+- **A refused search no longer stops the run.** Until stopping returns in a later release, a refused search (a rate limit, say) does not end the run: every remaining query is still tried, the refusal is recorded, and the run is marked partial.
 - **Settings file.** `--settings PATH` reads one JSON file; a mistake in it stops the run before any request or write (see Settings).
 - **`DRY_RUN=1`** is honoured by the script and the weekly wrapper: one line, then stop.
 - **Reports.** Each run writes an HTML report and a repos list into `output/<date>/`, a per-mode copy of the result, and a fuller manifest and commit pointer. `data/discoveries.json` is now a compatibility copy, written only by a complete run, and the reader follows the pointer to the per-mode file.

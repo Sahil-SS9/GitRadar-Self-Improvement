@@ -295,7 +295,7 @@ class GitRadarDiscoverTests(unittest.TestCase):
     # S0-CP2 (difference L1, review note 2): search no longer returns the -1
     # sentinel, so the collectors no longer stop after a refused search. The two
     # tests below pin the old behaviour and are kept as expected failures, so the
-    # loss stays visible: Stage 1 restores stopping (using the typed outcome, not
+    # loss stays visible: a later release restores stopping (using the typed outcome, not
     # -1), and an "unexpected success" here is the signal to rewrite them.
     @unittest.expectedFailure
     def test_collect_daily_stops_after_rate_limit_sentinel(self):
