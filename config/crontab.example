@@ -2,7 +2,15 @@
 # To use with cron or systemd timers
 
 # Run discovery every day at 08:30 UTC
-30 8 * * * cd /path/to/gitradar-community && python3 scripts/github-radar-discover.py >> logs/discoveries.log 2>&1
+30 8 * * * cd /path/to/gitradar-community && python3 scripts/gitradar-discover.py >> logs/discoveries.log 2>&1
+
+# Weekly full re-evaluation, Mondays at 09:30 UTC
+30 9 * * 1 cd /path/to/gitradar-community && scripts/gitradar-weekly.sh >> logs/weekly.log 2>&1
+
+# With a settings file (copy config/settings.example.json and edit it). A mistake in
+# the file stops the run before it makes any request or writes anything.
+# 30 8 * * * cd /path/to/gitradar-community && python3 scripts/gitradar-discover.py --settings config/settings.json >> logs/discoveries.log 2>&1
+# 30 9 * * 1 cd /path/to/gitradar-community && scripts/gitradar-weekly.sh --settings config/settings.json >> logs/weekly.log 2>&1
 
 # Optional: Run weekly upstream check (if you maintain a wiki of repos)
 # 0 10 * * 1 cd /path/to/gitradar-community && python3 scripts/upstream-monitor.py >> logs/upstream.log 2>&1
