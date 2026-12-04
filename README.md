@@ -39,7 +39,7 @@ Runs as a lightweight new-find scan:
 1. **Collection**: Queries GitHub Search API with 13 query templates (language + topic-specific), deduplicates against cache (14-day TTL). Scrapes GitHub Trending (daily + weekly pages) as a primary source alongside API queries.
 2. **Rate Limiting**: Proper 30 req/min throttle via `wait_for_rate_limit()` — no ad-hoc sleeps.
 3. **Filtering**: Applies rule-based noise filters (awesome lists, tutorials, dead repos, non-code, spam patterns).
-4. **Self-Tuning**: Analyzes recent signal quality and adjusts threshold (tighten on high noise, ease on good signal).
+4. **Self-Tuning**: Analyzes recent signal quality and moves the star threshold one step at a time (raised on high noise or very low signal, lowered on good signal or low noise).
 5. **Output**: `data/discoveries.json` with full stats + a human-readable summary to stdout.
 
 ### Weekly Mode (`--mode weekly`)
@@ -224,16 +224,21 @@ The `mode` field in the output tells you whether it was a daily or weekly run, s
 
 ## Self-Tuning Explained
 
-GitRadar learns from its own performance to keep the signal clean:
+GitRadar learns from its own performance to keep the signal clean. After each run it looks at the recent runs and moves the star threshold by one step (25). The rules are checked in this order, and the first one that applies wins:
 
-- **Noise > 40% for 3 consecutive runs** → Star threshold increases by 25 (tighten)
-- **Signal > 60% AND Noise < 20% for 3 consecutive runs** → Star threshold decreases by 25 (ease)
-- **Signal < 10% for 5 consecutive runs** → Aggressive increase (threshold +50)
-- **Otherwise** → No change (hold)
+1. **Noise at least 40% for 3 runs in a row** → raise the threshold by 25.
+2. **Signal below 10% for 5 runs in a row** → raise the threshold by 25.
+3. **Signal at least 60% for 3 runs in a row** → lower the threshold by 25.
+4. **Noise below 20% for 3 runs in a row** → lower the threshold by 25.
+5. **Otherwise** → hold.
+
+The threshold stays between 25 and 500. When a rule wants to move it past either end, the log says `AT LIMIT` and the threshold is unchanged; it never reports a move that did not happen.
+
+A run whose GitHub search failed (no token, an expired token, a refused or rate-limited request, a timeout) is not counted as an observation: it is logged as `SKIP` and the threshold is left alone, and earlier failed runs are ignored when deciding.
 
 The threshold also sets how strict the searches are: each query asks for at least three quarters of the threshold in stars, and never less than the minimum written into its own template.
 
-All tuning decisions are logged in the discovery output and saved to `thresholds.json` for inspection.
+All tuning decisions are logged in the discovery output and saved to `thresholds.json` for inspection (the last 30 are kept).
 
 Default threshold: 75. Range: 25-500.
 

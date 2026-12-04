@@ -381,12 +381,17 @@ class R4Acquisition(unittest.TestCase):
         self.assertEqual(updated["star_threshold"], 75)
         self.assertTrue(actions[0].startswith("SKIP"), actions)
 
-    def test_public_plus_50_branch_preserved(self):
+    # Changed at S0-CP2 (difference F2: the other copy's tuner rules win). This
+    # test used to be named for the old tuner's "+50" branch and expected a
+    # double step on very low signal (75 -> 125). The rules now step once
+    # (75 -> 100). Same scenario, same exact-equality check; only the expected
+    # number and the name changed.
+    def test_sustained_very_low_signal_raises_the_threshold_by_one_step(self):
         self.d.save_thresholds(dict(self.d.DEFAULT_THRESHOLDS, star_threshold=75))
         prior = [{"noise_rate_pct": 0.0, "signal_rate_pct": 0.0}] * 5
         with mock.patch.object(self.d, "load_metrics", return_value=list(prior)):
             updated, actions, committed = self.d.tune_and_publish(0.0, 0.0, self.d.ACQ_OK)
-        self.assertEqual(updated["star_threshold"], 125, actions)
+        self.assertEqual(updated["star_threshold"], 100, actions)
 
 
 class R4PersistedHistory(unittest.TestCase):
@@ -410,7 +415,8 @@ class R4PersistedHistory(unittest.TestCase):
         legacy = [{"noise_rate_pct": 0.0, "signal_rate_pct": 0.0}] * 5
         with mock.patch.object(self.d, "load_metrics", return_value=list(legacy)):
             updated, actions, _ = self.d.tune_and_publish(0.0, 0.0, self.d.ACQ_OK)
-        self.assertEqual(updated["star_threshold"], 125,
+        # Was 125 under the old tuner's double step; the new rules step once (F2).
+        self.assertEqual(updated["star_threshold"], 100,
                          "legacy history was wrongly excluded")
 
     def test_reset_happens_on_every_main_invocation(self):

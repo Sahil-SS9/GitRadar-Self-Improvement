@@ -678,80 +678,119 @@ def _adjust_threshold(thresholds, direction, step_multiplier=1):
 
 
 def self_tune(thresholds, noise_rate_pct, signal_rate_pct, acquisition_outcome=None):
-    """
-    Read recent metrics and adjust thresholds based on signal quality.
-    Returns (updated_thresholds, tuning_actions_log) where tuning_actions_log
-    is a list of human-readable strings describing what changed.
-    """
-    # Eligibility: a run whose acquisition was not clean is not an
-    # observation. An outage produces 0% signal, which used to be fed to the
-    # controller as if the query policy had genuinely failed.
-    if acquisition_outcome not in (None, ACQ_OK):
-        return thresholds, [
-            f"SKIP: acquisition {acquisition_outcome} — not tuning from an "
-            f"incomplete scan (star_threshold stays at {thresholds['star_threshold']})"
-        ]
+    """Adjust the star threshold from signal quality.
 
+    A run whose acquisition failed is not an observation: an outage that
+    yields zero repos produced signal_rate 0% and used to steer the tuner
+    as if the query policy had genuinely gone bad. Such runs are recorded
+    as SKIP and leave the threshold untouched.
+    """
     actions = []
+    if acquisition_outcome not in (None, ACQ_OK):
+        actions.append(
+            f"SKIP: acquisition {acquisition_outcome} — not tuning from an "
+            f"incomplete scan (star_threshold stays at "
+            f"{thresholds['star_threshold']})"
+        )
+        return thresholds, actions
     metrics = load_metrics()
-
-    # Only genuine observations may inform the controller. Rows explicitly
-    # marked ineligible (failed/partial acquisition) are skipped so a bad run
-    # cannot shift a later decision. Legacy rows predate the marker and are
-    # treated as eligible — documented, and never rewritten.
-    eligible = [m for m in metrics if m.get("observation_eligible", True) is not False]
-    recent = eligible[-METRICS_LOOKBACK_DAYS:] if len(eligible) >= METRICS_LOOKBACK_DAYS else eligible
     today = {
         "noise_rate_pct": noise_rate_pct,
         "signal_rate_pct": signal_rate_pct,
         "observation_eligible": acquisition_outcome in (None, ACQ_OK),
         "acquisition_outcome": acquisition_outcome,
     }
+    # Only genuine observations may inform the controller. Rows explicitly
+    # marked ineligible (failed/partial acquisition) are excluded so a bad
+    # run cannot shift a later decision. Legacy rows predate the marker and
+    # have no recorded status; they are treated as eligible, which is the
+    # documented interpretation and is never written back or rewritten.
+    eligible = [m for m in metrics if m.get("observation_eligible", True) is not False]
+    recent = eligible[-METRICS_LOOKBACK_DAYS:] if len(eligible) >= METRICS_LOOKBACK_DAYS else eligible
     window = list(recent) + [today]
-
     if len(window) < 2:
         return thresholds, ["Not enough data to tune (need 2+ runs)"]
+    high_noise_consecutive = 0
+    good_signal_consecutive = 0
+    low_signal_consecutive = 0
+    low_noise_consecutive = 0
+    for entry in window:
+        nr = entry.get("noise_rate_pct", 0)
+        sr = entry.get("signal_rate_pct", 0)
+        if nr >= thresholds["noise_high_threshold_pct"]:
+            high_noise_consecutive += 1
+        else:
+            high_noise_consecutive = 0
+        if sr >= thresholds["signal_high_threshold_pct"]:
+            good_signal_consecutive += 1
+        else:
+            good_signal_consecutive = 0
+        if sr < thresholds["signal_low_threshold_pct"]:
+            low_signal_consecutive += 1
+        else:
+            low_signal_consecutive = 0
+        if nr < thresholds["noise_low_threshold_pct"]:
+            low_noise_consecutive += 1
+        else:
+            low_noise_consecutive = 0
 
-    hnoise, gsignal, lsig, lnoise = _count_consecutive(window, thresholds)
-    star_changed = False
+    adj = thresholds["star_adjust_step"]
+    limit_high = thresholds["max_star_threshold"]
+    limit_low = thresholds["min_star_threshold"]
+    st = thresholds["star_threshold"]
 
-    # Rule 1: Sustained high noise → tighten
-    if hnoise >= thresholds["consecutive_noise_high_days"]:
-        old, new, changed = _adjust_threshold(thresholds, "tighten")
-        if changed:
-            star_changed = True
-            actions.append(f"TIGHTEN: noise >{thresholds['noise_high_threshold_pct']}% for {hnoise}d — star_threshold {old} → {new}")
+    # Decide a target, then report what actually happened. A bound that is
+    # already at its limit must not claim to have moved: the previous code
+    # logged "LOWER ... → 25" on every run while the setting stayed at 25,
+    # which made a saturated tuner look like it was still adapting.
+    st_before = st
+    desired = st
+    direction = None
+    reason = None
+    if high_noise_consecutive >= thresholds["consecutive_noise_high_days"]:
+        desired = min(st + adj, limit_high)
+        direction, reason = "RAISE", f"noise {noise_rate_pct}% for {high_noise_consecutive}d"
+    elif low_signal_consecutive >= thresholds["consecutive_signal_low_days"]:
+        desired = min(st + adj, limit_high)
+        direction, reason = "RAISE", f"signal {signal_rate_pct}% for {low_signal_consecutive}d"
+    elif good_signal_consecutive >= thresholds["consecutive_signal_good_days"]:
+        desired = max(st - adj, limit_low)
+        direction, reason = "LOWER", f"signal {signal_rate_pct}% for {good_signal_consecutive}d"
+    elif low_noise_consecutive >= thresholds["consecutive_noise_high_days"]:
+        desired = max(st - adj, limit_low)
+        direction, reason = "LOWER", f"noise {noise_rate_pct}% for {low_noise_consecutive}d"
 
-    # Rule 2: Sustained good signal + low noise → ease
-    elif gsignal >= thresholds["consecutive_signal_good_days"] and lnoise >= thresholds["consecutive_signal_good_days"]:
-        old, new, changed = _adjust_threshold(thresholds, "ease")
-        if changed:
-            star_changed = True
-            actions.append(f"EASE: signal >{thresholds['signal_high_threshold_pct']}%, noise <{thresholds['noise_low_threshold_pct']}% for {gsignal}d — star_threshold {old} → {new}")
+    if direction is None:
+        actions.append(
+            f"HOLD: noise {noise_rate_pct}%, signal {signal_rate_pct}% — "
+            f"star_threshold stays at {st_before}"
+        )
+    elif desired == st_before:
+        # The bound is already reached: report that, rather than announcing a
+        # move that did not happen.
+        bound = limit_high if direction == "RAISE" else limit_low
+        actions.append(
+            f"AT LIMIT: wanted to {direction.lower()} on {reason} — "
+            f"star_threshold unchanged at {st_before} (bound {bound})"
+        )
+    else:
+        st = desired
+        actions.append(f"{direction}: {reason} — star_threshold {st_before} → {st}")
 
-    # Rule 3: Sustained very low signal → aggressive tighten
-    elif lsig >= thresholds["consecutive_signal_low_days"]:
-        old, new, changed = _adjust_threshold(thresholds, "tighten", 2)
-        if changed:
-            star_changed = True
-            actions.append(f"AGGRESSIVE TIGHTEN: signal <{thresholds['signal_low_threshold_pct']}% for {lsig}d — star_threshold {old} → {new}")
-
-    if not star_changed:
-        actions.append(f"HOLD: noise {noise_rate_pct:.1f}%, signal {signal_rate_pct:.1f}% — thresholds unchanged")
-
-    # Record tuning event
-    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    thresholds.setdefault("history", []).append({
-        "tuned_at": now,
+    thresholds["star_threshold"] = st
+    hist = thresholds.get("history", [])
+    hist.append({
+        "tuned_at": datetime.now(timezone.utc).isoformat(),
         "noise_rate_pct": noise_rate_pct,
         "signal_rate_pct": signal_rate_pct,
-        "star_threshold": thresholds["star_threshold"],
+        "star_threshold": st,
+        "star_threshold_before": st_before,
+        "star_threshold_after": st,
+        "changed": st != st_before,
         "actions": list(actions),
     })
-    if len(thresholds["history"]) > 90:
-        thresholds["history"] = thresholds["history"][-90:]
-    thresholds["last_tuned"] = now
-
+    thresholds["history"] = hist[-30:]
+    thresholds["last_tuned"] = datetime.now(timezone.utc).isoformat()
     return thresholds, actions
 
 
