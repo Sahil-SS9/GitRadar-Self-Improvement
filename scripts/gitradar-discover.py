@@ -98,6 +98,13 @@ def _is_word_list(value):
     )
 
 
+SCORING_ENGINES = ("stack", "keywords")
+
+
+def _is_scoring_engine(value):
+    return isinstance(value, str) and value in SCORING_ENGINES
+
+
 def _is_env_name(value):
     # A variable NAME, never a value: a pasted key fails this and is not echoed.
     return isinstance(value, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is not None
@@ -140,6 +147,9 @@ SETTING_SPECS = {
         ["python", "typescript", "rust", "cli", "tui", "terminal", "proxy", "filter", "automation"],
         "a list of distinct lowercase words (no blanks)",
     ),
+    # Which scorer ranks the repos: "stack" reads config/stack.json (falling back to the
+    # keyword rules if it cannot load); "keywords" always uses the keyword rules below.
+    "scoring.engine": Setting(_is_scoring_engine, "stack", 'one of "stack" or "keywords"'),
     "scoring.weights.high": Setting(_is_score, 20, "a whole number from 0 to 100"),
     "scoring.weights.generic": Setting(_is_score, 5, "a whole number from 0 to 100"),
     "scoring.weights.signal_floor": Setting(_is_score, 20, "a whole number from 0 to 100"),
@@ -264,6 +274,7 @@ ENRICH_BASE_URL = SETTINGS["enrich.base_url"]
 ENRICH_MODEL = SETTINGS["enrich.model"]
 ENRICH_KEY_ENV = SETTINGS["enrich.api_key_env"]
 ENRICH_AUDIENCE = SETTINGS["enrich.audience"]
+SCORING_ENGINE = SETTINGS["scoring.engine"]
 RELEVANCE_HIGH = list(SETTINGS["scoring.relevance_words.high"])
 RELEVANCE_GENERIC = list(SETTINGS["scoring.relevance_words.generic"])
 RELEVANCE_HIGH_WEIGHT = SETTINGS["scoring.weights.high"]
@@ -1645,44 +1656,58 @@ def outcome_summary():
 
 
 def score_repo(repo):
-    """Compute a 0-100 relevance score for a repo. Higher is more interesting."""
     stars = parse_star_count(repo)
-    # Log-scaled star score: 0 stars → 20, 2000 stars → 100
     star_score = min(100.0, 20 + 80 * math.log10(stars + 1) / math.log10(2000))
-
-    # Generic keyword relevance
-    text_blob = (
-        f"{repo.get('description', '')} "
-        f"{' '.join(repo.get('topics', []))} "
-        f"{repo.get('language', '')}"
-    ).lower()
-    relevance_hits = sum(1 for kw in RELEVANCE_KEYWORDS if kw in text_blob)
-    relevance_score = min(100, relevance_hits * RELEVANCE_WEIGHT)
-
-    # Freshness: decays 10 pts per day since last push
+    text_blob = f"{repo.get('description', '')} {' '.join(repo.get('topics', []))} {repo.get('language', '')}".lower()
+    high_hits = sum(1 for kw in RELEVANCE_HIGH if kw in text_blob)
+    generic_hits = sum(1 for kw in RELEVANCE_GENERIC if kw in text_blob)
+    relevance_score = min(100, high_hits * RELEVANCE_HIGH_WEIGHT + generic_hits * RELEVANCE_GENERIC_WEIGHT)
     try:
         pushed = datetime.fromisoformat(repo.get("pushed_at", "").replace("Z", "+00:00"))
         days_since_push = (datetime.now(timezone.utc) - pushed).days
         freshness_score = max(0, 100 - days_since_push * 10)
     except (ValueError, TypeError):
         freshness_score = 50
-
-    # Activity: how recent the repo was created
     try:
         created = datetime.fromisoformat(repo.get("created_at", "").replace("Z", "+00:00"))
         age_days = (datetime.now(timezone.utc) - created).days
         active_score = 100 if age_days < 30 else (80 if age_days < 90 else 50)
     except (ValueError, TypeError):
         active_score = 50
+    score = round(star_score * 0.4 + relevance_score * 0.3 + freshness_score * 0.2 + active_score * 0.1, 1)
+    on_mission = bool(repo.get("description", "").strip()) and relevance_score >= RELEVANCE_SIGNAL_FLOOR
+    classification, why = "INSPIRATION", "Moderate signal: worth noting for future reference."
+    if score >= CLASSIFY_HIGH:
+        if any(kw in text_blob for kw in CLASSIFY_TOOLING_WORDS):
+            classification, why = "PLUGIN/SKILL", CLASSIFY_REASON_TOOLING
+        elif any(kw in text_blob for kw in CLASSIFY_PRODUCT_WORDS):
+            classification, why = "FORK/PRODUCT", CLASSIFY_REASON_PRODUCT
+        elif any(kw in text_blob for kw in CLASSIFY_TOOL_WORDS):
+            classification, why = "ADOPT", CLASSIFY_REASON_TOOL
+        elif on_mission:
+            classification, why = "EXTRACT", "On-mission high-signal repo: extract concept or pattern."
+        else:
+            classification, why = "INSPIRATION", "High score but off-mission: worth noting for future reference."
+    elif score >= CLASSIFY_EXTRACT:
+        if any(kw in text_blob for kw in CLASSIFY_TOOLING_WORDS):
+            classification, why = "PLUGIN/SKILL", CLASSIFY_REASON_TOOLING
+        elif on_mission:
+            classification, why = "EXTRACT", "On-mission repo: worth extracting concepts or patterns."
+        else:
+            classification, why = "INSPIRATION", "Mid-score but off-mission: file for reference."
+    elif relevance_score >= RELEVANCE_FLOOR:
+        classification, why = "INSPIRATION", "Low score but relevant: file for reference."
+    if relevance_score < RELEVANCE_FLOOR and classification != "NOISE":
+        classification, why = "INSPIRATION", "High-star but off-mission: demoted from higher classification."
+    return score, classification, why
 
-    score = round(
-        star_score * 0.4
-        + relevance_score * 0.3
-        + freshness_score * 0.2
-        + active_score * 0.1,
-        1,
-    )
-    return score
+def classify_all(repos):
+    for r in repos:
+        score, classification, why = score_repo(r)
+        r["score"] = score
+        r["classification"] = classification
+        r["why"] = why
+    return sorted(repos, key=lambda x: x.get("score", 0), reverse=True)
 
 
 # ── Scoring ─────────────────────────────────────────────────────────
@@ -1743,11 +1768,16 @@ def score_all(repos):
     """Score, classify and explain every repo, then sort by score descending.
 
     Uses the documented config/stack.json preferences through
-    gitradar-score.py so the configured stack actually shapes the output.
+    gitradar-score.py so the configured stack actually shapes the output,
+    unless the settings choose the keyword scorer (scoring.engine).
     The rationale is deterministic — it states the score and label — and is
     kept separate from any optional prose so rewriting wording cannot erase
     why a label was assigned.
     """
+    if SCORING_ENGINE == "keywords":
+        # Chosen in the settings: the keyword rules only, and the stack scorer is never loaded.
+        return classify_all(repos)
+
     module = _load_score_module()
     stack = None
     if module is not None:
@@ -1762,12 +1792,12 @@ def score_all(repos):
         if module is not None:
             score = round(module.compute_score(r, stack), 2)
             label = module.classify_repo(score)
+            reason = CLASSIFICATION_REASONS.get(label, "")
         else:
-            score = score_repo(r)
-            label = classify_score(score)
+            score, label, reason = score_repo(r)
         r["score"] = score
         r["classification"] = label
-        r["why"] = f"{CLASSIFICATION_REASONS.get(label, '')} (score {score}, {label})"
+        r["why"] = f"{reason} (score {score}, {label})"
         r["score_source"] = "config/stack.json" if module is not None else "builtin-keywords"
         scored.append(r)
 

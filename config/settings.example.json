@@ -19,6 +19,7 @@
     "audience": "a software developer"
   },
   "scoring": {
+    "engine": "stack",
     "relevance_words": {
       "high": [
         "mcp server",

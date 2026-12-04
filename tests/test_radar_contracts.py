@@ -181,5 +181,14 @@ def test_recheck_separates_not_queried_from_unavailable(radar, monkeypatch):
     assert out["checked"] == 0
 
 
+def test_unknown_metadata_scores_without_crashing(radar):
+    row = {"full_name": "acme/unknown", "description": "", "stars": None, "forks": None,
+           "language": "", "topics": [], "created_at": "", "pushed_at": "",
+           "open_issues": None, "license": "", "html_url": "", "source": "trending",
+           "metadata_status": "unavailable"}
+    scored = radar.classify_all([row])[0]
+    assert "score" in scored and "classification" in scored
+
+
 def load_tests(loader, tests, pattern):
     return pytest.suite(globals())
