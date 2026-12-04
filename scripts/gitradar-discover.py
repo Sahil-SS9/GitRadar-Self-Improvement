@@ -66,7 +66,10 @@ if "--help" in sys.argv or "-h" in sys.argv:
     print()
     print("Outputs:")
     print("  - Clean human-readable summary to stdout")
-    print("  - data/discoveries.json — full structured results")
+    print("  - discoveries.json (full structured results), cache and history, in the data folder:")
+    print("    data/ beside scripts/, unless paths.data_dir is set in the settings file")
+    print("  - HTML report, repos list and run records, in <output folder>/<date>/:")
+    print("    output/ beside scripts/, unless paths.output_dir is set in the settings file")
     sys.exit(0)
 
 # ── Settings ─────────────────────────────────────────────────────────
@@ -2456,7 +2459,7 @@ def build_text_summary(repos, stats, extra_stats, filter_reasons=None):
         lines.append("")
 
     lines.append(
-        f"Full results: data/discoveries.json ({stats['after_dedup']} repos)"
+        f"Full results: {os.path.normpath(OUTPUT_FILE)} ({stats['after_dedup']} repos)"
     )
     return "\n".join(lines)
 

@@ -124,5 +124,97 @@ class RunTests(SettingsCase):
             self.assertTrue(os.path.realpath(getattr(m, name)).startswith(root), name)
 
 
+class ReportPathTests(SettingsCase):
+    """The plain report's last line names the real file, wherever the data folder was moved to."""
+
+    def last_line(self, text):
+        return text.rstrip("\n").split("\n")[-1]
+
+    def stats(self, repos):
+        """The stats a run hands to the plain report (the keys it reads)."""
+        return {
+            "active_threshold": 75, "collection_queries": 1, "total_collected": repos, "after_filter": repos,
+            "after_dedup": repos, "scored": repos, "noise": 0, "signal_rate_pct": 100.0, "noise_rate_pct": 0.0,
+            "tuning_actions": [],
+        }
+
+    def test_the_last_line_names_the_real_path_of_the_shared_discoveries_file(self):
+        m = self.load()
+        out, _ = RunTests.run_main(self, m, [RunTests.item(self, "acme/a")])
+        self.assertEqual(self.last_line(out), f"Full results: {os.path.normpath(m.OUTPUT_FILE)} (1 repos)")
+
+    def test_the_path_follows_the_data_folder_and_is_not_written_into_the_text(self):
+        m = self.load()
+        moved = os.path.join(os.path.dirname(m.OUTPUT_FILE), "elsewhere", "discoveries.json")
+        m.OUTPUT_FILE = moved
+        text = m.build_text_summary([], self.stats(3), {})
+        self.assertEqual(self.last_line(text), f"Full results: {moved} (3 repos)")
+        self.assertNotIn("data/discoveries.json", text)
+
+    def test_the_path_is_normalised_so_it_has_no_dot_dot_in_it(self):
+        m = self.load()
+        m.OUTPUT_FILE = os.path.join(os.path.dirname(m.OUTPUT_FILE), "..", "data", "discoveries.json")
+        self.assertNotIn("..", self.last_line(m.build_text_summary([], self.stats(0), {})))
+
+    def test_a_default_install_names_a_path_that_ends_in_data_discoveries_json(self):
+        """The folder is wherever the script lives; the tail is what a user recognises."""
+        import subprocess, sys
+        from test_gitradar import ROOT
+        probe = (
+            "import os, sys, importlib.util as u\n"
+            "sys.argv = ['gitradar-discover.py']\n"
+            "spec = u.spec_from_file_location('g', %r)\n"
+            "m = u.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            "print(os.path.normpath(m.OUTPUT_FILE))\n" % str(ROOT / "scripts" / "gitradar-discover.py")
+        )
+        dead = "http://127.0.0.1:9"
+        env = dict(os.environ, https_proxy=dead, HTTPS_PROXY=dead, http_proxy=dead, HTTP_PROXY=dead)
+        done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip(), str(ROOT / "data" / "discoveries.json"))
+
+
+class HelpTextTests(SettingsCase):
+    """--help runs before the settings file is read (a broken file must not stop it), so it cannot name
+    the real folders; it names where they are by default and which setting moves them."""
+
+    def help_text(self):
+        import subprocess, sys
+        from test_gitradar import ROOT
+        dead = "http://127.0.0.1:9"
+        env = dict(os.environ, https_proxy=dead, HTTPS_PROXY=dead, http_proxy=dead, HTTP_PROXY=dead)
+        env.pop("DRY_RUN", None)
+        done = subprocess.run([sys.executable, str(ROOT / "scripts" / "gitradar-discover.py"), "--help"],
+                              capture_output=True, text=True, env=env, cwd=self.folder_for_cwd(), timeout=30)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return done.stdout
+
+    def folder_for_cwd(self):
+        import tempfile, shutil
+        folder = tempfile.mkdtemp(prefix="gitradar-help-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        return folder
+
+    def test_help_names_both_folders_and_the_settings_that_move_them(self):
+        text = self.help_text()
+        for needle in ("paths.data_dir", "paths.output_dir", "discoveries.json"):
+            self.assertIn(needle, text)
+
+    def test_help_does_not_claim_the_data_folder_is_fixed(self):
+        self.assertNotIn("- data/discoveries.json", self.help_text())
+
+    def test_help_still_lists_the_flags(self):
+        text = self.help_text()
+        for flag in ("--mode", "--settings"):
+            self.assertIn(flag, text)
+
+    def test_help_from_any_folder_leaves_nothing_behind(self):
+        import subprocess, sys
+        from test_gitradar import ROOT
+        cwd = self.folder_for_cwd()
+        subprocess.run([sys.executable, str(ROOT / "scripts" / "gitradar-discover.py"), "--help"], cwd=cwd, capture_output=True, timeout=30)
+        self.assertEqual(os.listdir(cwd), [])
+
+
 if __name__ == "__main__":
     unittest.main()
