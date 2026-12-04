@@ -20,6 +20,7 @@ v4.1.0 — Dual-mode, pushed_at tracking, trending as primary source.
 """
 
 import copy
+import difflib
 import hashlib
 import json
 import math
@@ -46,15 +47,112 @@ if "--mode" in sys.argv:
     if idx + 1 < len(sys.argv):
         MODE = sys.argv[idx + 1]
 if "--help" in sys.argv or "-h" in sys.argv:
-    print(f"Usage: {sys.argv[0]} [--mode daily|weekly]")
+    print(f"Usage: {sys.argv[0]} [--mode daily|weekly] [--settings PATH]")
     print()
     print("  --mode daily   (default) Lightweight new-find scan with cache dedup")
     print("  --mode weekly  Full re-evaluation: re-scans cached repos and flags new activity")
+    print("  --settings PATH  JSON file of operator settings (see config/settings.example.json)")
     print()
     print("Outputs:")
     print("  - Clean human-readable summary to stdout")
     print("  - data/discoveries.json — full structured results")
     sys.exit(0)
+
+# ── Settings ─────────────────────────────────────────────────────────
+#
+# Everything an operator may change lives in one JSON file, given with
+# ``--settings PATH``. The file is read and checked here, before any path is
+# created, request made or subprocess started: an unknown key or a bad value
+# stops the run with a message and exit code 2. Without the flag every
+# setting has the default below.
+
+
+class SettingsError(Exception):
+    """The settings file is unreadable, or holds an unknown key or bad value."""
+
+
+def _is_text(value):
+    return isinstance(value, str) and value.strip() != ""
+
+
+# dotted key -> (check, default, what the value must be)
+SETTING_SPECS = {
+    "http.user_agent": (_is_text, "GitRadar/1.0", "a non-empty string"),
+}
+
+_SETTING_SECTIONS = {
+    ".".join(key.split(".")[:depth])
+    for key in SETTING_SPECS
+    for depth in range(1, len(key.split(".")))
+}
+
+
+def _walk_settings(node, prefix=""):
+    """Yield (dotted key, value, is_known) for every entry of a settings object."""
+    for key, value in node.items():
+        dotted = prefix + str(key)
+        if dotted in SETTING_SPECS:
+            yield dotted, value, True
+        elif dotted in _SETTING_SECTIONS and isinstance(value, dict):
+            yield from _walk_settings(value, dotted + ".")
+        else:
+            yield dotted, value, False
+
+
+def load_settings(path):
+    """Return every setting (defaults filled in) from ``path``, or the defaults.
+
+    Raises SettingsError listing every problem found, not just the first.
+    """
+    values = {key: spec[1] for key, spec in SETTING_SPECS.items()}
+    if path is None:
+        return values
+    try:
+        with open(path, encoding="utf-8") as handle:
+            document = json.load(handle)
+    except OSError as exc:
+        raise SettingsError(f"cannot read {path}: {exc.strerror or exc}")
+    except ValueError as exc:
+        raise SettingsError(f"{path} is not valid JSON: {exc}")
+    if not isinstance(document, dict):
+        raise SettingsError(f"{path} must hold one JSON object at the top level")
+
+    problems = []
+    for dotted, value, known in _walk_settings(document):
+        if not known:
+            hint = difflib.get_close_matches(dotted, list(SETTING_SPECS), n=1)
+            suffix = f' (did you mean "{hint[0]}"?)' if hint else ""
+            problems.append(f'unknown setting "{dotted}"{suffix}')
+            continue
+        check, _default, wanted = SETTING_SPECS[dotted]
+        if check(value):
+            values[dotted] = value
+        else:
+            problems.append(f'"{dotted}" must be {wanted}, got {json.dumps(value)}')
+    if problems:
+        raise SettingsError(
+            f"{path} has {len(problems)} problem(s):\n" + "\n".join(f"  - {line}" for line in problems)
+        )
+    return values
+
+
+def _settings_path_from_argv():
+    if "--settings" not in sys.argv:
+        return None
+    index = sys.argv.index("--settings")
+    if index + 1 >= len(sys.argv) or sys.argv[index + 1].startswith("--"):
+        raise SettingsError("--settings needs a path to a JSON file")
+    return sys.argv[index + 1]
+
+
+try:
+    SETTINGS_PATH = _settings_path_from_argv()
+    SETTINGS = load_settings(SETTINGS_PATH)
+except SettingsError as _settings_error:
+    print(f"{os.path.basename(__file__)}: settings error: {_settings_error}", file=sys.stderr)
+    sys.exit(2)
+
+USER_AGENT = SETTINGS["http.user_agent"]
 
 # ── Data Paths ──────────────────────────────────────────────────────
 
@@ -725,7 +823,7 @@ def github_search(query, sort="stars", order="desc", per_page=100, page=1):
     req = urllib.request.Request(url)
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Accept", "application/vnd.github+json")
-    req.add_header("User-Agent", "GitRadar/1.0")
+    req.add_header("User-Agent", USER_AGENT)
 
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -762,7 +860,7 @@ def scrape_trending(url, label):
     results = []
     try:
         req = urllib.request.Request(url, headers={
-            "User-Agent": "GitRadar/1.0",
+            "User-Agent": USER_AGENT,
             "Accept": "text/html",
         })
         with urllib.request.urlopen(req, timeout=15) as resp:
@@ -1223,7 +1321,7 @@ def _repo_metadata(full_name, timeout=10):
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Accept", "application/vnd.github+json")
-    req.add_header("User-Agent", "GitRadar/1.0")
+    req.add_header("User-Agent", USER_AGENT)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode())
