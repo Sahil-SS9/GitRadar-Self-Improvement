@@ -1287,16 +1287,48 @@ def deduplicate(repos):
 CACHE_TTL_DAYS = 14  # repos expire from cache after 14 days, allowing re-discovery
 
 
+def _json_kind(value):
+    """What a parsed JSON value is, in words (used in warnings, never the value itself)."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true/false"
+    if isinstance(value, (int, float)):
+        return "a number"
+    if isinstance(value, str):
+        return "text"
+    if isinstance(value, list):
+        return "a list"
+    return "an object"
+
+
+def _cache_damaged(why):
+    """Report a cache file that cannot be used and start with an empty cache.
+
+    The cache only stops the same repos being listed every day, so a bad file
+    costs a day of repeats; it must not stop the run, and it must not be silent.
+    The warning says what was wrong and never repeats the file's content.
+    """
+    print(f"CACHE: {os.path.basename(CACHE_FILE)} is damaged ({why}); starting with an empty cache", file=sys.stderr)
+    return set(), {}
+
+
 def load_cache_v2():
     """
     Load cache with pushed_at tracking.
     Returns (active_set: set of repo names, pushed_map: {name: pushed_at}).
+    A cache file that is damaged in any way is reported on stderr and read as empty.
     """
     if not os.path.exists(CACHE_FILE):
         return set(), {}
     try:
         with open(CACHE_FILE, encoding="utf-8") as f:
             data = json.load(f)
+    except ValueError:  # not JSON, or not text at all
+        return _cache_damaged("not valid JSON")
+    if not isinstance(data, dict):
+        return _cache_damaged(f"expected a JSON object, found {_json_kind(data)}")
+    try:
         seen_data = data.get("seen", {})
         if isinstance(seen_data, list):
             # Old format: list of names — clear it (migrate to v2)
@@ -1331,7 +1363,8 @@ def load_cache_v2():
             if expired > 0:
                 print(f"CACHE: pruned {expired} expired entries (TTL={CACHE_TTL_DAYS}d), {len(active)} active", file=sys.stderr)
             return active, pushed_map
-    except (json.JSONDecodeError, KeyError):
+        return _cache_damaged(f'"seen" should be an object of repos, found {_json_kind(seen_data)}')
+    except KeyError:
         return set(), {}
 
 
