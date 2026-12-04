@@ -146,5 +146,228 @@ class EventFileTests(unittest.TestCase):
         self.assertIsNone(m.unpack_body({"body": None}))
 
 
+# ---- part 2: the clock, run ids and the login lookup -------------------------------------------------
+
+import datetime as _dt
+import os
+import subprocess
+import sys
+import time
+import uuid
+
+START = _dt.datetime(2026, 12, 4, 4, 31, 7, 250000, tzinfo=_dt.timezone.utc)
+
+
+class ClockHookTests(unittest.TestCase):
+    """Time moves only when the run waits: so a recorded run and its replays agree to the second."""
+
+    def setUp(self):
+        self.m = load_replay()
+        self.clock = self.m.VirtualClock(START)
+
+    def hooks(self, **kw):
+        return self.m.Hooks(self.clock, seed="s", **kw)
+
+    def test_the_clock_starts_at_the_recorded_moment_and_does_not_run_by_itself(self):
+        with self.hooks():
+            a = _dt.datetime.now(_dt.timezone.utc)
+            time.sleep(0)  # no wait, no movement
+            b = _dt.datetime.now(_dt.timezone.utc)
+        self.assertEqual(a, START)
+        self.assertEqual(b, START)
+
+    def test_a_sleep_does_not_wait_but_moves_the_clock_by_exactly_that_much(self):
+        real = time.monotonic
+        began = real()
+        with self.hooks():
+            time.sleep(3600.5)
+            moved = _dt.datetime.now(_dt.timezone.utc)
+        self.assertLess(real() - began, 2.0, "it really waited")
+        self.assertEqual(moved, START + _dt.timedelta(seconds=3600.5))
+
+    def test_a_negative_sleep_is_an_error_as_in_the_real_function(self):
+        with self.hooks():
+            with self.assertRaises(ValueError):
+                time.sleep(-1)
+
+    def test_every_way_of_reading_the_time_agrees(self):
+        with self.hooks():
+            time.sleep(10)
+            expected = START + _dt.timedelta(seconds=10)
+            self.assertEqual(time.time(), expected.timestamp())
+            self.assertEqual(time.time_ns(), int(expected.timestamp()) * 10**9 + expected.microsecond * 1000)
+            self.assertEqual(_dt.datetime.utcnow(), expected.replace(tzinfo=None))
+            self.assertEqual(_dt.datetime.now(), expected.replace(tzinfo=None))
+            self.assertEqual(_dt.datetime.today(), expected.replace(tzinfo=None))
+            self.assertEqual(_dt.date.today(), expected.date())
+            self.assertEqual(time.strftime("%Y-%m-%d %H%M%S"), "2026-12-04 043117")
+            self.assertEqual(time.localtime().tm_min, 31)
+            self.assertEqual(time.gmtime().tm_sec, 17)
+            self.assertEqual(time.ctime(), "Fri Dec  4 04:31:17 2026")
+
+    def test_a_given_time_is_still_formatted_as_given(self):
+        with self.hooks():
+            self.assertEqual(time.strftime("%Y", time.gmtime(0)), "1970")
+            self.assertEqual(time.gmtime(86400).tm_mday, 2)
+
+    def test_a_timezone_is_honoured(self):
+        tokyo = _dt.timezone(_dt.timedelta(hours=9))
+        with self.hooks():
+            self.assertEqual(_dt.datetime.now(tokyo), START)
+            self.assertEqual(_dt.datetime.now(tokyo).hour, 13)
+
+    def test_dates_read_back_from_text_work_and_do_arithmetic_with_the_clock(self):
+        with self.hooks():
+            then = _dt.datetime.fromisoformat("2026-11-20T00:00:00+00:00")
+            self.assertEqual((_dt.datetime.now(_dt.timezone.utc) - then).days, 14)
+            self.assertTrue(then < _dt.datetime.now(_dt.timezone.utc))
+            self.assertEqual((_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=14)).strftime("%Y-%m-%d"), "2026-11-20")
+
+    def test_the_local_zone_is_forced_to_utc_whatever_the_machine_uses(self):
+        before = os.environ.get("TZ")
+        os.environ["TZ"] = "Asia/Tokyo"
+        time.tzset()
+        try:
+            with self.hooks():
+                self.assertEqual(_dt.datetime.now().hour, 4)
+                self.assertEqual(time.localtime().tm_hour, 4)
+                self.assertEqual(os.environ["TZ"], "UTC")
+            self.assertEqual(os.environ["TZ"], "Asia/Tokyo", "the zone is put back")
+        finally:
+            if before is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = before
+            time.tzset()
+
+    def test_monotonic_time_moves_with_the_clock_and_never_starts_at_zero(self):
+        with self.hooks():
+            a = time.monotonic()
+            time.sleep(5)
+            b = time.perf_counter()
+            self.assertGreater(a, 0)
+            self.assertAlmostEqual(time.monotonic() - a, 5.0)
+            self.assertGreater(b, a)
+
+    def test_everything_is_put_back_on_exit_even_after_an_error(self):
+        real = (time.sleep, time.time, _dt.datetime, _dt.date, uuid.uuid4, subprocess.run)
+        with self.assertRaises(RuntimeError):
+            with self.hooks():
+                self.assertIsNot(time.sleep, real[0])
+                raise RuntimeError("boom")
+        self.assertEqual((time.sleep, time.time, _dt.datetime, _dt.date, uuid.uuid4, subprocess.run), real)
+
+    def test_hooks_cannot_be_nested_because_the_second_would_save_the_first_as_real(self):
+        with self.hooks():
+            with self.assertRaises(RuntimeError):
+                with self.hooks():
+                    pass
+
+    def test_sleeps_are_logged_in_order_with_their_length(self):
+        log = []
+        with self.hooks(log=log.append):
+            time.sleep(1.5)
+            time.sleep(0)
+            time.sleep(60.5)
+        self.assertEqual(log, [{"t": "sleep", "s": 1.5}, {"t": "sleep", "s": 0.0}, {"t": "sleep", "s": 60.5}])
+
+    def test_a_recording_run_really_waits_as_well_as_moving_the_clock(self):
+        waited = []
+        with self.hooks(real_sleep=waited.append):
+            time.sleep(2.0)
+            moved = _dt.datetime.now(_dt.timezone.utc)
+        self.assertEqual(waited, [2.0])
+        self.assertEqual(moved, START + _dt.timedelta(seconds=2))
+
+    def test_the_scripts_own_search_throttle_runs_on_this_clock(self):
+        """31 searches in a minute: the 31st waits for the first to age out, on the virtual clock."""
+        from test_gitradar import load_module
+        real = time.monotonic
+        began = real()
+        with self.hooks():
+            module = load_module("throttle_probe", "scripts/gitradar-discover.py")
+            self.assertEqual(module.DATE_STR, "2026-12-04", "the date the script reads at import is the recorded one")
+            for _ in range(31):
+                module.wait_for_rate_limit()
+        self.assertLess(real() - began, 5.0)
+        self.assertEqual(self.clock.elapsed, 60.5)
+
+
+class RunIdTests(unittest.TestCase):
+    def setUp(self):
+        self.m = load_replay()
+
+    def ids(self, seed, count=3):
+        with self.m.Hooks(self.m.VirtualClock(START), seed=seed):
+            return [uuid.uuid4() for _ in range(count)]
+
+    def test_the_same_seed_gives_the_same_ids_in_the_same_order(self):
+        self.assertEqual(self.ids("a"), self.ids("a"))
+
+    def test_different_seeds_and_different_positions_give_different_ids(self):
+        a = self.ids("a")
+        self.assertNotEqual(a, self.ids("b"))
+        self.assertEqual(len(set(a)), 3)
+
+    def test_ids_are_real_version_4_uuids_so_code_that_checks_them_still_works(self):
+        for value in self.ids("a"):
+            self.assertIsInstance(value, uuid.UUID)
+            self.assertEqual(value.version, 4)
+            self.assertEqual(len(value.hex), 32)
+
+
+class LoginHookTests(unittest.TestCase):
+    """The scripts take their token from `gh auth token`. A recording must not hold it; a replay must not need it."""
+
+    def setUp(self):
+        self.m = load_replay()
+        self.clock = self.m.VirtualClock(START)
+
+    def fail_if_real(self, *a, **k):
+        raise AssertionError("a real subprocess was started")
+
+    def test_replay_answers_the_login_lookup_with_a_stand_in_and_starts_nothing(self):
+        with self.m.Hooks(self.clock, seed="s", real_run=self.fail_if_real):
+            done = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=10)
+        self.assertEqual((done.returncode, done.stdout.strip(), done.stderr), (0, self.m.STAND_IN_TOKEN, ""))
+        self.assertFalse(self.m.STAND_IN_TOKEN.startswith(("gh", "github")), "must not look like a real token")
+        self.assertGreaterEqual(len(self.m.STAND_IN_TOKEN), self.m.MIN_SECRET_LENGTH, "long enough to be masked if it ever leaks")
+
+    def test_replay_gives_bytes_when_the_caller_asked_for_bytes(self):
+        with self.m.Hooks(self.clock, seed="s", real_run=self.fail_if_real):
+            done = subprocess.run(("gh", "auth", "token"), capture_output=True)
+        self.assertEqual(done.stdout, self.m.STAND_IN_TOKEN.encode() + b"\n")
+
+    def test_replay_repeats_a_login_that_had_failed(self):
+        with self.m.Hooks(self.clock, seed="s", real_run=self.fail_if_real, login_returncode=1):
+            done = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+
+    def test_any_other_command_is_passed_through_untouched(self):
+        with self.m.Hooks(self.clock, seed="s", real_run=lambda *a, **k: subprocess.CompletedProcess(a[0], 7, "x", "")):
+            done = subprocess.run(["not-gh", "auth", "token"])
+        self.assertEqual(done.returncode, 7)
+
+    def test_recording_runs_the_real_lookup_keeps_no_token_and_learns_it_to_mask_it(self):
+        token = "tok-from-a-real-login-9876"
+        redactor = self.m.Redactor()
+        log = []
+        real = lambda args, **kw: subprocess.CompletedProcess(args, 0, token + "\n", "")
+        with self.m.Hooks(self.clock, seed="s", real_run=real, record_login=redactor, log=log.append):
+            done = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
+        self.assertEqual(done.stdout.strip(), token, "the run itself still gets its token")
+        self.assertEqual(log, [{"t": "login", "returncode": 0}])
+        self.assertEqual(redactor.text(f"x {token} y"), "x [REDACTED] y")
+        self.assertNotIn(token, json.dumps(log))
+
+    def test_recording_keeps_a_failed_lookup_as_it_was(self):
+        log = []
+        real = lambda args, **kw: subprocess.CompletedProcess(args, 4, "", "not logged in")
+        with self.m.Hooks(self.clock, seed="s", real_run=real, record_login=self.m.Redactor(), log=log.append):
+            done = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 4)
+        self.assertEqual(log, [{"t": "login", "returncode": 4}])
+
+
 if __name__ == "__main__":
     unittest.main()
