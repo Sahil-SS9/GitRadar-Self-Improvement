@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import timezone
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -77,6 +78,40 @@ def load_module(name, relative_path, argv=None, data_dir=None):
     return module
 
 
+# ── Pinned clock ─────────────────────────────────────────────────────
+#
+# The scripts read the date through ``datetime.now(timezone.utc)``. A test
+# that stores dated fixtures and reads them back through the script (cache
+# entries with a 14-day TTL, "days since push") silently changes meaning as
+# the real date moves. ``freeze_clock`` pins the module's ``datetime`` for one
+# test, so the fixtures keep the dates they were written with.
+
+FROZEN_NOW_ISO = "2026-11-25T00:00:00+00:00"
+
+
+def freeze_clock(testcase, module, iso=FROZEN_NOW_ISO):
+    """Pin ``module.datetime.now()`` to ``iso`` until ``testcase`` finishes.
+
+    ``iso`` must carry a UTC offset. Returns the pinned, timezone-aware
+    ``datetime``. Only the module under test is pinned: the real clock and
+    every other module are untouched, and the pin is undone by a cleanup.
+    """
+    real = module.datetime
+    frozen = real.fromisoformat(iso)
+    if frozen.tzinfo is None:
+        raise ValueError(f"freeze_clock needs a UTC offset, got {iso!r}")
+
+    class FrozenDatetime(real):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen.astimezone(tz) if tz is not None else frozen.replace(tzinfo=None)
+
+    patcher = mock.patch.object(module, "datetime", FrozenDatetime)
+    patcher.start()
+    testcase.addCleanup(patcher.stop)
+    return frozen
+
+
 def repo_item(full_name, **overrides):
     """Minimal GitHub search-result item."""
     item = {
@@ -94,6 +129,47 @@ def repo_item(full_name, **overrides):
     }
     item.update(overrides)
     return item
+
+
+class FrozenClockTests(unittest.TestCase):
+    """``freeze_clock`` pins a script's clock so date-bound tests never age.
+
+    The cache TTL is 14 days. A fixture dated "two weeks ago" stops being
+    active once the real date passes it, so any test that stores dated
+    fixtures and then reads them back through the script must pin ``now``.
+    """
+
+    def setUp(self):
+        self.d = load_module("frozen_clock_public", "scripts/gitradar-discover.py")
+
+    def test_now_is_pinned_and_timezone_aware(self):
+        frozen = freeze_clock(self, self.d, "2031-01-02T03:04:05+00:00")
+        self.assertEqual(self.d.datetime.now(timezone.utc), frozen)
+        self.assertEqual(frozen.isoformat(), "2031-01-02T03:04:05+00:00")
+
+    def test_pin_ignores_the_real_clock(self):
+        freeze_clock(self, self.d, "2001-02-03T04:05:06+00:00")
+        first = self.d.datetime.now(timezone.utc)
+        second = self.d.datetime.now(timezone.utc)
+        self.assertEqual(first, second)
+        self.assertEqual(first.year, 2001)
+
+    def test_cache_ttl_follows_the_pinned_clock(self):
+        freeze_clock(self, self.d, "2026-11-25T00:00:00+00:00")
+        self.d.atomic_write_json(self.d.CACHE_FILE, {"seen": {
+            "acme/fresh": {"first_seen": "2026-11-20T00:00:00Z", "last_pushed": ""},
+            "acme/stale": {"first_seen": "2026-11-01T00:00:00Z", "last_pushed": ""},
+        }})
+        active, _ = self.d.load_cache_v2()
+        self.assertEqual(active, {"acme/fresh"})
+
+    def test_pin_is_removed_when_the_test_ends(self):
+        real = self.d.datetime
+        inner = unittest.TestCase()
+        freeze_clock(inner, self.d, "2026-11-25T00:00:00+00:00")
+        self.assertIsNot(self.d.datetime, real)
+        inner.doCleanups()
+        self.assertIs(self.d.datetime, real)
 
 
 class GitRadarDiscoverTests(unittest.TestCase):

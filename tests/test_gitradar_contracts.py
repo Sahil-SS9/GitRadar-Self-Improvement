@@ -11,7 +11,7 @@ import threading
 import unittest
 from unittest import mock
 
-from test_gitradar import load_module
+from test_gitradar import freeze_clock, load_module
 
 
 def repo(name, stars=2000, description="agent tooling mcp server", **over):
@@ -463,6 +463,7 @@ class R5Coverage(unittest.TestCase):
         self.assertEqual(out["checked"], 0)
 
     def test_recheck_is_bounded_and_resumes(self):
+        freeze_clock(self, self.d)
         calls = []
 
         def fetch(ident):
@@ -487,6 +488,7 @@ class R5Coverage(unittest.TestCase):
 
     def test_weekly_invokes_recheck_and_persists_observed_facts(self):
         """R5: the helper is wired into weekly and stores real observations."""
+        freeze_clock(self, self.d)
         self.d.atomic_write_json(self.d.CACHE_FILE, {"seen": {
             "acme/gone": {"first_seen": "2026-11-20T00:00:00Z",
                           "last_pushed": "", "last_checked": ""},
