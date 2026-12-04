@@ -371,12 +371,26 @@ class GitRadarDiscoverTests(unittest.TestCase):
         self._run_collect("collect_daily", queries, lambda *a, **k: ([], 0))
         self.assertFalse(os.path.exists(self.discover.CACHE_FILE))
 
+    # Changed at S0-CP2 (merge rule: the production copy's version wins). The environment
+    # token is now returned as given; the old version also stripped stray
+    # whitespace around it. That one assertion is dropped on purpose; the
+    # intent (the environment wins and `gh` is not run) is unchanged and is
+    # now also checked for GH_TOKEN.
     def test_gh_auth_token_prefers_environment_token(self):
-        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": " env-token \n"}, clear=False), \
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "env-token"}, clear=False), \
              mock.patch.object(subprocess, "run") as run:
             token = self.discover.gh_auth_token()
 
         self.assertEqual(token, "env-token")
+        run.assert_not_called()
+
+    def test_gh_auth_token_falls_back_to_the_other_environment_variable(self):
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "other-token"}, clear=False), \
+             mock.patch.object(subprocess, "run") as run:
+            os.environ.pop("GITHUB_TOKEN", None)
+            token = self.discover.gh_auth_token()
+
+        self.assertEqual(token, "other-token")
         run.assert_not_called()
 
     # NOTE (Phase 1C): this previously asserted that a Trending-only record

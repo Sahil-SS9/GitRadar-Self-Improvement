@@ -729,13 +729,11 @@ def self_tune(thresholds, noise_rate_pct, signal_rate_pct, acquisition_outcome=N
 # ── GitHub API ──────────────────────────────────────────────────────
 
 SEARCH_RATE_LIMIT = 30  # GitHub Search API: 30 requests per minute
-_search_call_timestamps = []
+_search_call_timestamps = []  # track call times for rate limiting
 
 
 def wait_for_rate_limit():
-    """Ensure we don't exceed GitHub Search API rate limit (30 req/min).
-    Tracks timestamps of recent calls; sleeps if the limit is about to be hit.
-    """
+    """Ensure we don't exceed GitHub Search API rate limit (30 req/min)."""
     global _search_call_timestamps
     now = time.time()
     # Prune timestamps older than 60s
@@ -751,47 +749,37 @@ def wait_for_rate_limit():
 
 
 def get_date_filters():
-    """Return (pushed_cutoff, created_cutoff) for compound recency filter."""
     pushed_cutoff = datetime.now(timezone.utc) - timedelta(days=RECENCY_DAYS)
     created_cutoff = datetime.now(timezone.utc) - timedelta(days=CREATED_RECENCY_DAYS)
     return pushed_cutoff.strftime("%Y-%m-%d"), created_cutoff.strftime("%Y-%m-%d")
 
 
 def gh_auth_token():
-    """Get GitHub PAT from env or gh CLI. Result is cached after first call."""
-    env_token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
-    if env_token:
-        return env_token
-
-    if not hasattr(gh_auth_token, "_token"):
-        try:
-            result = subprocess.run(
-                ["gh", "auth", "token"], capture_output=True, text=True, timeout=10
-            )
-            if result.returncode != 0:
-                print(f"WARN: gh auth failed: {result.stderr.strip()}", file=sys.stderr)
-                gh_auth_token._token = None
-            else:
-                gh_auth_token._token = result.stdout.strip()
-        except FileNotFoundError:
-            print("WARN: gh CLI not found and GITHUB_TOKEN not set. Running unauthenticated (60 req/hr).", file=sys.stderr)
-            gh_auth_token._token = None
-        except Exception as e:
-            print(f"WARN: gh auth exception: {e}", file=sys.stderr)
-            gh_auth_token._token = None
-    return gh_auth_token._token
+    token = os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")
+    if token:
+        return token
+    try:
+        r = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=10)
+        if r.returncode == 0:
+            return r.stdout.strip()
+    except FileNotFoundError:
+        pass
+    return None
 
 
 # Acquisition outcomes. Every failure used to collapse to ([], 0), which is
-# indistinguishable from a genuinely empty search: an outage looked like a
-# clean scan and self_tune consumed it as a real observation.
-ACQ_OK = "ok"
+# indistinguishable from a genuinely empty search — so an outage looked like
+# a clean scan and the tuner treated it as a real observation.
+ACQ_OK = "ok"                  # a real answer, possibly empty
 ACQ_NO_AUTH = "unauthenticated"
 ACQ_FORBIDDEN = "permission_denied"
 ACQ_RATE_LIMITED = "rate_limited"
 ACQ_TIMEOUT = "timeout"
 ACQ_ERROR = "error"
 
+# Severity ordering: the WORST outcome of a run governs whether that run's
+# result is usable as a tuning observation. A late success must not erase an
+# earlier failure, so outcomes are aggregated rather than overwritten.
 _ACQ_SEVERITY = {
     ACQ_OK: 0,
     ACQ_RATE_LIMITED: 1,
@@ -820,7 +808,12 @@ def record_acquisition(outcome, detail=""):
 
 
 def acquisition_status():
-    """Aggregate outcome for the whole run; the worst class seen governs."""
+    """Aggregate outcome for the whole run.
+
+    `worst` is the most severe class seen; `partial` is true when any call
+    failed, even if others succeeded. A run with no calls at all is `ok`
+    only when it genuinely performed no acquisition attempts.
+    """
     counts = dict(_acquisition["counts"])
     worst = ACQ_OK
     for outcome in counts:
@@ -834,16 +827,25 @@ def acquisition_status():
         "detail": _acquisition["detail"],
     }
 
+def last_search_outcome():
+    """Outcome of the most recent github_search call."""
+    return {"outcome": _last_outcome[0], "detail": _last_outcome[1]}
+
+
+_last_outcome = [None, ""]
+
+
+def _set_outcome(outcome, detail=""):
+    _last_outcome[0] = outcome
+    _last_outcome[1] = detail
+    record_acquisition(outcome, detail)
+
 
 def github_search(query, sort="stars", order="desc", per_page=100, page=1):
-    """Call GitHub Search API. Returns (items, total_count).
-    Returns ([], -1) on rate-limit (HTTP 403/429) so callers can bail.
-    """
     token = gh_auth_token()
     if not token:
-        record_acquisition(ACQ_NO_AUTH, "no GitHub token")
+        _set_outcome(ACQ_NO_AUTH, "no GitHub token")
         return [], 0
-
     pushed_q, created_q = get_date_filters()
     full_q = f"{query} pushed:>{pushed_q} created:>{created_q}"
     params = urllib.parse.urlencode({
@@ -851,36 +853,30 @@ def github_search(query, sort="stars", order="desc", per_page=100, page=1):
         "per_page": per_page, "page": page
     })
     url = f"https://api.github.com/search/repositories?{params}"
-
     wait_for_rate_limit()  # throttle to 30 req/min
     req = urllib.request.Request(url)
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Accept", "application/vnd.github+json")
     req.add_header("User-Agent", USER_AGENT)
-
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             data = json.loads(resp.read().decode())
-            items = data.get("items", [])
-            record_acquisition(ACQ_OK)
-            return items, data.get("total_count", 0)
+            _set_outcome(ACQ_OK)
+            return data.get("items", []), data.get("total_count", 0)
     except urllib.error.HTTPError as e:
-        print(f"WARN: GitHub API error {e.code} for query '{query[:60]}': {e.reason}", file=sys.stderr)
-        if e.code == 429:
-            record_acquisition(ACQ_RATE_LIMITED, f"HTTP {e.code}")
-        elif e.code == 403:
-            record_acquisition(ACQ_FORBIDDEN, f"HTTP {e.code}")
-        else:
-            record_acquisition(ACQ_ERROR, f"HTTP {e.code}")
         if e.code in (403, 429):
-            return [], -1  # rate-limited sentinel
+            outcome = ACQ_RATE_LIMITED if e.code == 429 else ACQ_FORBIDDEN
+        else:
+            outcome = ACQ_ERROR
+        _set_outcome(outcome, f"HTTP {e.code}: {e.reason}")
+        print(f"WARN: GitHub API error {e.code} for query '{query[:60]}': {e.reason}", file=sys.stderr)
         return [], 0
     except (TimeoutError, urllib.error.URLError) as e:
-        record_acquisition(ACQ_TIMEOUT, str(e))
+        _set_outcome(ACQ_TIMEOUT, str(e))
         print(f"WARN: GitHub API timeout: {e}", file=sys.stderr)
         return [], 0
     except Exception as e:
-        record_acquisition(ACQ_ERROR, str(e))
+        _set_outcome(ACQ_ERROR, str(e))
         print(f"WARN: GitHub API exception: {e}", file=sys.stderr)
         return [], 0
 
