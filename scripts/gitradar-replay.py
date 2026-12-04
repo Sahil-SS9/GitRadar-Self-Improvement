@@ -19,11 +19,17 @@ The standard library only. Nothing here is specific to one installation.
 import base64
 import datetime
 import hashlib
+import http.client
+import importlib
+import io
 import json
 import os
 import re
+import ssl
 import subprocess
 import time
+import urllib.error
+import urllib.request
 import uuid
 from urllib.parse import urlparse
 
@@ -37,6 +43,8 @@ MIN_SECRET_LENGTH = 8  # shorter values are not learned: they would mask ordinar
 # enough that the redactor would mask it if it ever leaked into a file.
 STAND_IN_TOKEN = "replay-stand-in-login-value"
 MONOTONIC_BASE = 100000.0  # monotonic clocks have an arbitrary start; this one never reads as zero
+_REAL_MONOTONIC = time.monotonic  # read when this file loads, before any hook can replace it
+_NO_TIMEOUT = object()
 
 
 class Redactor:
@@ -80,6 +88,17 @@ class Redactor:
                 self.count += 1
             else:
                 out[lower] = self.text(value)
+        return out
+
+    def pairs(self, items):
+        """Header (name, value) pairs as [lowercase name, value] lists, in order, credentials masked.
+
+        A real answer can carry the same header twice (Set-Cookie), which a dict would lose.
+        """
+        out = []
+        for name, value in items:
+            (masked,) = self.headers({name: value}).items()
+            out.append([masked[0], masked[1]])
         return out
 
 
@@ -217,7 +236,8 @@ class Hooks:
 
     _active = False
 
-    def __init__(self, clock, seed, log=None, real_sleep=None, real_run=None, record_login=None, login_returncode=0):
+    def __init__(self, clock, seed, log=None, real_sleep=None, real_run=None, record_login=None, login_returncode=0, urlopen=None):
+        self.urlopen = urlopen
         self.clock = clock
         self.seed = seed
         self.log = log or (lambda event: None)
@@ -298,6 +318,9 @@ class Hooks:
             (uuid, "uuid4"): self._uuid4,
             (subprocess, "run"): self._run,
         }
+        if self.urlopen is not None:
+            self._saved[(urllib.request, "urlopen")] = urllib.request.urlopen
+            replacements[(urllib.request, "urlopen")] = self.urlopen
         try:
             for (module, name), value in replacements.items():
                 setattr(module, name, value)
@@ -320,3 +343,224 @@ class Hooks:
             time.tzset()
         Hooks._active = False
         return False
+
+
+# ---- outside HTTP calls ----------------------------------------------------------------------------
+
+
+class ReplayMiss(urllib.error.URLError):
+    """A request the recording has no answer for. It looks like a network failure to the program under
+    test (which is how a program must already cope with the network), and is listed so a run that
+    asked for something new is never mistaken for a faithful replay."""
+
+    def __init__(self, what):
+        super().__init__(f"replay: {what}")
+        self.what = what
+
+
+class ReplayResponse(io.BytesIO):
+    """The part of an HTTP response the scripts use: read(), status, reason, headers, as a context manager."""
+
+    def __init__(self, url, status, reason, header_pairs, body, read_error=None):
+        super().__init__(body)
+        self.url, self.status, self.code, self.reason = url, status, status, reason
+        self.headers = _message(header_pairs)
+        self._read_error = read_error
+
+    def read(self, *args):
+        if self._read_error is not None:
+            raise self._read_error
+        return super().read(*args)
+
+    def getcode(self):
+        return self.status
+
+    def geturl(self):
+        return self.url
+
+    def info(self):
+        return self.headers
+
+    def getheader(self, name, default=None):
+        return self.headers.get(name, default)
+
+    def getheaders(self):
+        return list(self.headers.items())
+
+
+def _message(header_pairs):
+    message = http.client.HTTPMessage()
+    for name, value in header_pairs:
+        message[name] = value
+    return message
+
+
+def _request_parts(request, data):
+    """(method, url, header items, body bytes or None) for whatever urlopen was given."""
+    if isinstance(request, str):
+        body = data
+        return ("GET" if body is None else "POST"), request, [], body
+    body = request.data if data is None else data
+    if isinstance(body, str):
+        body = body.encode("utf-8")
+    if body is not None and not isinstance(body, (bytes, bytearray)):
+        raise TypeError("the replay harness records bytes bodies only")
+    return request.get_method(), request.full_url, list(request.header_items()), None if body is None else bytes(body)
+
+
+def _qualified(exc):
+    kind = type(exc)
+    return kind.__name__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__name__}"
+
+
+def _text_or_none(raw):
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+# Exceptions a replay can rebuild from their recorded name. Anything else is refused, never guessed.
+REBUILDABLE = {
+    "TimeoutError": TimeoutError, "socket.timeout": TimeoutError, "ConnectionError": ConnectionError,
+    "ConnectionResetError": ConnectionResetError, "ConnectionRefusedError": ConnectionRefusedError,
+    "ConnectionAbortedError": ConnectionAbortedError, "BrokenPipeError": BrokenPipeError, "OSError": OSError,
+    "EOFError": EOFError, "ssl.SSLError": ssl.SSLError, "ssl.SSLEOFError": ssl.SSLEOFError,
+    "http.client.RemoteDisconnected": http.client.RemoteDisconnected, "http.client.BadStatusLine": http.client.BadStatusLine,
+    "http.client.IncompleteRead": lambda message: http.client.IncompleteRead(b"", None),
+    "http.client.HTTPException": http.client.HTTPException,
+}
+
+
+def _rebuild(type_name, message):
+    maker = REBUILDABLE.get(type_name)
+    return None if maker is None else maker(message)
+
+
+class Recorder:
+    """Stands in for urllib.request.urlopen while recording: asks the real one, logs the exchange, and
+    gives the caller an answer that behaves exactly as a replay's will."""
+
+    def __init__(self, clock, redactor, real_urlopen, log, real_monotonic=None):
+        self.clock, self.redactor, self.real_urlopen, self.log = clock, redactor, real_urlopen, log
+        self.real_monotonic = real_monotonic or _REAL_MONOTONIC
+        self.count = 0
+
+    def urlopen(self, request, data=None, timeout=_NO_TIMEOUT, **kwargs):
+        method, url, header_items, body = _request_parts(request, data)
+        self.count += 1
+        event = _request_event(self.redactor, self.count, method, url, header_items, body, None if timeout is _NO_TIMEOUT else timeout)
+        extra = {} if timeout is _NO_TIMEOUT else {"timeout": timeout}
+        started = self.real_monotonic()
+        raised = None
+        try:
+            real = self.real_urlopen(request, data, **extra, **kwargs)
+            try:
+                with real:
+                    # one step at a time: if read() fails, the status and headers are already known
+                    status = getattr(real, "status", None) or real.getcode()
+                    reason = getattr(real, "reason", "")
+                    pairs = list(real.headers.items())
+                    raw = real.read()
+            except urllib.error.HTTPError:
+                raise
+            except Exception as exc:  # the answer broke while being read
+                event["resp"] = {"kind": "read_error", "status": status, "reason": reason, "headers": self.redactor.pairs(pairs),
+                                 "type": _qualified(exc), "message": self.redactor.text(str(exc))}
+                raised = exc
+            else:
+                event["resp"] = {"kind": "response", "status": status, "reason": reason, "headers": self.redactor.pairs(pairs),
+                                 **_body_fields(self.redactor, raw)}
+                answer = ReplayResponse(url, status, reason, pairs, raw)
+        except urllib.error.HTTPError as exc:
+            raw = exc.read() if exc.fp is not None else b""
+            pairs = list(exc.headers.items()) if exc.headers is not None else []
+            event["resp"] = {"kind": "http_error", "code": exc.code, "reason": exc.reason, "headers": self.redactor.pairs(pairs),
+                             **_body_fields(self.redactor, raw)}
+            raised = urllib.error.HTTPError(exc.url or url, exc.code, exc.reason, _message(pairs), io.BytesIO(raw))
+        except urllib.error.URLError as exc:
+            event["resp"] = {"kind": "url_error", "reason": self.redactor.text(str(exc.reason))}
+            raised = exc
+        except Exception as exc:
+            event["resp"] = {"kind": "exception", "type": _qualified(exc), "message": self.redactor.text(str(exc))}
+            raised = exc
+        spent = max(0.0, round(self.real_monotonic() - started, 3))
+        event["dt"] = spent
+        self.clock.advance(spent)
+        self.log(event)
+        if raised is not None:
+            raise raised
+        return answer
+
+
+class Replayer:
+    """Stands in for urllib.request.urlopen while replaying: answers from the recording, never the network."""
+
+    def __init__(self, clock, events, log):
+        self.clock, self.log = clock, log
+        self.redactor = Redactor()
+        self.redactor.learn(STAND_IN_TOKEN)
+        self.queues = {}
+        for event in events:
+            if event.get("t") == "http":
+                self.queues.setdefault(event["key"], []).append(event)
+        self.misses = []
+        self.count = 0
+
+    def unused(self):
+        """Keys of recorded answers nobody asked for, one entry per unused answer."""
+        return [key for key, queue in self.queues.items() for _ in queue]
+
+    def urlopen(self, request, data=None, timeout=_NO_TIMEOUT, **kwargs):
+        method, url, header_items, body = _request_parts(request, data)
+        self.count += 1
+        shown = None if timeout is _NO_TIMEOUT else timeout
+        event = _request_event(self.redactor, self.count, method, url, header_items, body, shown)
+        self.log(event)
+        queue = self.queues.get(event["key"])
+        if not queue:
+            return self._miss(event["key"], f"no recorded answer for {event['key']}")
+        recorded = queue.pop(0)
+        self.clock.advance(recorded.get("dt", 0.0))
+        resp = recorded["resp"]
+        kind = resp["kind"]
+        if kind == "response":
+            return ReplayResponse(url, resp["status"], resp["reason"], resp["headers"], unpack_body(resp) or b"")
+        if kind == "http_error":
+            raise urllib.error.HTTPError(url, resp["code"], resp["reason"], _message(resp["headers"]), io.BytesIO(unpack_body(resp) or b""))
+        if kind == "url_error":
+            raise urllib.error.URLError(resp["reason"])
+        if kind == "exception":
+            rebuilt = _rebuild(resp["type"], resp["message"])
+            if rebuilt is None:
+                return self._miss(event["key"], f"cannot rebuild the recorded {resp['type']} for {event['key']}")
+            raise rebuilt
+        if kind == "read_error":
+            rebuilt = _rebuild(resp["type"], resp["message"])
+            if rebuilt is None:
+                return self._miss(event["key"], f"cannot rebuild the recorded {resp['type']} for {event['key']}")
+            return ReplayResponse(url, resp["status"], resp["reason"], resp["headers"], b"", read_error=rebuilt)
+        return self._miss(event["key"], f"unknown recorded answer kind {kind!r}")
+
+    def _miss(self, key, what):
+        self.misses.append(what if what.startswith("cannot") else key)
+        raise ReplayMiss(what)
+
+
+def _body_fields(redactor, raw):
+    """A body for the log: masked if it is text, exact base64 if it is not."""
+    text = _text_or_none(raw)
+    return pack_body(raw) if text is None else {"body": redactor.text(text)}
+
+
+def _request_event(redactor, number, method, url, header_items, body, timeout):
+    """The request half of an event, identical in a recording and in a replay so the two can be compared."""
+    shown_url = redactor.text(url)
+    text = None if body is None else _text_or_none(body)
+    masked_body = body if text is None else redactor.text(text).encode("utf-8")
+    body_fields = {"body": None} if body is None else _body_fields(redactor, body)
+    return {
+        "t": "http", "n": number, "method": method, "url": shown_url, "timeout": timeout,
+        "key": request_key(method, shown_url, masked_body),
+        "req": {"headers": redactor.headers(dict(header_items)), **body_fields},
+    }
