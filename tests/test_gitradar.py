@@ -37,6 +37,14 @@ STATE_PATH_NAMES = (
     "COMMIT_FILE",
     "MANIFEST_FILE",
     "ATTEMPT_FILE",
+    # Added with the dated-folder layout and the mode-owned files.
+    "CACHE_STATS_FILE",
+    "OUTPUT_DIR",
+    "OUTPUT_TODAY",
+    "HTML_FILE",
+    "REPOS_TXT_FILE",
+    "REPOS_TXT_MODE_FILE",
+    "DISCOVERIES_MODE_FILE",
 )
 
 

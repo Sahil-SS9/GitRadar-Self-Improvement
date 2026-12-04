@@ -19,6 +19,7 @@ Weekly mode (`--mode weekly`):
 v4.1.0 — Dual-mode, pushed_at tracking, trending as primary source.
 """
 
+import collections
 import copy
 import difflib
 import hashlib
@@ -75,9 +76,21 @@ def _is_text(value):
     return isinstance(value, str) and value.strip() != ""
 
 
-# dotted key -> (check, default, what the value must be)
+def _is_file_prefix(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._-]+", value) is not None
+
+
+Setting = collections.namedtuple("Setting", "check default wanted is_path", defaults=(False,))
+
+# dotted key -> Setting(check, default, what the value must be, is_path)
+# A path may be absolute, start with ~, or be relative to the settings file.
 SETTING_SPECS = {
-    "http.user_agent": (_is_text, "GitRadar/1.0", "a non-empty string"),
+    "http.user_agent": Setting(_is_text, "GitRadar/1.0", "a non-empty string"),
+    "paths.data_dir": Setting(_is_text, None, "a folder path", True),
+    "paths.output_dir": Setting(_is_text, None, "a folder path", True),
+    "output.file_prefix": Setting(
+        _is_file_prefix, "gitradar", "letters, digits, dot, dash or underscore only"
+    ),
 }
 
 _SETTING_SECTIONS = {
@@ -104,7 +117,7 @@ def load_settings(path):
 
     Raises SettingsError listing every problem found, not just the first.
     """
-    values = {key: spec[1] for key, spec in SETTING_SPECS.items()}
+    values = {key: spec.default for key, spec in SETTING_SPECS.items()}
     if path is None:
         return values
     try:
@@ -124,11 +137,14 @@ def load_settings(path):
             suffix = f' (did you mean "{hint[0]}"?)' if hint else ""
             problems.append(f'unknown setting "{dotted}"{suffix}')
             continue
-        check, _default, wanted = SETTING_SPECS[dotted]
-        if check(value):
-            values[dotted] = value
+        spec = SETTING_SPECS[dotted]
+        if not spec.check(value):
+            problems.append(f'"{dotted}" must be {spec.wanted}, got {json.dumps(value)}')
+        elif spec.is_path:
+            here = os.path.dirname(os.path.abspath(path))
+            values[dotted] = os.path.normpath(os.path.join(here, os.path.expanduser(value)))
         else:
-            problems.append(f'"{dotted}" must be {wanted}, got {json.dumps(value)}')
+            values[dotted] = value
     if problems:
         raise SettingsError(
             f"{path} has {len(problems)} problem(s):\n" + "\n".join(f"  - {line}" for line in problems)
@@ -156,15 +172,35 @@ USER_AGENT = SETTINGS["http.user_agent"]
 
 # ── Data Paths ──────────────────────────────────────────────────────
 
-# Always use local data/ directory for community edition
-DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
+# State lives in DATA_DIR; each day's reports, manifests and commit pointers
+# live in a folder named for the day under OUTPUT_DIR. Both default to
+# folders beside scripts/ and can be moved with the settings file.
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = SETTINGS["paths.data_dir"] or os.path.join(_SCRIPT_DIR, "..", "data")
 CACHE_FILE = os.path.join(DATA_DIR, "cache.json")
 OUTPUT_FILE = os.path.join(DATA_DIR, "discoveries.json")
 METRICS_FILE = os.path.join(DATA_DIR, "metrics.json")
 THRESHOLDS_FILE = os.path.join(DATA_DIR, "thresholds.json")
+CACHE_STATS_FILE = os.path.join(DATA_DIR, "cache-stats.json")
 
 DATE_STR = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-TIME_STR = datetime.now(timezone.utc).strftime("%H:%M")
+TIME_STR = datetime.now(timezone.utc).strftime("%H%M")
+DAY_LABEL = datetime.now(timezone.utc).strftime("%d/%m/%Y")
+TODAY_ISO = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+_PREFIX = SETTINGS["output.file_prefix"]
+OUTPUT_DIR = SETTINGS["paths.output_dir"] or os.path.join(_SCRIPT_DIR, "..", "output")
+OUTPUT_TODAY = os.path.join(OUTPUT_DIR, DATE_STR)
+HTML_FILE = os.path.join(OUTPUT_TODAY, f"{_PREFIX}-{DATE_STR}-{TIME_STR}.html")
+REPOS_TXT_FILE = os.path.join(OUTPUT_TODAY, f"{_PREFIX}-repos.txt")
+# Per-mode artefacts: daily and weekly run on the same day, so each mode owns
+# its files and neither replaces the other's. The shared name above carries no
+# mode and is written only while it is still absent.
+REPOS_TXT_MODE_FILE = os.path.join(OUTPUT_TODAY, f"{_PREFIX}-repos-{MODE}.txt")
+DISCOVERIES_MODE_FILE = os.path.join(DATA_DIR, f"discoveries-{MODE}.json")
+MANIFEST_FILE = os.path.join(OUTPUT_TODAY, f"{_PREFIX}-manifest-{MODE}.json")
+COMMIT_FILE = os.path.join(OUTPUT_TODAY, f"{_PREFIX}-commit-{MODE}.json")
+ATTEMPT_FILE = os.path.join(OUTPUT_TODAY, f"{_PREFIX}-attempt-{MODE}.json")
 
 # ── Durable publication ─────────────────────────────────────────────
 #
@@ -255,9 +291,6 @@ def atomic_write_json(path, data, indent=2):
 # is written last; a reader that finds no valid pointer must treat the file
 # as uncommitted rather than assume it is current.
 
-COMMIT_FILE = os.path.join(DATA_DIR, "discoveries-commit.json")
-MANIFEST_FILE = os.path.join(DATA_DIR, "discoveries-manifest.json")
-ATTEMPT_FILE = os.path.join(DATA_DIR, "discoveries-attempt.json")
 
 
 def new_generation_id(mode=None, when=None):
@@ -1820,7 +1853,7 @@ def _truncate(text, n):
 def build_text_summary(repos, stats, extra_stats):
     """Build a clean, human-readable text summary (not Discord markdown)."""
     lines = [
-        f"=== GitHub Radar · {DATE_STR} {TIME_STR} ({MODE.upper()}) ===",
+        f"=== GitHub Radar · {DATE_STR} {TIME_STR[:2]}:{TIME_STR[2:]} ({MODE.upper()}) ===",
         "",
         "Configuration",
         f"  Mode: {MODE}",

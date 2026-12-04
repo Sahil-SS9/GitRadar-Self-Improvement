@@ -1,5 +1,12 @@
 {
   "http": {
     "user_agent": "GitRadar/1.0"
+  },
+  "paths": {
+    "data_dir": "../data",
+    "output_dir": "../output"
+  },
+  "output": {
+    "file_prefix": "gitradar"
   }
 }

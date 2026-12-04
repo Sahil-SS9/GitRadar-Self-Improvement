@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -69,9 +70,11 @@ class SideEffectStub:
 
 
 class SettingsCase(unittest.TestCase):
-    def write_settings(self, content):
-        folder = tempfile.mkdtemp(prefix="gitradar-settings-")
-        self.addCleanup(__import__("shutil").rmtree, folder, True)
+    def write_settings(self, content, folder=None):
+        """Write a settings file (a dict, or raw text) and return its path."""
+        if folder is None:
+            folder = tempfile.mkdtemp(prefix="gitradar-settings-")
+            self.addCleanup(shutil.rmtree, folder, True)
         path = os.path.join(folder, "settings.json")
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(content if isinstance(content, str) else json.dumps(content))
