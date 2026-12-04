@@ -244,7 +244,8 @@ class Hooks:
         self.real_sleep = real_sleep
         self.real_run = real_run or subprocess.run
         self.record_login = record_login
-        self.login_returncode = login_returncode
+        # one code, or the codes of each lookup in the order they happened (the last repeats)
+        self.login_codes = list(login_returncode) if isinstance(login_returncode, (list, tuple)) else [login_returncode]
         self._uuid_count = 0
         self._saved = None
         self._children = 0  # how many real child processes are being waited for right now
@@ -289,7 +290,7 @@ class Hooks:
                 self.record_login.learn(out.strip())
             self.log({"t": "login", "returncode": done.returncode})
             return done
-        returncode = self.login_returncode
+        returncode = self.login_codes.pop(0) if len(self.login_codes) > 1 else self.login_codes[0]
         self.log({"t": "login", "returncode": returncode})
         text = kwargs.get("text") or kwargs.get("universal_newlines") or kwargs.get("encoding") or kwargs.get("errors")
         out = (STAND_IN_TOKEN + "\n") if returncode == 0 else ""

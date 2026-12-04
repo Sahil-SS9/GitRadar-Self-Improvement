@@ -436,5 +436,24 @@ class RealSubprocessTests(unittest.TestCase):
             self.assertIs(time.sleep, hooked)
 
 
+class LoginSequenceTests(unittest.TestCase):
+    """A program may ask for its login more than once; a replay gives each lookup the recorded outcome in turn."""
+
+    def test_each_lookup_gets_its_own_recorded_return_code_and_the_last_one_repeats(self):
+        m = load_replay()
+        log = []
+        with m.Hooks(m.VirtualClock(START), seed="s", log=log.append, real_run=lambda *a, **k: self.fail("a real process was started"),
+                     login_returncode=[0, 1, 4]):
+            codes = [subprocess.run(["gh", "auth", "token"], capture_output=True, text=True).returncode for _ in range(5)]
+        self.assertEqual(codes, [0, 1, 4, 4, 4])
+        self.assertEqual([e["returncode"] for e in log], [0, 1, 4, 4, 4])
+
+    def test_a_single_code_still_works_for_every_lookup(self):
+        m = load_replay()
+        with m.Hooks(m.VirtualClock(START), seed="s", real_run=lambda *a, **k: self.fail("a real process was started"), login_returncode=1):
+            codes = [subprocess.run(["gh", "auth", "token"], capture_output=True, text=True).returncode for _ in range(3)]
+        self.assertEqual(codes, [1, 1, 1])
+
+
 if __name__ == "__main__":
     unittest.main()
