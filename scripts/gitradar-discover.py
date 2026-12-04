@@ -1178,9 +1178,6 @@ def load_cache_v2():
     """
     Load cache with pushed_at tracking.
     Returns (active_set: set of repo names, pushed_map: {name: pushed_at}).
-
-    Supports both old format {seen: {repo: date_str}} and v2 format
-    {seen: {repo: {first_seen, last_pushed, last_checked}}}.
     """
     if not os.path.exists(CACHE_FILE):
         return set(), {}
@@ -1189,7 +1186,7 @@ def load_cache_v2():
             data = json.load(f)
         seen_data = data.get("seen", {})
         if isinstance(seen_data, list):
-            # Old format: list of names — clear and migrate to v2
+            # Old format: list of names — clear it (migrate to v2)
             print(f"CACHE: old list format ({len(seen_data)} entries), migrating to v2", file=sys.stderr)
             return set(), {}
         if isinstance(seen_data, dict):
@@ -1198,7 +1195,7 @@ def load_cache_v2():
             pushed_map = {}
             expired = 0
             for repo, entry in seen_data.items():
-                # Support both new dict format and old string format
+                # Support both new {name: {first_seen, last_pushed}} and old {name: timestamp_str}
                 if isinstance(entry, str):
                     date_str = entry
                     pushed = ""
@@ -1223,7 +1220,6 @@ def load_cache_v2():
             return active, pushed_map
     except (json.JSONDecodeError, KeyError):
         return set(), {}
-    return set(), {}
 
 
 def cache_entry_is_active(entry, now=None):
@@ -1240,67 +1236,125 @@ def cache_entry_is_active(entry, now=None):
 
 
 def save_cache_v2(seen_set, pushed_map=None, checked_set=None):
-    """Persist the cache, merging against the live store under the lock.
+    """
+    Save cache preserving first-seen timestamps + updating last_pushed.
+    seen_set: set of repo full_names to keep in cache
+    pushed_map: optional {name: pushed_at_str} to update timestamps
 
-    Rewriting only the caller's snapshot deleted names another run added
-    while this one was collecting, so the merge happens against the store as
-    it stands now. Expired entries are dropped, keeping the merge bounded by
-    the documented TTL rather than an unbounded union.
+    The read-modify-write below runs under the state lock so two overlapping
+    runs cannot each read the pre-run cache and have one overwrite the other's
+    first_seen/last_pushed updates.
 
-    last_checked advances only for repos this run actually returned; a
-    tracked entry nobody verified keeps its previous timestamp.
+    The cache file is the authoritative generation. Its stats companion is
+    advisory and is derived from it, so it is written BEFORE the cache: a
+    failure between the two leaves stats ahead of the cache, which is
+    harmless for any reader that uses cache_stats(), and never leaves a new
+    cache described by stale stats. Neither file claims to be a committed
+    pair.
     """
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
         with StateLock():
             now_dt = datetime.now(timezone.utc)
             now_str = now_dt.isoformat().replace("+00:00", "Z")
-
-            stored = {}
+            # Load existing data to preserve first_seen
+            old_entries = {}
             if os.path.exists(CACHE_FILE):
                 try:
                     with open(CACHE_FILE, encoding="utf-8") as f:
-                        data = json.load(f)
-                    seen_data = data.get("seen", {})
-                    if isinstance(seen_data, dict):
-                        stored = seen_data
+                        old_data = json.load(f)
+                    old_seen = old_data.get("seen", {})
+                    if isinstance(old_seen, dict):
+                        for repo, entry in old_seen.items():
+                            if isinstance(entry, str):
+                                old_entries[repo] = {"first_seen": entry, "last_pushed": ""}
+                            elif isinstance(entry, dict):
+                                old_entries[repo] = entry
                 except (json.JSONDecodeError, KeyError):
-                    stored = {}
-
+                    pass
+            # Merge against the store as it stands NOW, not the snapshot this
+            # run loaded before collecting. Another run may have added names
+            # while we collected; rewriting only our stale set deleted theirs.
+            # Expired entries are still dropped, so this is a bounded merge
+            # under the documented TTL, not an unbounded union.
             new_entries = {}
-            for repo, entry in stored.items():
-                if cache_entry_is_active(entry, now_dt):
-                    new_entries[repo] = dict(entry) if isinstance(entry, dict) else {
-                        "first_seen": entry, "last_pushed": "", "last_checked": ""
+            for repo, stored in old_entries.items():
+                if cache_entry_is_active(stored, now_dt):
+                    new_entries[repo] = dict(stored) if isinstance(stored, dict) else {
+                        "first_seen": stored, "last_pushed": "", "last_checked": ""
                     }
-
             preserved = 0
             new_count = 0
             for repo in seen_set:
                 if repo in new_entries:
                     entry = dict(new_entries[repo])
+                    # Keep whichever last_pushed is newer.
                     incoming = (pushed_map or {}).get(repo)
                     current = entry.get("last_pushed", "")
                     if incoming and (not current or incoming > current):
                         entry["last_pushed"] = incoming
+                    # Only claim a check when this run actually looked at the
+                    # repo. A tracked entry nobody re-verified keeps its
+                    # previous last_checked rather than being refreshed free.
                     if checked_set is None or repo in checked_set:
                         entry["last_checked"] = now_str
                     new_entries[repo] = entry
                     preserved += 1
                 else:
+                    # A new tracked entry is not "checked" unless this run
+                    # actually returned it.
                     was_checked = checked_set is None or repo in checked_set
-                    new_entries[repo] = {
+                    entry = {
                         "first_seen": now_str,
                         "last_pushed": (pushed_map or {}).get(repo, ""),
                         "last_checked": now_str if was_checked else "",
                     }
+                    new_entries[repo] = entry
                     new_count += 1
-
             if new_count > 0 or preserved > 0:
                 print(f"CACHE: {preserved} preserved, {new_count} new entries", file=sys.stderr)
+            # Advisory companion first, derived from the same data; the
+            # authoritative cache is published last.
+            stats = {
+                "total": len(new_entries),
+                "preserved": preserved,
+                "new": new_count,
+                "pushed_tracked": sum(1 for e in new_entries.values() if e.get("last_pushed")),
+                "updated_at": now_str,
+                "authoritative": False,
+            }
+            try:
+                atomic_write_json(CACHE_STATS_FILE, stats)
+            except Exception as e:
+                print(f"WARN: advisory cache stats not written: {e}", file=sys.stderr)
             atomic_write_json(CACHE_FILE, {"seen": new_entries})
+        return True
     except Exception as e:
         print(f"WARN: Failed to write cache: {e}", file=sys.stderr)
+        return False
+
+def cache_stats():
+    """Authoritative cache statistics, derived from the cache file itself.
+
+    Readers should prefer this over the advisory companion file, which can
+    lag a failed write.
+    """
+    entries = {}
+    if os.path.exists(CACHE_FILE):
+        try:
+            with open(CACHE_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data.get("seen"), dict):
+                entries = data["seen"]
+        except (json.JSONDecodeError, OSError, AttributeError):
+            entries = {}
+    return {
+        "total": len(entries),
+        "pushed_tracked": sum(
+            1 for e in entries.values()
+            if isinstance(e, dict) and e.get("last_pushed")
+        ),
+    }
 
 
 # ── Bounded per-identity rechecks ────────────────────────────────────
@@ -1356,7 +1410,12 @@ def save_recheck_queue(queue):
 
 
 def plan_rechecks(tracked_ids, budget, queue=None):
-    """Pick at most `budget` identities, keeping a durable backlog."""
+    """Choose at most `budget` identities to recheck, with a durable backlog.
+
+    Already-queued work comes first so a budget-limited run resumes rather
+    than restarting. Newly tracked identities join the back of the queue and
+    are reported as deferred, not silently dropped.
+    """
     queue = queue if queue is not None else load_recheck_queue()
     pending = list(queue.get("pending", []))
     seen = set(pending)
@@ -1364,25 +1423,32 @@ def plan_rechecks(tracked_ids, budget, queue=None):
         if ident not in seen:
             pending.append(ident)
             seen.add(ident)
-    return pending[:budget], pending[budget:]
+    batch = pending[:budget]
+    remaining = pending[budget:]
+    return batch, remaining
 
 
 def run_rechecks(identities, fetch=None, budget=None):
-    """Recheck a bounded batch; counters separate queried from not-queried."""
+    """Recheck identities in a bounded batch and checkpoint the backlog.
+
+    Returns counters that keep not-queried separate from queried-and-
+    unavailable, per the coverage contract.
+    """
     fetch = fetch or github_repo_metadata
     counters = {
+        "mode": "recheck",
         "attempted": 0, "checked": 0, "changed": 0, "unchanged": 0,
         "unavailable": 0, "failed": 0, "deferred": 0,
     }
     observations = {}
-    _, pushed_map = load_cache_v2()
+    active_cache, pushed_map = load_cache_v2()
     for ident in identities:
         counters["attempted"] += 1
         try:
             data = fetch(ident)
-        except Exception:
+        except Exception as e:
             counters["failed"] += 1
-            record_acquisition(ACQ_ERROR, f"recheck failed for {ident}")
+            record_acquisition(ACQ_ERROR, f"recheck failed for {ident}: {e}")
             continue
         if not data:
             counters["unavailable"] += 1

@@ -22,7 +22,7 @@ def radar():
 
 
 def test_search_has_no_rate_limit_sentinel(radar):
-    """Private github_search returns ([], 0) — it does not use the public -1 sentinel.
+    """github_search returns ([], 0) — it does not use the public -1 sentinel.
 
     This guards against a future 'fix' that imposes the public contract on
     this variant without a deliberate decision.
