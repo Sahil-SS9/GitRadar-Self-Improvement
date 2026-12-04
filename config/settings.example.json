@@ -17,5 +17,68 @@
     "model": "example-model",
     "api_key_env": "EXAMPLE_API_KEY",
     "audience": "a software developer"
+  },
+  "scoring": {
+    "relevance_words": {
+      "high": [
+        "mcp server",
+        "mcp",
+        "agent",
+        "agentic",
+        "llm",
+        "orchestration",
+        "rag",
+        "memory",
+        "skill",
+        "plugin"
+      ],
+      "generic": [
+        "python",
+        "typescript",
+        "rust",
+        "cli",
+        "tui",
+        "terminal",
+        "proxy",
+        "filter",
+        "automation"
+      ]
+    },
+    "weights": {
+      "high": 20,
+      "generic": 5,
+      "signal_floor": 20
+    },
+    "bands": {
+      "high": 70,
+      "extract": 60,
+      "relevance_floor": 10
+    },
+    "class_words": {
+      "tooling": [
+        "mcp server",
+        "mcp",
+        "plugin",
+        "skill"
+      ],
+      "product": [
+        "product",
+        "saas",
+        "platform",
+        "app"
+      ],
+      "tool": [
+        "proxy",
+        "filter",
+        "terminal",
+        "cli",
+        "tui"
+      ]
+    },
+    "reasons": {
+      "tooling": "Useful tooling or extension point worth trialling.",
+      "product": "Could become a standalone product or fork.",
+      "tool": "High-score repo: evaluate for adoption before installing."
+    }
   }
 }

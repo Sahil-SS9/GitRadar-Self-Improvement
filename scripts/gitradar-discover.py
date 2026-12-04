@@ -84,6 +84,20 @@ def _is_count(value):
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _is_score(value):
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 100
+
+
+def _is_word_list(value):
+    # Words are matched against lower-cased text, so a capital letter could never
+    # match, and a word listed twice would count double: refuse both.
+    return (
+        isinstance(value, list)
+        and all(isinstance(w, str) and w != "" and w == w.strip().lower() for w in value)
+        and len(set(value)) == len(value)
+    )
+
+
 def _is_env_name(value):
     # A variable NAME, never a value: a pasted key fails this and is not echoed.
     return isinstance(value, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is not None
@@ -115,6 +129,31 @@ SETTING_SPECS = {
         _is_env_name, None, "the NAME of an environment variable (letters, digits, underscore), not the key itself"
     ),
     "enrich.audience": Setting(_is_text, "a software developer", "a non-empty string"),
+    # The keyword scorer. Defaults are generic; an operator's own words go in the settings file.
+    "scoring.relevance_words.high": Setting(
+        _is_word_list,
+        ["mcp server", "mcp", "agent", "agentic", "llm", "orchestration", "rag", "memory", "skill", "plugin"],
+        "a list of distinct lowercase words (no blanks)",
+    ),
+    "scoring.relevance_words.generic": Setting(
+        _is_word_list,
+        ["python", "typescript", "rust", "cli", "tui", "terminal", "proxy", "filter", "automation"],
+        "a list of distinct lowercase words (no blanks)",
+    ),
+    "scoring.weights.high": Setting(_is_score, 20, "a whole number from 0 to 100"),
+    "scoring.weights.generic": Setting(_is_score, 5, "a whole number from 0 to 100"),
+    "scoring.weights.signal_floor": Setting(_is_score, 20, "a whole number from 0 to 100"),
+    "scoring.bands.high": Setting(_is_score, 70, "a whole number from 0 to 100"),
+    "scoring.bands.extract": Setting(_is_score, 60, "a whole number from 0 to 100"),
+    "scoring.bands.relevance_floor": Setting(_is_score, 10, "a whole number from 0 to 100"),
+    "scoring.class_words.tooling": Setting(_is_word_list, ["mcp server", "mcp", "plugin", "skill"], "a list of distinct lowercase words (no blanks)"),
+    "scoring.class_words.product": Setting(_is_word_list, ["product", "saas", "platform", "app"], "a list of distinct lowercase words (no blanks)"),
+    "scoring.class_words.tool": Setting(_is_word_list, ["proxy", "filter", "terminal", "cli", "tui"], "a list of distinct lowercase words (no blanks)"),
+    "scoring.reasons.tooling": Setting(_is_text, "Useful tooling or extension point worth trialling.", "a non-empty string"),
+    "scoring.reasons.product": Setting(_is_text, "Could become a standalone product or fork.", "a non-empty string"),
+    "scoring.reasons.tool": Setting(
+        _is_text, "High-score repo: evaluate for adoption before installing.", "a non-empty string"
+    ),
 }
 
 # A value here may be a pasted secret or hold credentials, so it is never echoed back.
@@ -122,6 +161,16 @@ SECRET_SHAPED = {"enrich.api_key_env", "enrich.base_url"}
 
 # Settings that only make sense as a set: all of them or none.
 SETTING_GROUPS = (("enrich.base_url", "enrich.model", "enrich.api_key_env"),)
+
+# Checks between settings: (keys, test on the values, message). A rule is skipped
+# when one of its keys already has a problem, so one mistake is reported once.
+SETTING_RULES = (
+    (
+        ("scoring.bands.high", "scoring.bands.extract"),
+        lambda v: v["scoring.bands.high"] >= v["scoring.bands.extract"],
+        "scoring.bands.high must not be lower than scoring.bands.extract, or the top class could never apply",
+    ),
+)
 
 _SETTING_SECTIONS = {
     ".".join(key.split(".")[:depth])
@@ -161,6 +210,7 @@ def load_settings(path):
         raise SettingsError(f"{path} must hold one JSON object at the top level")
 
     problems = []
+    bad_keys = set()
     for dotted, value, known in _walk_settings(document):
         if not known:
             hint = difflib.get_close_matches(dotted, list(SETTING_SPECS), n=1)
@@ -169,6 +219,7 @@ def load_settings(path):
             continue
         spec = SETTING_SPECS[dotted]
         if not spec.check(value):
+            bad_keys.add(dotted)
             shown = "(not shown)" if dotted in SECRET_SHAPED else json.dumps(value)
             problems.append(f'"{dotted}" must be {spec.wanted}, got {shown}')
         elif spec.is_path:
@@ -181,6 +232,9 @@ def load_settings(path):
         if given and len(given) != len(group):
             absent = ", ".join(key for key in group if values[key] is None)
             problems.append(f"{', '.join(group)} must be set together; missing: {absent}")
+    for keys, holds, message in SETTING_RULES:
+        if not bad_keys.intersection(keys) and not holds(values):
+            problems.append(message)
     if problems:
         raise SettingsError(
             f"{path} has {len(problems)} problem(s):\n" + "\n".join(f"  - {line}" for line in problems)
@@ -210,6 +264,20 @@ ENRICH_BASE_URL = SETTINGS["enrich.base_url"]
 ENRICH_MODEL = SETTINGS["enrich.model"]
 ENRICH_KEY_ENV = SETTINGS["enrich.api_key_env"]
 ENRICH_AUDIENCE = SETTINGS["enrich.audience"]
+RELEVANCE_HIGH = list(SETTINGS["scoring.relevance_words.high"])
+RELEVANCE_GENERIC = list(SETTINGS["scoring.relevance_words.generic"])
+RELEVANCE_HIGH_WEIGHT = SETTINGS["scoring.weights.high"]
+RELEVANCE_GENERIC_WEIGHT = SETTINGS["scoring.weights.generic"]
+RELEVANCE_SIGNAL_FLOOR = SETTINGS["scoring.weights.signal_floor"]
+CLASSIFY_HIGH = SETTINGS["scoring.bands.high"]
+CLASSIFY_EXTRACT = SETTINGS["scoring.bands.extract"]
+RELEVANCE_FLOOR = SETTINGS["scoring.bands.relevance_floor"]
+CLASSIFY_TOOLING_WORDS = list(SETTINGS["scoring.class_words.tooling"])
+CLASSIFY_PRODUCT_WORDS = list(SETTINGS["scoring.class_words.product"])
+CLASSIFY_TOOL_WORDS = list(SETTINGS["scoring.class_words.tool"])
+CLASSIFY_REASON_TOOLING = SETTINGS["scoring.reasons.tooling"]
+CLASSIFY_REASON_PRODUCT = SETTINGS["scoring.reasons.product"]
+CLASSIFY_REASON_TOOL = SETTINGS["scoring.reasons.tool"]
 
 # ── Data Paths ──────────────────────────────────────────────────────
 
