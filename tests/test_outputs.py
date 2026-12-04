@@ -11,6 +11,7 @@ the weekly-only parts need ``--mode weekly``.
 
 import re
 import unittest
+from html.parser import HTMLParser
 
 from test_settings import SettingsCase
 
@@ -247,6 +248,91 @@ class ReposTextTests(SettingsCase):
         out = self.text([row("a"), row("junk", "NOISE")], stats(after_dedup=2, scored=2))
         self.assertIn("2 repos · 1 listed ·", out)
         self.assertEqual(out.count("[REPO]"), 1)
+
+
+class _TagCollector(HTMLParser):
+    """Records every tag and attribute the page really contains, as a browser would read it."""
+
+    def __init__(self):
+        super().__init__()
+        self.tags = []
+        self.hrefs = []
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append(tag)
+        self.hrefs.extend(value for name, value in attrs if name == "href")
+
+
+PAGE_TAGS = {"html", "head", "meta", "title", "style", "body", "div", "h1", "h2", "span", "a"}
+HOSTILE = '<script>alert(1)</script><img src=x onerror=alert(2)>'
+
+
+class HtmlEscapingTests(SettingsCase):
+    """Text from GitHub (names, descriptions, languages, reasons) is written into the page, so it
+    must arrive as text and never as markup. This is a fix to the copied builder, kept in its own
+    commit so it can be dropped on its own."""
+
+    def setUp(self):
+        self.m = self.load()
+
+    def page(self, repos, module=None):
+        return (module or self.m).build_html(repos, stats(len(repos), len(repos)), {})
+
+    def tags_in(self, page):
+        collector = _TagCollector()
+        collector.feed(page)
+        return collector
+
+    def test_hostile_text_in_every_field_adds_no_tags_to_the_page(self):
+        hostile = row("a", "EXTRACT", description=HOSTILE, language=HOSTILE, why=HOSTILE)
+        hostile["full_name"] = "acme/" + HOSTILE
+        collected = self.tags_in(self.page([hostile]))
+        self.assertEqual(set(collected.tags) - PAGE_TAGS, set(), "the page gained tags that the report does not write")
+
+    def test_the_hostile_text_is_still_shown_as_text(self):
+        page = self.page([row("a", "EXTRACT", description=HOSTILE)])
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
+        self.assertNotIn("<script>", page)
+
+    def test_the_weekly_new_activity_section_is_escaped_too(self):
+        weekly = self.load("--mode", "weekly", name="escaping_weekly")
+        moved = row("m", "EXTRACT", new_activity=True, description=HOSTILE, language=HOSTILE,
+                    old_pushed="2026-10-01<b>", pushed_at="2026-11-20<b>")
+        moved["full_name"] = "acme/" + HOSTILE
+        page = weekly.build_html([moved], stats(), {})
+        self.assertEqual(set(self.tags_in(page).tags) - PAGE_TAGS, set())
+        self.assertNotIn("<b>", page)
+
+    def test_a_quote_in_a_link_cannot_break_out_of_the_attribute(self):
+        evil = row("a", "EXTRACT", html_url='https://github.com/acme/a" onmouseover="alert(1)')
+        collected = self.tags_in(self.page([evil]))
+        self.assertEqual(collected.hrefs, ['https://github.com/acme/a" onmouseover="alert(1)'])
+
+    def test_ordinary_punctuation_is_left_exactly_as_it_was(self):
+        """Only & < > change. Apostrophes and quotes in text stay as typed, so a normal report is
+        byte-for-byte what it was, apart from ampersands."""
+        page = self.page([row("a", "EXTRACT", description="Don't \"quote\" me", why="it's fine")])
+        self.assertIn('<div class="repo-desc">Don\'t "quote" me</div>', page)
+        self.assertIn("<div class=\"repo-why\">→ it's fine</div>", page)
+
+    def test_an_ampersand_becomes_an_entity_and_displays_the_same(self):
+        page = self.page([row("a", "EXTRACT", description="Q&A tooling")])
+        self.assertIn('<div class="repo-desc">Q&amp;A tooling</div>', page)
+
+    def test_a_path_with_an_ampersand_in_the_footer_is_escaped(self):
+        repos = [row(f"r{i}", "EXTRACT") for i in range(16)]
+        self.m.OUTPUT_FILE = "/tmp/a&b/discoveries.json"
+        self.assertIn("Full data in /tmp/a&amp;b/discoveries.json.", self.page(repos))
+
+    def test_a_plain_report_is_unchanged_by_escaping(self):
+        page = self.page([row("a", "ADOPT", score=71.5, stars=1234, description="a tool", why="because")])
+        for fragment in (
+            '<a href="https://github.com/acme/a" target="_blank">acme/a</a>',
+            '<span class="repo-lang">Python</span>',
+            '<div class="repo-desc">a tool</div>',
+            '<div class="repo-why">→ because</div>',
+        ):
+            self.assertIn(fragment, page)
 
 
 if __name__ == "__main__":

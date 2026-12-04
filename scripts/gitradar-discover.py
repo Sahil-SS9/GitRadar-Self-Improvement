@@ -23,6 +23,7 @@ import collections
 import copy
 import difflib
 import hashlib
+import html as _html
 import json
 import math
 import os
@@ -2050,6 +2051,16 @@ def deduplicate_repos(repos):
 # ── Text Summary (clean, human-readable) ───────────────────────────
 
 
+def _h(value):
+    """Text from GitHub, made safe to place inside a page: only & < > change."""
+    return _html.escape("" if value is None else str(value), quote=False)
+
+
+def _ha(value):
+    """The same for a value inside a double-quoted attribute: quotes change too."""
+    return _html.escape("" if value is None else str(value), quote=True)
+
+
 DARK_CSS = """
 :root { color-scheme: dark; }
 body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f0e0d; color: #e0dcd6; margin: 0; padding: 20px; line-height: 1.5; }
@@ -2133,16 +2144,16 @@ def build_html(repos, stats, extra_stats=None):
                 bc = badge_class(r.get("classification", ""))
                 rows.append(f'<div class="repo">')
                 rows.append(f'<div class="repo-header">')
-                rows.append(f'<span class="repo-name"><a href="{r["html_url"]}" target="_blank">{r["full_name"]}</a></span>')
+                rows.append(f'<span class="repo-name"><a href="{_ha(r["html_url"])}" target="_blank">{_h(r["full_name"])}</a></span>')
                 rows.append(f'<span class="repo-stars">★ {display_stars(r)}</span>')
-                rows.append(f'<span class="repo-lang">{r.get("language") or "Unknown"}</span>')
+                rows.append(f'<span class="repo-lang">{_h(r.get("language") or "Unknown")}</span>')
                 rows.append(f'<span class="badge {bc}">{r.get("classification", "UNSORTED")}</span>')
                 rows.append(f'<span class="repo-score">Score: {r.get("score", 0)}</span>')
                 rows.append(f'</div>')
                 if r.get("description"):
-                    rows.append(f'<div class="repo-desc">{r["description"]}</div>')
+                    rows.append(f'<div class="repo-desc">{_h(r["description"])}</div>')
                 if r.get("old_pushed"):
-                    rows.append(f'<div class="repo-why">→ Last checked pushed: {r["old_pushed"][:10]}, now: {r.get("pushed_at","?")[:10]}</div>')
+                    rows.append(f'<div class="repo-why">→ Last checked pushed: {_h(r["old_pushed"][:10])}, now: {_h(r.get("pushed_at","?")[:10])}</div>')
                 rows.append(f'</div>')
 
     # Top repos
@@ -2154,20 +2165,20 @@ def build_html(repos, stats, extra_stats=None):
         prefix = "🔄 " if r.get("new_activity") else "🆕 " if r.get("new_find") else ""
         rows.append(f'<div class="repo">')
         rows.append(f'<div class="repo-header">')
-        rows.append(f'<span class="repo-name"><a href="{r["html_url"]}" target="_blank">{prefix}{r["full_name"]}</a></span>')
+        rows.append(f'<span class="repo-name"><a href="{_ha(r["html_url"])}" target="_blank">{prefix}{_h(r["full_name"])}</a></span>')
         rows.append(f'<span class="repo-stars">★ {display_stars(r)}</span>')
-        rows.append(f'<span class="repo-lang">{r["language"] or "Unknown"}</span>')
+        rows.append(f'<span class="repo-lang">{_h(r["language"] or "Unknown")}</span>')
         rows.append(f'<span class="badge {bc}">{r["classification"]}</span>')
         rows.append(f'<span class="repo-score">Score: {r["score"]}</span>')
         rows.append(f'</div>')
         if r.get("description"):
-            rows.append(f'<div class="repo-desc">{r["description"]}</div>')
-        rows.append(f'<div class="repo-why">→ {r["why"]}</div>')
+            rows.append(f'<div class="repo-desc">{_h(r["description"])}</div>')
+        rows.append(f'<div class="repo-why">→ {_h(r["why"])}</div>')
         rows.append(f'</div>')
 
     if len(repos) > len(top_repos):
         noise_count = len([r for r in repos if r.get("classification") == "NOISE"])
-        rows.append(f"<div class='footer'>+ {noise_count} noise-repos filtered. Full data in {OUTPUT_FILE}.</div>")
+        rows.append(f"<div class='footer'>+ {noise_count} noise-repos filtered. Full data in {_h(OUTPUT_FILE)}.</div>")
 
     rows.append("</div></body></html>")
     return "\n".join(rows)
