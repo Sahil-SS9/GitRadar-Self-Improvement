@@ -218,5 +218,19 @@ class ChoosingTheScorerTests(ScorerCase):
                 self.assertIn("keywords", message)
 
 
+class RetiredBandingTests(SettingsCase):
+    """The public script's old fallback banding had no caller and is gone (decision Q3)."""
+
+    def test_the_old_banding_function_is_removed(self):
+        self.assertFalse(hasattr(self.load(), "classify_score"), "classify_score should have been removed")
+
+    def test_the_stack_scorers_reason_table_is_still_there(self):
+        # CLASSIFICATION_REASONS belongs to the stack scorer's labels and stays.
+        m = self.load()
+        self.assertTrue(m.CLASSIFICATION_REASONS)
+        for label in m.CLASSIFICATION_REASONS:
+            self.assertTrue(m.CLASSIFICATION_REASONS[label].strip(), label)
+
+
 if __name__ == "__main__":
     unittest.main()

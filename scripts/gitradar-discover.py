@@ -1755,15 +1755,6 @@ CLASSIFICATION_REASONS = {
 }
 
 
-def classify_score(score):
-    """Fallback banding, used only when the scoring script cannot be loaded."""
-    for floor, label in ((80, "ADOPT"), (60, "EXTRACT"), (50, "FORK/PRODUCT"),
-                         (40, "PLUGIN/SKILL"), (20, "INSPIRATION"), (0, "NOISE")):
-        if score >= floor:
-            return label
-    return "NOISE"
-
-
 def score_all(repos):
     """Score, classify and explain every repo, then sort by score descending.
 
