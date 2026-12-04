@@ -518,7 +518,6 @@ def read_committed_discoveries(path=None):
     artefact the commit promises is checked — the discoveries bytes and the
     manifest bytes — and the generation must agree across all three.
     """
-    path = pathlib_path = path or OUTPUT_FILE
     try:
         commit = json.loads(_read_bytes(COMMIT_FILE).decode("utf-8"))
     except (OSError, ValueError, UnicodeDecodeError):
@@ -528,6 +527,18 @@ def read_committed_discoveries(path=None):
         return None
     if commit["status"] != "complete":
         return None
+    if path is None:
+        # Follow the pointer: it names the file whose bytes it binds. That is the per-mode
+        # file, not the shared discoveries.json kept for older readers. As with the manifest
+        # below, a configured path whose name matches wins, so a relocated data folder stays
+        # self-consistent.
+        for known in (OUTPUT_FILE, DISCOVERIES_MODE_FILE):
+            if os.path.basename(known) == commit["discoveries_file"]:
+                path = known
+                break
+        else:
+            path = os.path.join(DATA_DIR, commit["discoveries_file"])
+    pathlib_path = path
     if os.path.basename(pathlib_path) != commit["discoveries_file"]:
         return None
 
