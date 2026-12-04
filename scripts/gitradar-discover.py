@@ -1302,6 +1302,20 @@ def _json_kind(value):
     return "an object"
 
 
+def _cache_damage(document):
+    """Why a parsed cache document cannot be used, or None when it can.
+
+    One rule for the loader, the saver and the stats, so they cannot disagree.
+    The old list-of-names format is not damage: it is migrated, with its own message.
+    """
+    if not isinstance(document, dict):
+        return f"expected a JSON object, found {_json_kind(document)}"
+    seen = document.get("seen", {})
+    if isinstance(seen, (dict, list)):
+        return None
+    return f'"seen" should be an object of repos, found {_json_kind(seen)}'
+
+
 def _cache_damaged(why):
     """Report a cache file that cannot be used and start with an empty cache.
 
@@ -1326,8 +1340,9 @@ def load_cache_v2():
             data = json.load(f)
     except ValueError:  # not JSON, or not text at all
         return _cache_damaged("not valid JSON")
-    if not isinstance(data, dict):
-        return _cache_damaged(f"expected a JSON object, found {_json_kind(data)}")
+    reason = _cache_damage(data)
+    if reason:
+        return _cache_damaged(reason)
     try:
         seen_data = data.get("seen", {})
         if isinstance(seen_data, list):
@@ -1363,9 +1378,9 @@ def load_cache_v2():
             if expired > 0:
                 print(f"CACHE: pruned {expired} expired entries (TTL={CACHE_TTL_DAYS}d), {len(active)} active", file=sys.stderr)
             return active, pushed_map
-        return _cache_damaged(f'"seen" should be an object of repos, found {_json_kind(seen_data)}')
     except KeyError:
-        return set(), {}
+        pass
+    return set(), {}
 
 
 def cache_entry_is_active(entry, now=None):
@@ -1409,15 +1424,21 @@ def save_cache_v2(seen_set, pushed_map=None, checked_set=None):
                 try:
                     with open(CACHE_FILE, encoding="utf-8") as f:
                         old_data = json.load(f)
-                    old_seen = old_data.get("seen", {})
-                    if isinstance(old_seen, dict):
-                        for repo, entry in old_seen.items():
-                            if isinstance(entry, str):
-                                old_entries[repo] = {"first_seen": entry, "last_pushed": ""}
-                            elif isinstance(entry, dict):
-                                old_entries[repo] = entry
-                except (json.JSONDecodeError, KeyError):
-                    pass
+                    damage = _cache_damage(old_data)
+                except ValueError:  # not JSON, or not text at all
+                    old_data, damage = {}, "not valid JSON"
+                if damage:
+                    # Nothing in a damaged file can be kept; say so and write a fresh one over it,
+                    # so one bad file does not stop every later save.
+                    print(f"CACHE: {os.path.basename(CACHE_FILE)} is damaged ({damage}); replacing it", file=sys.stderr)
+                    old_data = {}
+                old_seen = old_data.get("seen", {})
+                if isinstance(old_seen, dict):
+                    for repo, entry in old_seen.items():
+                        if isinstance(entry, str):
+                            old_entries[repo] = {"first_seen": entry, "last_pushed": ""}
+                        elif isinstance(entry, dict):
+                            old_entries[repo] = entry
             # Merge against the store as it stands NOW, not the snapshot this
             # run loaded before collecting. Another run may have added names
             # while we collected; rewriting only our stale set deleted theirs.
@@ -1492,7 +1513,7 @@ def cache_stats():
                 data = json.load(f)
             if isinstance(data.get("seen"), dict):
                 entries = data["seen"]
-        except (json.JSONDecodeError, OSError, AttributeError):
+        except (ValueError, OSError, AttributeError):  # ValueError: not JSON, or not text at all
             entries = {}
     return {
         "total": len(entries),

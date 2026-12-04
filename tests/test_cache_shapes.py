@@ -143,5 +143,85 @@ class HealthyFileTests(CacheShapeCase):
         self.assertIn("pruned 2 expired entries", warning)
 
 
+# Every damaged file the loader copes with, as bytes, for the save and the stats.
+DAMAGED_FILES = [
+    ("a list", json.dumps([1, 2]).encode()),
+    ("text", json.dumps(MARKER).encode()),
+    ("a number", b"7"),
+    ("null", b"null"),
+    ('"seen" as text', json.dumps({"seen": MARKER}).encode()),
+    ('"seen" as a number', json.dumps({"seen": 5}).encode()),
+    ('"seen" as null', json.dumps({"seen": None}).encode()),
+    ("not JSON", b"{oops"),
+    ("bytes that are not text", b"\xff\xfe\x00garbage\x80"),
+    ("an empty file", b""),
+]
+
+
+class SaveOverADamagedFileTests(CacheShapeCase):
+    """Starting empty is only true if the next save replaces the bad file; before this, a
+    whole-file shape made the save fail on every run, so the cache could never recover."""
+
+    def save(self, names=("acme/new",)):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            committed = self.m.save_cache_v2(set(names), {})
+        return committed, err.getvalue()
+
+    def test_a_save_over_any_damaged_file_succeeds_and_replaces_it(self):
+        for label, raw in DAMAGED_FILES:
+            with self.subTest(file=label):
+                self.put(raw)
+                committed, _ = self.save()
+                self.assertTrue(committed, "the save failed, so the cache could never recover")
+                document = json.load(open(self.m.CACHE_FILE))
+                self.assertEqual(list(document["seen"]), ["acme/new"])
+
+    def test_after_the_save_the_cache_loads_cleanly_and_quietly(self):
+        for label, raw in DAMAGED_FILES:
+            with self.subTest(file=label):
+                self.put(raw)
+                self.save()
+                result, warning = self.load_cache()
+                self.assertEqual(result[0], {"acme/new"})
+                self.assertEqual(warning, "")
+
+    def test_the_save_says_it_is_replacing_a_damaged_file_and_names_nothing_from_it(self):
+        for label, raw in DAMAGED_FILES:
+            with self.subTest(file=label):
+                self.put(raw)
+                _, warning = self.save()
+                self.assertIn("CACHE:", warning)
+                self.assertIn("damaged", warning)
+                self.assertNotIn(MARKER, warning)
+                self.assertNotIn("Failed to write cache", warning)
+
+    def test_a_healthy_file_is_merged_as_before_and_the_save_stays_quiet_about_damage(self):
+        fresh = self.m.datetime.now(self.m.timezone.utc).isoformat()
+        self.put({"seen": {"acme/old": {"first_seen": fresh, "last_pushed": "2026-11-01T00:00:00Z"}}})
+        committed, warning = self.save()
+        self.assertTrue(committed)
+        self.assertNotIn("damaged", warning)
+        self.assertEqual(sorted(json.load(open(self.m.CACHE_FILE))["seen"]), ["acme/new", "acme/old"])
+
+    def test_a_missing_file_is_created_without_any_damage_warning(self):
+        committed, warning = self.save()
+        self.assertTrue(committed)
+        self.assertNotIn("damaged", warning)
+
+
+class CacheStatsOverADamagedFileTests(CacheShapeCase):
+    def test_the_stats_of_any_damaged_file_are_zero_and_do_not_raise(self):
+        for label, raw in DAMAGED_FILES:
+            with self.subTest(file=label):
+                self.put(raw)
+                self.assertEqual(self.m.cache_stats(), {"total": 0, "pushed_tracked": 0})
+
+    def test_the_stats_of_a_good_file_are_unchanged(self):
+        fresh = self.m.datetime.now(self.m.timezone.utc).isoformat()
+        self.put({"seen": {"acme/a": {"first_seen": fresh, "last_pushed": "2026-11-01T00:00:00Z"}, "acme/b": fresh}})
+        self.assertEqual(self.m.cache_stats(), {"total": 2, "pushed_tracked": 1})
+
+
 if __name__ == "__main__":
     unittest.main()
