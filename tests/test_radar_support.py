@@ -274,6 +274,60 @@ class MonkeyPatchTests(unittest.TestCase):
         self.assertTrue(result.wasSuccessful())
 
 
+class MonkeyPatchContextTests(unittest.TestCase):
+    """``pytest.MonkeyPatch.context()``: a patch scope that ends with the ``with`` block."""
+
+    def test_the_patch_ends_when_the_block_ends_not_when_the_test_ends(self):
+        class Box:
+            value = "original"
+
+        inside, after = [], []
+
+        def test_t():
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(Box, "value", "patched")
+                inside.append(Box.value)
+            after.append(Box.value)
+
+        _, result = run({"test_t": test_t})
+        self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
+        self.assertEqual(inside, ["patched"])
+        self.assertEqual(after, ["original"], "the patch outlived its with block")
+
+    def test_the_patch_is_undone_when_the_block_raises(self):
+        class Box:
+            value = "original"
+
+        with self.assertRaises(RuntimeError):
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(Box, "value", "patched")
+                raise RuntimeError("boom")
+        self.assertEqual(Box.value, "original")
+
+    def test_environment_changes_are_undone_at_the_end_of_the_block(self):
+        name = "GITRADAR_TEST_CTX_ENV"
+        os.environ.pop(name, None)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv(name, "set")
+            self.assertEqual(os.environ[name], "set")
+        self.assertNotIn(name, os.environ)
+
+    def test_patches_in_nested_blocks_unwind_in_order(self):
+        class Box:
+            value = 0
+
+        with pytest.MonkeyPatch.context() as outer:
+            outer.setattr(Box, "value", 1)
+            with pytest.MonkeyPatch.context() as inner:
+                inner.setattr(Box, "value", 2)
+                self.assertEqual(Box.value, 2)
+            self.assertEqual(Box.value, 1)
+        self.assertEqual(Box.value, 0)
+
+    def test_the_class_is_reachable_as_pytest_dot_monkeypatch(self):
+        self.assertIs(pytest.MonkeyPatch, support.MonkeyPatch)
+
+
 class TmpPathTests(unittest.TestCase):
     def test_tmp_path_is_a_real_folder_removed_afterwards(self):
         seen = []

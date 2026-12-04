@@ -120,9 +120,20 @@ class MonkeyPatch:
 
     _MISSING = object()
 
-    def __init__(self, testcase):
+    def __init__(self, testcase=None):
         self._undo = []
-        testcase.addCleanup(self.undo)
+        if testcase is not None:
+            testcase.addCleanup(self.undo)
+
+    @classmethod
+    @contextlib.contextmanager
+    def context(cls):
+        """``pytest.MonkeyPatch.context()``: patches last until the ``with`` block ends."""
+        patch = cls()
+        try:
+            yield patch
+        finally:
+            patch.undo()
 
     def setattr(self, target, name, value, raising=True):
         old = getattr(target, name) if raising else getattr(target, name, self._MISSING)
@@ -280,4 +291,6 @@ def suite(namespace):
     return result
 
 
-pytest = types.SimpleNamespace(fixture=fixture, mark=_Mark(), raises=raises, skip=skip, suite=suite)
+pytest = types.SimpleNamespace(
+    fixture=fixture, mark=_Mark(), raises=raises, skip=skip, suite=suite, MonkeyPatch=MonkeyPatch
+)
