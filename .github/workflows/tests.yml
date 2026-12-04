@@ -16,4 +16,4 @@ jobs:
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v
       - name: Compile scripts
-        run: python3 -m py_compile scripts/gitradar-discover.py scripts/gitradar-score.py scripts/upstream-monitor.py tests/test_gitradar.py
+        run: python3 -m py_compile scripts/gitradar-discover.py scripts/gitradar-replay.py scripts/gitradar-score.py scripts/upstream-monitor.py tests/test_gitradar.py
