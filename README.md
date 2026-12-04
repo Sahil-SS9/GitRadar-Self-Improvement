@@ -231,6 +231,8 @@ GitRadar learns from its own performance to keep the signal clean:
 - **Signal < 10% for 5 consecutive runs** → Aggressive increase (threshold +50)
 - **Otherwise** → No change (hold)
 
+The threshold also sets how strict the searches are: each query asks for at least three quarters of the threshold in stars, and never less than the minimum written into its own template.
+
 All tuning decisions are logged in the discovery output and saved to `thresholds.json` for inspection.
 
 Default threshold: 75. Range: 25-500.

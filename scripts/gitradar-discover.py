@@ -604,23 +604,11 @@ def tune_and_publish(noise_rate_pct, signal_rate_pct, acquisition_outcome=None):
 
 
 def build_queries(thresholds):
-    """Build query dicts with dynamic star thresholds applied.
-    For primary/language queries: enforce global threshold as floor.
-    For topic queries: keep intentionally low threshold (no floor).
-    """
     base_threshold = thresholds["star_threshold"]
     queries = []
     for tpl in QUERY_TEMPLATES:
-        q_template = tpl["q"]
-        # Detect topic queries by presence of "topic:" in the template
-        is_topic_query = "topic:" in q_template
-        if is_topic_query:
-            # Topic queries: use exactly the star_base from template (no floor)
-            star_eff = tpl["star_base"]
-        else:
-            # Primary/language queries: enforce global threshold as minimum
-            star_eff = max(tpl["star_base"], base_threshold)
-        q = q_template.replace("{stars}", str(star_eff))
+        star_eff = max(tpl["star_base"], int(base_threshold * 0.75))
+        q = tpl["q"].replace("{stars}", str(star_eff))
         queries.append({"q": q, "sort": tpl["sort"], "order": tpl["order"]})
     return queries
 
