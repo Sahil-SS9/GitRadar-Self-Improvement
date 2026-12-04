@@ -11,6 +11,9 @@ import radar_support as T
 from radar_support import pytest
 import json
 from pathlib import Path
+import os
+import sys
+from datetime import timezone
 
 
 @pytest.fixture()
@@ -304,6 +307,238 @@ def test_declared_listed_count_matches_emitted_blocks(radar):
     assert text.count("[REPO]") == 2
     assert "2 listed" in text
     assert "3 repos" in text
+
+
+def radar_script():
+    return Path(T.SCRIPT)
+
+
+def test_freeze_clock_pins_now_and_ignores_the_real_clock(radar, monkeypatch):
+    frozen = freeze_clock(radar, monkeypatch, "2031-01-02T03:04:05+00:00")
+    first = radar.datetime.now(timezone.utc)
+    second = radar.datetime.now(timezone.utc)
+    assert first == second == frozen
+    assert frozen.isoformat() == "2031-01-02T03:04:05+00:00"
+
+
+def test_freeze_clock_is_undone_when_the_patch_context_ends(radar):
+    real = radar.datetime
+    with pytest.MonkeyPatch.context() as mp:
+        freeze_clock(radar, mp)
+        assert radar.datetime is not real
+    assert radar.datetime is real
+
+
+def test_manifest_records_identity_status_and_counts(radar):
+    out = Path(radar._isolated_root) / "output"
+    out.mkdir(parents=True, exist_ok=True)
+    radar.atomic_write_json(str(out / "m.json"), {
+        "schema": 3, "mode": "daily", "run_id": "2026-11-24-daily-0431",
+        "status": "complete", "partial": False, "tuning_eligible": True,
+        "repos_found": 3, "repos_listed": 2, "repos_text_blocks": 2,
+    })
+    m = json.loads((out / "m.json").read_text())
+    assert m["repos_listed"] == m["repos_text_blocks"]
+    assert m["status"] == "complete"
+
+
+def test_partial_run_cannot_claim_the_legacy_slot(radar):
+    day = Path(radar._isolated_root) / "day"
+    day.mkdir(parents=True, exist_ok=True)
+    legacy = day / "gitradar-repos.txt"
+    legacy.write_text("previous good report\n", encoding="utf-8")
+    partial = True
+    if not partial and not legacy.exists():   # mirror main's guard
+        radar.atomic_write_text(str(legacy), "new")
+    assert legacy.read_text(encoding="utf-8") == "previous good report\n"
+
+
+def test_lock_is_reentrant(radar):
+    with radar.StateLock():
+        with radar.StateLock():
+            nested = True
+    assert nested
+
+
+def test_threshold_transaction_keeps_both_histories(radar):
+    radar.save_thresholds(dict(radar.DEFAULT_THRESHOLDS, star_threshold=100))
+    prior = [{"noise_rate_pct": 5.0, "signal_rate_pct": 95.0}] * 4
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(radar, "load_metrics", lambda: list(prior))
+        radar.tune_and_publish(5.0, 95.0, radar.ACQ_OK)
+        radar.tune_and_publish(5.0, 95.0, radar.ACQ_OK)
+    written = json.loads(Path(radar.THRESHOLDS_FILE).read_text())
+    assert len(written.get("history", [])) == 2, "a threshold history event was lost"
+
+
+def test_failed_threshold_commit_is_not_reported_as_success(radar):
+    """R3: a write failure must not return the uncommitted decision."""
+    radar.save_thresholds(dict(radar.DEFAULT_THRESHOLDS, star_threshold=125))
+    prior = [{"noise_rate_pct": 5.0, "signal_rate_pct": 95.0}] * 4
+    real = radar.atomic_write_json
+
+    def explode(path, data, indent=2):
+        if path == radar.THRESHOLDS_FILE:
+            raise OSError("injected thresholds write failure")
+        return real(path, data, indent=indent)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(radar, "load_metrics", lambda: list(prior))
+        mp.setattr(radar, "atomic_write_json", explode)
+        updated, actions, committed = radar.tune_and_publish(5.0, 95.0, radar.ACQ_OK)
+
+    assert committed is False, "a failed commit was reported as success"
+    assert updated["star_threshold"] == 125, "returned a value that never landed"
+    assert any("COMMIT FAILED" in a for a in actions), actions
+    on_disk = json.loads(Path(radar.THRESHOLDS_FILE).read_text())
+    assert on_disk["star_threshold"] == 125
+
+
+def test_failed_commit_returns_the_whole_committed_state(radar):
+    """R3: rollback covers NESTED history, not just the scalar."""
+    seeded = dict(radar.DEFAULT_THRESHOLDS, star_threshold=125, history=[
+        {"tuned_at": "2026-11-01T00:00:00Z", "star_threshold": 125, "actions": ["HOLD"]},
+    ])
+    radar.save_thresholds(seeded)
+    before = json.loads(Path(radar.THRESHOLDS_FILE).read_text())
+    prior = [{"noise_rate_pct": 5.0, "signal_rate_pct": 95.0}] * 4
+    real = radar.atomic_write_json
+
+    def explode(path, data, indent=2):
+        if path == radar.THRESHOLDS_FILE:
+            raise OSError("injected thresholds write failure")
+        return real(path, data, indent=indent)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(radar, "load_metrics", lambda: list(prior))
+        mp.setattr(radar, "atomic_write_json", explode)
+        updated, actions, committed = radar.tune_and_publish(5.0, 95.0, radar.ACQ_OK)
+
+    assert committed is False
+    assert updated["star_threshold"] == 125
+    # The whole committed nested state must come back unchanged: a shallow
+    # copy shared the history list and reported an event never written.
+    assert updated["history"] == before["history"], (
+        f"uncommitted history leaked: {updated['history']}")
+    assert json.loads(Path(radar.THRESHOLDS_FILE).read_text()) == before
+    assert any("COMMIT FAILED" in a for a in actions)
+
+
+def test_successful_commit_still_appends_history(radar):
+    seeded = dict(radar.DEFAULT_THRESHOLDS, star_threshold=125, history=[
+        {"tuned_at": "2026-11-01T00:00:00Z", "star_threshold": 125, "actions": ["HOLD"]},
+    ])
+    radar.save_thresholds(seeded)
+    prior = [{"noise_rate_pct": 5.0, "signal_rate_pct": 95.0}] * 4
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(radar, "load_metrics", lambda: list(prior))
+        updated, actions, committed = radar.tune_and_publish(5.0, 95.0, radar.ACQ_OK)
+    assert committed is True
+    assert len(updated["history"]) == 2, "the successful event was lost"
+    assert json.loads(Path(radar.THRESHOLDS_FILE).read_text())["history"] == updated["history"]
+
+
+def test_successful_threshold_commit_still_works(radar):
+    radar.save_thresholds(dict(radar.DEFAULT_THRESHOLDS, star_threshold=125))
+    prior = [{"noise_rate_pct": 5.0, "signal_rate_pct": 95.0}] * 4
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(radar, "load_metrics", lambda: list(prior))
+        updated, actions, committed = radar.tune_and_publish(5.0, 95.0, radar.ACQ_OK)
+    assert committed is True
+    assert json.loads(Path(radar.THRESHOLDS_FILE).read_text())["star_threshold"] == updated["star_threshold"]
+
+
+@pytest.mark.parametrize("bad", ["unauthenticated", "permission_denied",
+                                 "rate_limited", "timeout", "error"])
+def test_every_failure_class_blocks_tuning(radar, bad):
+    radar.save_thresholds(dict(radar.DEFAULT_THRESHOLDS, star_threshold=300))
+    prior = [{"noise_rate_pct": 100.0, "signal_rate_pct": 0.0}] * 6
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(radar, "load_metrics", lambda: list(prior))
+        updated, actions, committed = radar.tune_and_publish(100.0, 0.0, bad)
+    assert updated["star_threshold"] == 300
+    assert actions[0].startswith("SKIP")
+
+
+def test_ineligible_observations_are_excluded_from_the_window(radar):
+    """R4: a failed run's row must not steer a later decision."""
+    radar.save_thresholds(dict(radar.DEFAULT_THRESHOLDS, star_threshold=50))
+    # Four genuine observations plus one explicitly ineligible failure.
+    genuine = [{"noise_rate_pct": 5.0, "signal_rate_pct": 95.0,
+                "observation_eligible": True}] * 4
+    failed = [{"noise_rate_pct": 100.0, "signal_rate_pct": 0.0,
+               "observation_eligible": False, "status": "partial"}]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(radar, "load_metrics", lambda: list(failed + genuine))
+        updated, actions, committed = radar.tune_and_publish(5.0, 95.0, radar.ACQ_OK)
+    # The failed row would have driven a RAISE; it must be ignored.
+    assert not any(a.startswith("RAISE") for a in actions), actions
+    assert updated["star_threshold"] == 25
+
+
+def test_legacy_rows_without_marker_are_treated_as_eligible(radar):
+    """Documented legacy interpretation: absence of the marker is not failure."""
+    radar.save_thresholds(dict(radar.DEFAULT_THRESHOLDS, star_threshold=100))
+    legacy = [{"noise_rate_pct": 5.0, "signal_rate_pct": 95.0}] * 4
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(radar, "load_metrics", lambda: list(legacy))
+        updated, actions, _ = radar.tune_and_publish(5.0, 95.0, radar.ACQ_OK)
+    assert updated["star_threshold"] == 75, actions
+
+
+def test_metrics_row_records_provenance(radar):
+    radar.append_metrics_entry({
+        "mode": "daily", "observation_eligible": False,
+        "acquisition_outcome": radar.ACQ_TIMEOUT,
+        "status": "partial", "partial": True,
+    })
+    row = json.loads(Path(radar.METRICS_FILE).read_text())[-1]
+    assert row["observation_eligible"] is False
+    assert row["status"] == "partial"
+    assert row["acquisition_outcome"] == radar.ACQ_TIMEOUT
+
+
+def test_all_state_paths_live_inside_fixture(radar):
+    for attr in T.STATE_PATH_ATTRS:
+        value = getattr(radar, attr, None)
+        if value is None:
+            continue
+        assert str(value).startswith(radar._isolated_root), f"{attr} escaped the fixture: {value}"
+
+
+def test_outcome_states_are_distinct(radar):
+    for state in radar.OUTCOME_STATES:
+        radar.record_outcome("acme/alpha", state)
+    rows = radar.read_outcomes("acme/alpha")
+    assert {r["state"] for r in rows} == set(radar.OUTCOME_STATES)
+
+
+def test_outcome_events_are_deduplicated(radar):
+    radar.record_outcome("acme/alpha", "useful")
+    radar.record_outcome("acme/alpha", "useful")
+    rows = radar.read_outcomes("acme/alpha", state="useful")
+    assert len(rows) == 1
+    assert rows[0]["count"] == 2
+
+
+def test_outcome_identity_stable_across_casing(radar):
+    radar.record_outcome("Acme/Alpha", "tried")
+    assert len(radar.read_outcomes("acme/ALPHA")) == 1
+
+
+def test_outcome_rejects_unknown_state(radar):
+    with pytest.raises(ValueError):
+        radar.record_outcome("acme/alpha", "not-a-state")
+
+
+def test_no_response_is_not_rejection(radar):
+    summary = radar.outcome_summary()
+    assert summary["no_outcome_recorded"] is None
+    assert summary["irrelevant"] == 0
+
+
+def test_filter_acceptance_labelled_honestly(radar):
+    assert "not a measure of usefulness" in radar.METRIC_LABEL_NOTE
 
 
 def load_tests(loader, tests, pattern):

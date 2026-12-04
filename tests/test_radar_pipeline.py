@@ -17,6 +17,9 @@ from radar_support import api_item, load_radar, pytest
 import json
 from pathlib import Path
 from radar_support import _REAL_PATHS
+import sys
+from radar_support import REPO_ROOT
+from radar_support import STATE_PATH_ATTRS
 
 
 @pytest.fixture(scope="module")
@@ -47,7 +50,7 @@ def test_search_without_token_returns_empty(radar):
 
 
 def test_classification_is_wired_and_produces_labels(radar):
-    """Private classification is wired — unlike public it emits the field."""
+    """Classification is wired and emits the field."""
     classified = radar.classify_all([api_item("acme/alpha")])
     assert len(classified) == 1
     row = classified[0]
@@ -267,6 +270,97 @@ def test_spam_name_filter_does_not_catch_legit_names(radar):
         }
         _, reason = radar.classify_noise(repo, thresholds)
         assert reason != "spam_name", legit
+
+
+def _collect(radar, method_name, queries, search, trending=None):
+    """Run collect_daily/collect_weekly with every I/O seam patched."""
+    with mock.patch.object(radar, "load_cache_v2", return_value=(set(), {})), \
+            mock.patch.object(radar, "save_cache_v2") as save_cache, \
+            mock.patch.object(radar, "scrape_all_trending", return_value=list(trending or [])), \
+            mock.patch.object(radar, "enrich_trending_metadata", side_effect=lambda repos, limit=None: list(repos)), \
+            mock.patch.object(radar, "github_search", side_effect=search) as search_mock:
+        repos, extra = getattr(radar, method_name)(queries)
+    return repos, extra, search_mock, save_cache
+
+
+def test_mode_flag_is_read_from_argv_at_import():
+    """Documents the import-time argv hazard this harness has to contain."""
+    module = load_radar("radar_mode_probe", argv=["probe", "--mode", "weekly"])
+    assert module.MODE == "weekly"
+
+
+def test_default_mode_is_daily():
+    module = load_radar("radar_mode_default", argv=["probe"])
+    assert module.MODE == "daily"
+
+
+def test_import_restores_caller_argv():
+    before = list(sys.argv)
+    load_radar("radar_argv_restore", argv=["probe", "--mode", "weekly"])
+    assert sys.argv == before
+
+
+def test_state_paths_are_redirected_away_from_checkout(radar):
+    """No state path may still point inside the checkout."""
+    for attr in STATE_PATH_ATTRS:
+        actual = getattr(radar, attr, None)
+        if actual is None:
+            continue
+        assert not str(actual).startswith(str(REPO_ROOT)), (
+            f"{attr} still points into the checkout: {actual}"
+        )
+
+
+def test_collect_daily_returns_api_items(radar):
+    def search(query, sort="stars", order="desc", per_page=100, page=1):
+        if page == 1:
+            return [api_item("acme/alpha"), api_item("acme/beta")], 2
+        return [], 2
+
+    repos, extra, search_mock, save_cache = _collect(radar, "collect_daily", ONE_QUERY, search)
+
+    assert [r["full_name"] for r in repos] == ["acme/alpha", "acme/beta"]
+    assert save_cache.called
+    assert search_mock.call_count == 2
+
+
+def test_collect_weekly_returns_api_items_and_stats(radar):
+    def search(query, sort="stars", order="desc", per_page=100, page=1):
+        if page == 1:
+            return [api_item("acme/alpha")], 1
+        return [], 1
+
+    repos, extra, _, save_cache = _collect(radar, "collect_weekly", ONE_QUERY, search)
+
+    assert [r["full_name"] for r in repos] == ["acme/alpha"]
+    assert {"re_evaluated", "with_new_activity", "new_finds", "total_in_scope"} <= set(extra)
+    # Coverage must be stated honestly and separately from inventory size.
+    assert {"cache_size", "attempted", "checked", "not_queried", "recheck"} <= set(extra)
+    assert save_cache.called
+
+
+def test_empty_search_yields_empty_collection(radar):
+    """A successful empty search is a valid, non-error outcome."""
+    repos, extra, _, _ = _collect(radar, "collect_daily", ONE_QUERY, lambda *a, **k: ([], 0))
+    assert repos == []
+    assert extra["new_api"] == 0
+
+
+def test_check_confirms_last_checked_moves_only_for_checked_repos(radar):
+    """last_checked must not be refreshed for a repo nobody re-verified."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    old = "2026-01-01T00:00:00Z"
+    radar.save_cache_v2(
+        {"acme/alpha", "acme/quiet"},
+        {"acme/alpha": "2026-11-20T00:00:00Z"},
+        checked_set={"acme/alpha"},
+    )
+    written = _json.loads(_Path(radar.CACHE_FILE).read_text(encoding="utf-8"))["seen"]
+
+    assert written["acme/alpha"]["last_checked"] != old
+    assert written["acme/quiet"]["last_checked"] == "" or written["acme/quiet"]["last_checked"] == old
 
 
 def load_tests(loader, tests, pattern):

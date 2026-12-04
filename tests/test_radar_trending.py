@@ -159,5 +159,23 @@ def test_trending_row_survives_collector_and_filter(radar, method):
     assert "acme/trending-only" in names, f"{method} filtered Trending row out: {reasons}"
 
 
+def test_collector_preserves_scraped_metadata(radar):
+    """Whatever the scrape/enrichment found must reach the collected record."""
+    scraped = [{"full_name": "acme/rich", "stars": 480, "description": "a real description",
+                "language": "TypeScript", "topics": ["llm"], "forks": 54,
+                "created_at": "2026-09-12T00:00:00Z", "pushed_at": "2026-11-20T00:00:00Z",
+                "open_issues": 4, "license": "MIT", "html_url": "https://github.com/acme/rich",
+                "source": "trending-weekly", "metadata_status": "complete"}]
+
+    repos, _ = _run_collector(radar, "collect_daily", scraped)
+    row = next(r for r in repos if r["full_name"] == "acme/rich")
+
+    assert row["stars"] == 480
+    assert row["description"] == "a real description"
+    assert row["language"] == "TypeScript"
+    assert row["topics"] == ["llm"]
+    assert row["metadata_status"] == "complete"
+
+
 def load_tests(loader, tests, pattern):
     return pytest.suite(globals())
