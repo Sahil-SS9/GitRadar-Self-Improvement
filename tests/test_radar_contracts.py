@@ -190,5 +190,104 @@ def test_unknown_metadata_scores_without_crashing(radar):
     assert "score" in scored and "classification" in scored
 
 
+def test_measured_zero_is_still_a_dead_repo(radar):
+    row = {"full_name": "a/b", "stars": 0, "forks": 0, "language": "", "topics": [],
+           "metadata_status": "complete", "description": "", "created_at": "",
+           "pushed_at": "", "open_issues": 0, "license": "", "html_url": "", "source": "api"}
+    assert radar.classify_noise(row, radar.DEFAULT_THRESHOLDS) == (True, "dead_repo")
+
+
+def test_successful_enrichment_metadata_survives(radar):
+    scraped = [{"full_name": "acme/rich", "stars": 480, "description": "real",
+                "language": "TS", "topics": ["llm"], "source": "trending-daily",
+                "metadata_status": "complete"}]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(radar, "load_cache_v2", lambda: (set(), {}))
+        mp.setattr(radar, "save_cache_v2", lambda *a, **k: None)
+        mp.setattr(radar, "scrape_all_trending", lambda: list(scraped))
+        mp.setattr(radar, "enrich_trending_metadata", lambda r, limit=None: list(r))
+        mp.setattr(radar, "github_search", lambda *a, **k: ([], 0))
+        repos, _ = radar.collect_daily([{"q": "q", "sort": "stars", "order": "desc"}])
+    row = next(r for r in repos if r["full_name"] == "acme/rich")
+    assert row["stars"] == 480
+
+
+def test_weekly_invokes_recheck_only_with_a_budget(radar, monkeypatch):
+    """R5: the helper is wired into weekly, and stays off without a budget."""
+    monkeypatch.delenv(radar.RECHECK_BUDGET_ENV, raising=False)
+    radar.atomic_write_json(radar.CACHE_FILE, {"seen": {
+        "acme/quiet": {"first_seen": "2026-11-20T00:00:00Z",
+                       "last_pushed": "2026-11-01T00:00:00Z", "last_checked": ""},
+    }})
+    calls = []
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(radar, "scrape_all_trending", lambda: [])
+        mp.setattr(radar, "enrich_trending_metadata", lambda r, limit=None: list(r))
+        mp.setattr(radar, "github_search", lambda *a, **k: ([], 0))
+        mp.setattr(radar, "github_repo_metadata", lambda i, timeout=10: calls.append(i) or None)
+        _, extra = radar.collect_weekly([{"q": "q", "sort": "stars", "order": "desc"}])
+    assert extra["recheck"]["enabled"] is False
+    assert "no per-run recheck budget" in extra["recheck"]["reason"]
+    assert calls == [], "recheck ran without a budget"
+
+
+def test_weekly_recheck_persists_only_observed_facts(radar, monkeypatch):
+    freeze_clock(radar, monkeypatch)
+    monkeypatch.setenv(radar.RECHECK_BUDGET_ENV, "2")
+    radar.atomic_write_json(radar.CACHE_FILE, {"seen": {
+        "acme/r0": {"first_seen": "2026-11-20T00:00:00Z",
+                    "last_pushed": "2026-11-01T00:00:00Z", "last_checked": ""},
+        "acme/r1": {"first_seen": "2026-11-20T00:00:00Z",
+                    "last_pushed": "2026-11-01T00:00:00Z", "last_checked": ""},
+        "acme/gone": {"first_seen": "2026-11-20T00:00:00Z",
+                      "last_pushed": "", "last_checked": ""},
+    }})
+    calls = []
+
+    def fetch(ident, timeout=10):
+        calls.append(ident)
+        # Sorted order is acme/gone then acme/r0; r1 stays deferred.
+        if ident == "acme/gone":
+            return None                     # attempted but unavailable
+        return {"pushed_at": "2026-11-22T00:00:00Z"}
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(radar, "scrape_all_trending", lambda: [])
+        mp.setattr(radar, "enrich_trending_metadata", lambda r, limit=None: list(r))
+        mp.setattr(radar, "github_search", lambda *a, **k: ([], 0))
+        mp.setattr(radar, "github_repo_metadata", fetch)
+        _, extra = radar.collect_weekly([{"q": "q", "sort": "stars", "order": "desc"}])
+
+    rc = extra["recheck"]
+    assert rc["enabled"] is True
+    assert rc["attempted"] == 2 and len(calls) == 2, "budget not honoured"
+    assert calls == ["acme/gone", "acme/r0"], calls
+    assert rc["checked"] == 1 and rc["unavailable"] == 1
+
+    seen = json.loads(Path(radar.CACHE_FILE).read_text())["seen"]
+    # Observed fact persisted: last_pushed advanced and last_checked stamped.
+    assert seen["acme/r0"]["last_pushed"] == "2026-11-22T00:00:00Z"
+    assert seen["acme/r0"]["last_checked"]
+    assert seen["acme/r0"]["first_seen"] == "2026-11-20T00:00:00Z"
+    # Attempted-but-unavailable is not stamped as checked.
+    assert seen["acme/gone"]["last_checked"] == ""
+    # Never queried is neither checked nor called unavailable.
+    assert seen["acme/r1"]["last_checked"] == ""
+    assert extra["not_queried"] >= 1
+
+    # The backlog is durable and resumes rather than repeating.
+    queue = json.loads(Path(radar.RECHECK_QUEUE_FILE).read_text())
+    assert queue["pending"], "no durable backlog was recorded"
+
+    calls.clear()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(radar, "scrape_all_trending", lambda: [])
+        mp.setattr(radar, "enrich_trending_metadata", lambda r, limit=None: list(r))
+        mp.setattr(radar, "github_search", lambda *a, **k: ([], 0))
+        mp.setattr(radar, "github_repo_metadata", fetch)
+        radar.collect_weekly([{"q": "q", "sort": "stars", "order": "desc"}])
+    assert calls, "resume did not continue the backlog"
+
+
 def load_tests(loader, tests, pattern):
     return pytest.suite(globals())

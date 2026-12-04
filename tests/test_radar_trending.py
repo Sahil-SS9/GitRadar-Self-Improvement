@@ -115,5 +115,49 @@ def test_trending_only_record_is_preserved_not_discarded(radar):
     assert radar.classify_noise(known_zero, radar.DEFAULT_THRESHOLDS) == (True, "dead_repo")
 
 
+ONE_QUERY = [{"q": "language:python stars:>25", "sort": "stars", "order": "desc"}]
+
+
+def _run_collector(radar, method, trending, enrich=None):
+    """Drive the real collector with acquisition seams patched."""
+    enrich_mock = mock.patch.object(
+        radar, "enrich_trending_metadata",
+        side_effect=enrich if enrich is not None else (lambda repos, limit=None: list(repos)),
+    )
+    with mock.patch.object(radar, "load_cache_v2", return_value=(set(), {})), \
+            mock.patch.object(radar, "save_cache_v2"), \
+            mock.patch.object(radar, "scrape_all_trending", return_value=list(trending)), \
+            mock.patch.object(radar, "github_search", return_value=([], 0)), \
+            enrich_mock:
+        return getattr(radar, method)(ONE_QUERY)
+
+
+def test_known_zero_stars_is_still_a_dead_repo(radar):
+    """The exemption is for missing data, not for measured emptiness."""
+    known_zero = {"full_name": "a/b", "stars": 0, "forks": 0,
+                  "language": "", "topics": [], "metadata_status": "complete",
+                  "description": "", "created_at": "", "pushed_at": "",
+                  "open_issues": 0, "license": "", "html_url": "", "source": "api"}
+    assert radar.classify_noise(known_zero, radar.DEFAULT_THRESHOLDS) == (True, "dead_repo")
+
+
+@pytest.mark.parametrize("method", ["collect_daily", "collect_weekly"])
+def test_trending_row_survives_collector_and_filter(radar, method):
+    """The whole gate: real collector -> filter must not discard a Trending row."""
+    scraped = [{"full_name": "acme/trending-only", "stars": None, "description": "",
+                "source": "trending-daily", "metadata_status": "unknown"}]
+
+    repos, _ = _run_collector(radar, method, scraped)
+
+    row = next((r for r in repos if r["full_name"] == "acme/trending-only"), None)
+    assert row is not None, f"{method} dropped the Trending row during collection"
+    assert row["metadata_status"] == "unknown"
+    assert row["stars"] is None
+
+    kept, reasons = radar.filter_repos(repos, radar.DEFAULT_THRESHOLDS)
+    names = [r["full_name"] for r in kept]
+    assert "acme/trending-only" in names, f"{method} filtered Trending row out: {reasons}"
+
+
 def load_tests(loader, tests, pattern):
     return pytest.suite(globals())

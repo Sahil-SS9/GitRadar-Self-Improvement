@@ -14,6 +14,9 @@ from __future__ import annotations
 from unittest import mock
 
 from radar_support import api_item, load_radar, pytest
+import json
+from pathlib import Path
+from radar_support import _REAL_PATHS
 
 
 @pytest.fixture(scope="module")
@@ -104,6 +107,166 @@ def test_classify_all_preserves_items_while_sorting(radar):
     ])
     assert len(rows) == 3
     assert {r["full_name"] for r in rows} == {"acme/a", "acme/b", "acme/c"}
+
+
+ONE_QUERY = [{"q": "language:python stars:>25", "sort": "stars", "order": "desc"}]
+
+
+def test_collect_daily_persists_cache_without_touching_real_state(radar):
+    """The real cache writer must run and its written cache must be readable.
+
+    The previous version of this test replaced ``save_cache_v2`` with an
+    inert mock, so it asserted neither a write nor a round trip: a no-op
+    writer would have passed it. This version keeps the REAL writer (spied
+    with ``wraps=``) so production persistence actually executes, then
+    parses the file it wrote.
+
+    Acquisition is still mocked, and every cache/state path stays inside
+    the disposable fixture root created by ``load_radar``.
+    """
+    real_cache = Path(_REAL_PATHS["CACHE_FILE"])
+    real_before = real_cache.stat().st_mtime_ns if real_cache.exists() else None
+
+    # Fresh, disposable store for this test: no prior cache on disk.
+    assert not Path(radar.CACHE_FILE).exists()
+
+    def search(query, sort="stars", order="desc", per_page=100, page=1):
+        if page == 1:
+            return [api_item("acme/alpha", pushed_at="2026-11-21T09:00:00Z")], 1
+        return [], 1
+
+    with mock.patch.object(radar, "scrape_all_trending", return_value=[]), \
+            mock.patch.object(radar, "github_search", side_effect=search), \
+            mock.patch.object(radar, "save_cache_v2", wraps=radar.save_cache_v2) as save_spy:
+        repos, extra = radar.collect_daily(ONE_QUERY)
+
+    # The real writer was reached...
+    assert save_spy.call_count == 1
+    # ...and it actually put a file on disk inside the isolated root.
+    cache_path = Path(radar.CACHE_FILE)
+    assert str(cache_path).startswith(radar._isolated_root)
+    assert cache_path.exists(), "the real writer produced no cache file"
+
+    # Parse what production wrote, rather than trusting the call count.
+    written = json.loads(cache_path.read_text(encoding="utf-8"))
+    assert "seen" in written
+    seen = written["seen"]
+    assert isinstance(seen, dict)
+    assert "acme/alpha" in seen, f"collected repo missing from cache: {sorted(seen)}"
+
+    entry = seen["acme/alpha"]
+    assert set(entry) >= {"first_seen", "last_pushed"}, entry
+    assert entry["last_pushed"] == "2026-11-21T09:00:00Z"
+
+    # A real round trip: the loader reads the same file back.
+    active, pushed_map = radar.load_cache_v2()
+    assert "acme/alpha" in active
+    assert pushed_map.get("acme/alpha") == "2026-11-21T09:00:00Z"
+
+    # Production isolation still holds.
+    real_after = real_cache.stat().st_mtime_ns if real_cache.exists() else None
+    assert real_after == real_before, "the deployed/checkout cache must not be written"
+
+
+def test_weekly_re_evaluated_counts_real_checks(radar):
+    """FIXED (Phase 1D): `re_evaluated` counts repos actually checked.
+
+    It used to be `len(active_cache)` — an inventory count reported as if
+    every tracked repo had been re-checked. A run that re-verified nothing
+    still claimed the whole cache had been evaluated.
+    """
+    cache = {"acme/alpha", "acme/beta", "acme/gamma"}
+
+    def search(query, sort="stars", order="desc", per_page=100, page=1):
+        return [], 0          # nothing returned: nothing was checked
+
+    with mock.patch.object(radar, "load_cache_v2", return_value=(cache, {})), \
+            mock.patch.object(radar, "save_cache_v2"), \
+            mock.patch.object(radar, "scrape_all_trending", return_value=[]), \
+            mock.patch.object(radar, "enrich_trending_metadata",
+                              side_effect=lambda repos, limit=None: list(repos)), \
+            mock.patch.object(radar, "github_search", side_effect=search):
+        _, extra = radar.collect_weekly(ONE_QUERY)
+
+    assert extra["checked"] == 0, "claimed checks that never happened"
+    # Discovery not returning a repo means it was NOT QUERIED, not unavailable.
+    assert extra["not_queried"] == 3
+    assert extra["recheck"]["enabled"] is False, "recheck ran without an operator budget"
+    assert extra["cache_size"] == 3, "inventory count must stay separate"
+    assert extra["re_evaluated"] == 0
+
+
+def test_weekly_counts_only_repos_genuinely_checked(radar):
+    """A repo returned by this run counts as checked; the others do not."""
+    cache = {"acme/alpha", "acme/gone"}
+    returned = [api_item("acme/alpha")]
+
+    def search(query, sort="stars", order="desc", per_page=100, page=1):
+        return (returned, 1) if page == 1 else ([], 1)
+
+    with mock.patch.object(radar, "load_cache_v2", return_value=(cache, {})), \
+            mock.patch.object(radar, "save_cache_v2"), \
+            mock.patch.object(radar, "scrape_all_trending", return_value=[]), \
+            mock.patch.object(radar, "enrich_trending_metadata",
+                              side_effect=lambda repos, limit=None: list(repos)), \
+            mock.patch.object(radar, "github_search", side_effect=search):
+        _, extra = radar.collect_weekly(ONE_QUERY)
+
+    assert extra["checked"] == 1
+    assert extra["not_queried"] == 1
+    assert extra["re_evaluated"] == 1
+
+
+def test_absent_repo_is_retained_not_deleted_from_watchlist(radar):
+    """FIXED (Phase 1D): absence from discovery is not a deletion instruction.
+
+    `collect_weekly` built its saved set from an empty set, so every weekly
+    run replaced the whole watchlist with whatever that single scan
+    returned. A temporarily unreachable repo silently vanished.
+    """
+    cache = {"acme/alpha", "acme/quiet", "acme/temporarily-gone"}
+    saved: dict = {}
+
+    def fake_save(seen_set, pushed_map=None, checked_set=None):
+        saved["seen"] = set(seen_set)
+        saved["checked"] = set(checked_set or ())
+
+    def search(query, sort="stars", order="desc", per_page=100, page=1):
+        return ([api_item("acme/alpha")], 1) if page == 1 else ([], 1)
+
+    with mock.patch.object(radar, "load_cache_v2", return_value=(cache, {})), \
+            mock.patch.object(radar, "save_cache_v2", side_effect=fake_save), \
+            mock.patch.object(radar, "scrape_all_trending", return_value=[]), \
+            mock.patch.object(radar, "enrich_trending_metadata",
+                              side_effect=lambda repos, limit=None: list(repos)), \
+            mock.patch.object(radar, "github_search", side_effect=search):
+        radar.collect_weekly(ONE_QUERY)
+
+    assert saved["seen"] == cache, f"watchlist lost entries: {cache - saved['seen']}"
+    assert saved["checked"] == {"acme/alpha"}, (
+        "only repos actually returned may be stamped as checked"
+    )
+
+
+def test_spam_name_filter_does_not_catch_legit_names(radar):
+    thresholds = radar.DEFAULT_THRESHOLDS
+    for legit in ("meta/llama-3", "openai/gpt-4", "vercel/next.js", "anthropics/claude-mcp"):
+        repo = {
+            "full_name": legit,
+            "description": "a real description",
+            "stars": 500,
+            "forks": 10,
+            "language": "Python",
+            "topics": [],
+            "created_at": "",
+            "pushed_at": "",
+            "open_issues": 0,
+            "license": "",
+            "html_url": f"https://github.com/{legit}",
+            "source": "api",
+        }
+        _, reason = radar.classify_noise(repo, thresholds)
+        assert reason != "spam_name", legit
 
 
 def load_tests(loader, tests, pattern):
