@@ -2042,6 +2042,194 @@ def deduplicate_repos(repos):
 # ── Text Summary (clean, human-readable) ───────────────────────────
 
 
+DARK_CSS = """
+:root { color-scheme: dark; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f0e0d; color: #e0dcd6; margin: 0; padding: 20px; line-height: 1.5; }
+.container { max-width: 900px; margin: 0 auto; }
+h1 { color: #fbbf24; border-bottom: 2px solid #fbbf24; padding-bottom: 8px; margin-bottom: 16px; }
+h2 { color: #fbbf24; margin-top: 28px; font-size: 1.1em; text-transform: uppercase; letter-spacing: 0.03em; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit,minmax(140px,1fr)); gap: 8px; margin: 12px 0 20px; }
+.stat { background: #1b1a18; border: 1px solid #211f1d; border-radius: 6px; padding: 10px 12px; }
+.stat-label { font-size: 0.75em; color: #b3aca4; text-transform: uppercase; }
+.stat-value { font-size: 1.25em; font-weight: 600;
+color: #fbbf24; }
+.repo { background: #1b1a18; border: 1px solid #211f1d; border-radius: 8px; padding: 14px; margin-bottom: 10px; }
+.repo-header { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+.repo-name { font-weight: 600; color: #fbbf24; font-size: 1.05em; }
+.repo-stars { color: #b3aca4; font-size: 0.85em; }
+.repo-lang { color: #b3aca4; font-size: 0.85em; }
+.repo-meta { margin-bottom: 6px; }
+.repo-score { font-size: 0.85em; color: #b3aca4; }
+.repo-desc { color: #e0dcd6; margin-bottom: 6px; }
+.repo-why { color: #d6d3d1; font-style: italic; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 0.75em; font-weight: 600; margin-right: 6px; }
+.badge-green { background: #3f6212; color: #bef264; }
+.badge-yellow { background: #713f12; color: #fde047; }
+.badge-red { background: #7f1d1d; color: #fca5a5; }
+.badge-blue { background: #1e3a5f; color: #93c5fd; }
+.badge-grey { background: #3d3d3d; color: #d4d4d4; }
+.footer { margin-top: 20px; color: #78716c; font-size: 0.8em; border-top: 1px solid #211f1d; padding-top: 10px; }
+a { color: #60a5fa; text-decoration: none; }
+a:hover { text-decoration: underline; }
+"""
+
+
+def badge_class(label):
+    return {
+        "ADOPT": "badge-green",
+        "EXTRACT": "badge-blue",
+        "PLUGIN/SKILL": "badge-yellow",
+        "FORK/PRODUCT": "badge-red",
+        "INSPIRATION": "badge-grey",
+    }.get(label, "badge-grey")
+
+
+def build_html(repos, stats, extra_stats=None):
+    rows = []
+    rows.append("<!DOCTYPE html><html><head><meta charset='utf-8'><title>GitHub Radar</title>")
+    rows.append(f"<style>{DARK_CSS}</style></head><body><div class='container'>")
+    rows.append(f"<h1>GitHub Radar · {DAY_LABEL} ({MODE.upper()})</h1>")
+
+    # Mode-aware stats header
+    if MODE == "weekly" and extra_stats:
+        rows.append("<div class='stats'>")
+        for label, value in [
+            ("Re-evaluated", extra_stats.get("re_evaluated", 0)),
+            ("New activity", extra_stats.get("with_new_activity", 0)),
+            ("New finds", extra_stats.get("new_finds", 0)),
+            ("In scope", extra_stats.get("total_in_scope", 0)),
+        ]:
+            rows.append(f'<div class="stat"><div class="stat-label">{label}</div><div class="stat-value">{value}</div></div>')
+        rows.append("</div>")
+
+    rows.append("<div class='stats'>")
+    for label, value in [
+        ("Repos", stats["after_dedup"]),
+        ("Scored", stats["scored"]),
+        ("ADOPT", len([r for r in repos if r["classification"] == "ADOPT"])),
+        ("EXTRACT", len([r for r in repos if r["classification"] == "EXTRACT"])),
+        ("PLUGIN/SKILL", len([r for r in repos if r["classification"] == "PLUGIN/SKILL"])),
+        ("FORK/PRODUCT", len([r for r in repos if r["classification"] == "FORK/PRODUCT"])),
+        ("INSPIRATION", len([r for r in repos if r["classification"] == "INSPIRATION"])),
+        ("NOISE", stats["noise"]),
+    ]:
+        rows.append(f'<div class="stat"><div class="stat-label">{label}</div><div class="stat-value">{value}</div></div>')
+    rows.append("</div>")
+
+    # Weekly re-evaluation section
+    if MODE == "weekly":
+        new_activity = [r for r in repos if r.get("new_activity")]
+        if new_activity:
+            rows.append("<h2>Repos With New Activity</h2>")
+            for r in new_activity[:20]:
+                bc = badge_class(r.get("classification", ""))
+                rows.append(f'<div class="repo">')
+                rows.append(f'<div class="repo-header">')
+                rows.append(f'<span class="repo-name"><a href="{r["html_url"]}" target="_blank">{r["full_name"]}</a></span>')
+                rows.append(f'<span class="repo-stars">★ {display_stars(r)}</span>')
+                rows.append(f'<span class="repo-lang">{r.get("language") or "Unknown"}</span>')
+                rows.append(f'<span class="badge {bc}">{r.get("classification", "UNSORTED")}</span>')
+                rows.append(f'<span class="repo-score">Score: {r.get("score", 0)}</span>')
+                rows.append(f'</div>')
+                if r.get("description"):
+                    rows.append(f'<div class="repo-desc">{r["description"]}</div>')
+                if r.get("old_pushed"):
+                    rows.append(f'<div class="repo-why">→ Last checked pushed: {r["old_pushed"][:10]}, now: {r.get("pushed_at","?")[:10]}</div>')
+                rows.append(f'</div>')
+
+    # Top repos
+    top_repos = [r for r in repos if r.get("classification") not in ("NOISE", None)][:15]
+    if top_repos:
+        rows.append(f"<h2>Top {len(top_repos)} Scored Repos</h2>")
+    for r in top_repos:
+        bc = badge_class(r["classification"])
+        prefix = "🔄 " if r.get("new_activity") else "🆕 " if r.get("new_find") else ""
+        rows.append(f'<div class="repo">')
+        rows.append(f'<div class="repo-header">')
+        rows.append(f'<span class="repo-name"><a href="{r["html_url"]}" target="_blank">{prefix}{r["full_name"]}</a></span>')
+        rows.append(f'<span class="repo-stars">★ {display_stars(r)}</span>')
+        rows.append(f'<span class="repo-lang">{r["language"] or "Unknown"}</span>')
+        rows.append(f'<span class="badge {bc}">{r["classification"]}</span>')
+        rows.append(f'<span class="repo-score">Score: {r["score"]}</span>')
+        rows.append(f'</div>')
+        if r.get("description"):
+            rows.append(f'<div class="repo-desc">{r["description"]}</div>')
+        rows.append(f'<div class="repo-why">→ {r["why"]}</div>')
+        rows.append(f'</div>')
+
+    if len(repos) > len(top_repos):
+        noise_count = len([r for r in repos if r.get("classification") == "NOISE"])
+        rows.append(f"<div class='footer'>+ {noise_count} noise-repos filtered. Full data in {OUTPUT_FILE}.</div>")
+
+    rows.append("</div></body></html>")
+    return "\n".join(rows)
+
+
+def build_repos_text(repos, stats, extra_stats=None):
+    emitted = len([r for r in repos if r.get("classification") != "NOISE"])
+    lines = [
+        f"**GitHub Radar** · {DAY_LABEL} {datetime.now(timezone.utc).strftime('%H:%M')} ({MODE.upper()})",
+        (
+            # NOISE rows are not listed, so declaring only the total made the
+            # consumer treat a complete report as truncated. State what was
+            # emitted as well as what the run found.
+            f"{stats['after_dedup']} repos · {emitted} listed · {stats['scored']} scored · "
+            f"{len([r for r in repos if r['classification']=='ADOPT'])} ADOPT · "
+            f"{len([r for r in repos if r['classification']=='EXTRACT'])} EXTRACT · "
+            f"{len([r for r in repos if r['classification']=='PLUGIN/SKILL'])} PLUGIN/SKILL · "
+            f"{len([r for r in repos if r['classification']=='FORK/PRODUCT'])} FORK/PRODUCT · "
+            f"{len([r for r in repos if r['classification']=='INSPIRATION'])} INSPIRATION"
+        ),
+        "",
+    ]
+    if extra_stats:
+        if MODE == "daily":
+            lines.append(f"**Cache:** {extra_stats.get('total',0)} repos cached · "
+                        f"{extra_stats.get('new_api',0)} new API finds · "
+                        f"{extra_stats.get('new_trending',0)} from trending")
+            lines.append("")
+        elif MODE == "weekly":
+            lines.append(f"**Weekly re-evaluation:** {extra_stats.get('re_evaluated',0)} repos checked · "
+                        f"{extra_stats.get('with_new_activity',0)} with new activity · "
+                        f"{extra_stats.get('new_finds',0)} new finds")
+            lines.append("")
+
+    lines.append("---REPOS---")
+    for r in repos:
+        if r.get("classification") == "NOISE":
+            continue
+        prefix = "[NEW ACTIVITY] " if r.get("new_activity") else "[NEW FIND] " if r.get("new_find") else ""
+        repo_line = (
+            f"{prefix}[REPO] {r['full_name']}"
+            f" | stars:{display_stars(r)} | lang:{r.get('language','')}"
+            f" | classification:{r['classification']}"
+            f" | score:{r['score']} | url:{r['html_url']}"
+        )
+        lines.append(repo_line)
+        lines.append(f"  Description: {r.get('description', 'No description')}")
+        lines.append(f"  Why it matters: {r['why']}")
+    lines.append("---END REPOS---")
+    lines.append("")
+
+    lines.append("Top 3 this batch:")
+    shown = 0
+    for r in repos:
+        if r.get("classification") == "NOISE":
+            continue
+        shown += 1
+        if shown > 3:
+            break
+        prefix = "🔄 " if r.get("new_activity") else "🆕 " if r.get("new_find") else ""
+        lines.append(f"{shown}. {prefix}{r['full_name']} — {r['why']}")
+
+    lines.append("")
+    lines.append("Tuning:")
+    for action in stats.get("tuning_actions", []):
+        lines.append(f"  • {action}")
+
+    return "\n".join(lines)
+
+
 def _truncate(text, n):
     if not text:
         return ""

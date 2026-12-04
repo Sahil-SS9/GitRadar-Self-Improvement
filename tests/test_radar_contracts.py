@@ -289,5 +289,22 @@ def test_weekly_recheck_persists_only_observed_facts(radar, monkeypatch):
     assert calls, "resume did not continue the backlog"
 
 
+def test_declared_listed_count_matches_emitted_blocks(radar):
+    rows = []
+    for name, cls in (("acme/a", "EXTRACT"), ("acme/b", "EXTRACT"), ("acme/n", "NOISE")):
+        rows.append({"full_name": name, "description": "d", "stars": 100, "forks": 1,
+                     "language": "Python", "topics": [], "created_at": "", "pushed_at": "",
+                     "open_issues": 0, "license": "", "html_url": "", "source": "api",
+                     "metadata_status": "complete", "score": 50.0,
+                     "classification": cls, "why": "x"})
+    text = radar.build_repos_text(rows, {
+        "after_dedup": 3, "scored": 3, "active_threshold": 25, "collection_queries": 1,
+        "tuning_actions": [],
+    }, {})
+    assert text.count("[REPO]") == 2
+    assert "2 listed" in text
+    assert "3 repos" in text
+
+
 def load_tests(loader, tests, pattern):
     return pytest.suite(globals())
