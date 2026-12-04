@@ -541,5 +541,52 @@ def test_filter_acceptance_labelled_honestly(radar):
     assert "not a measure of usefulness" in radar.METRIC_LABEL_NOTE
 
 
+def test_dry_run_guard_is_executable_not_docstring():
+    import ast
+    src = (Path(radar_script())).read_text()
+    tree = ast.parse(src)
+    doc = ast.get_docstring(tree) or ""
+    assert "DRY_RUN" not in doc, "the guard is still inside the docstring"
+    assert any("DRY_RUN" in (ast.get_source_segment(src, n) or "") for n in tree.body)
+
+
+def _dry_run(tmp_path, settings_arg):
+    """Run the script as a process with DRY_RUN=1, sandboxed.
+
+    Changed from the other copy's version, which ran in the checkout with the
+    real environment: if the guard were ever missing, that run would do the whole
+    job for real. Here both folders are set to a temp folder, the working folder
+    is that temp folder, and every proxy variable points at a dead port, so a
+    regression fails the test without writing into the checkout or leaving the
+    machine.
+    """
+    import subprocess
+    dead = "http://127.0.0.1:9"
+    env = dict(os.environ, DRY_RUN="1", https_proxy=dead, HTTPS_PROXY=dead,
+               http_proxy=dead, HTTP_PROXY=dead, no_proxy="", NO_PROXY="")
+    script = radar_script()
+    proc = subprocess.run([sys.executable, str(script), "--mode", "daily", "--settings", settings_arg],
+                          capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=60)
+    return script, proc
+
+
+def test_dry_run_short_circuits_before_side_effects(tmp_path):
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"paths": {"data_dir": str(tmp_path / "data"),
+                                              "output_dir": str(tmp_path / "out")}}))
+    script, proc = _dry_run(tmp_path, str(settings))
+    assert proc.returncode == 0
+    assert proc.stdout == f"[DRY_RUN] {script.name}\n"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["settings.json"], "DRY_RUN wrote something"
+
+
+def test_dry_run_stops_before_the_settings_file_is_read(tmp_path):
+    """The boundary comes first: a settings file that would be refused is never opened."""
+    script, proc = _dry_run(tmp_path, str(tmp_path / "does-not-exist.json"))
+    assert proc.returncode == 0
+    assert proc.stdout == f"[DRY_RUN] {script.name}\n"
+    assert proc.stderr == ""
+
+
 def load_tests(loader, tests, pattern):
     return pytest.suite(globals())

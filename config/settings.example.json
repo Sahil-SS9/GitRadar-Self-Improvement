@@ -8,7 +8,8 @@
   },
   "output": {
     "file_prefix": "gitradar",
-    "attach_tag": ""
+    "attach_tag": "",
+    "stdout_format": "text"
   },
   "trending": {
     "enrich_limit": 5

@@ -1,6 +1,9 @@
 # User-generated data (cache, discoveries, thresholds, metrics, recommendations)
 data/
 
+# Generated reports (HTML, repo lists, run records)
+output/
+
 # Design research notes from other projects — not part of GitRadar
 research/
 

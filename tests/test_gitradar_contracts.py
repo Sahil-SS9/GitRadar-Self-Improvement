@@ -127,7 +127,10 @@ class R2CompleteGeneration(unittest.TestCase):
         self.assertEqual(attempt["status"], "partial")
         self.assertFalse(pathlib.Path(self.d.COMMIT_FILE).exists(),
                          "a failed first publication must not commit")
-        self.assertIn("kept as last-good", stderr)
+        # Changed at S0-CP2: main() now comes from the other copy, which words this line
+        # "PUBLISH: partial attempt <generation> - committed generation kept". Only the
+        # wording moved; every behavioural assertion above is unchanged.
+        self.assertIn("committed generation kept", stderr)
 
     def test_complete_run_publishes(self):
         """A clean run still publishes as before."""
@@ -167,7 +170,10 @@ class R2CompleteGeneration(unittest.TestCase):
         self.assertEqual(commit["status"], "complete")
 
         # Same block count, different bytes: must not be accepted.
-        pathlib.Path(self.d.OUTPUT_FILE).write_text('{"repos": [], "tampered": true}')
+        # Changed at S0-CP2: the pointer binds the per-mode file, and the shared
+        # discoveries.json is a compatibility copy it does not name, so the bytes to
+        # change are the bound file's. The check is the same: tampering is refused.
+        pathlib.Path(self.d.DISCOVERIES_MODE_FILE).write_text('{"repos": [], "tampered": true}')
         self.assertIsNone(self.d.read_committed_discoveries(),
                           "tampered bytes were accepted as the committed generation")
 

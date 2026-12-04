@@ -41,6 +41,15 @@ import urllib.request
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 
+# Disabled / dry-run boundary. DRY_RUN=1 must stop the script before any
+# collection, tuning, state write or delivery, so it comes before everything
+# else, including --help and the settings file.
+DRY_RUN = os.environ.get("DRY_RUN") == "1"
+
+if DRY_RUN:
+    print(f"[DRY_RUN] {os.path.basename(__file__)}")
+    sys.exit(0)
+
 # ── Mode ─────────────────────────────────────────────────────────────
 
 MODE = "daily"  # default, overridden by --mode weekly
@@ -111,6 +120,13 @@ def _is_attach_tag(value):
     return isinstance(value, str) and len(value) <= 32 and re.fullmatch(r"\S*", value) is not None
 
 
+STDOUT_FORMATS = ("text", "chat")
+
+
+def _is_stdout_format(value):
+    return isinstance(value, str) and value in STDOUT_FORMATS
+
+
 def _is_env_name(value):
     # A variable NAME, never a value: a pasted key fails this and is not echoed.
     return isinstance(value, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is not None
@@ -136,6 +152,8 @@ SETTING_SPECS = {
     ),
     "trending.enrich_limit": Setting(_is_count, 5, "a whole number, 0 or more"),
     # Some chat tools attach a file when the "Full detail" line carries their own tag before the path.
+    # What a run prints to stdout: "text" is the plain report; "chat" is the short post for a chat tool.
+    "output.stdout_format": Setting(_is_stdout_format, "text", 'one of "text" or "chat"'),
     "output.attach_tag": Setting(_is_attach_tag, "", "up to 32 characters with no spaces or line breaks (may be empty)"),
     # The hosted-model "why" line is off unless all three of these are set.
     "enrich.base_url": Setting(_is_https_base_url, None, "an https URL without credentials"),
@@ -283,6 +301,7 @@ ENRICH_MODEL = SETTINGS["enrich.model"]
 ENRICH_KEY_ENV = SETTINGS["enrich.api_key_env"]
 ENRICH_AUDIENCE = SETTINGS["enrich.audience"]
 ATTACH_TAG = SETTINGS["output.attach_tag"]
+STDOUT_FORMAT = SETTINGS["output.stdout_format"]
 SCORING_ENGINE = SETTINGS["scoring.engine"]
 RELEVANCE_HIGH = list(SETTINGS["scoring.relevance_words.high"])
 RELEVANCE_GENERIC = list(SETTINGS["scoring.relevance_words.generic"])
@@ -2307,8 +2326,12 @@ def _truncate(text, n):
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-def build_text_summary(repos, stats, extra_stats):
-    """Build a clean, human-readable text summary (not Discord markdown)."""
+def build_text_summary(repos, stats, extra_stats, filter_reasons=None):
+    """Build a clean, human-readable text summary (not Discord markdown).
+
+    filter_reasons maps each reason a repo was filtered out to a count. A run hands it
+    in because it is kept at the top level of the discoveries file, not in stats; for
+    callers that still carry it in stats, that is the fallback."""
     lines = [
         f"=== GitHub Radar · {DATE_STR} {TIME_STR[:2]}:{TIME_STR[2:]} ({MODE.upper()}) ===",
         "",
@@ -2343,7 +2366,8 @@ def build_text_summary(repos, stats, extra_stats):
     lines.append("Filtering")
     lines.append(f"  Kept: {stats['after_dedup']}")
     lines.append(f"  Noise: {stats['noise']}")
-    for reason, count in sorted(stats.get("filter_reasons", {}).items()):
+    reasons = stats.get("filter_reasons", {}) if filter_reasons is None else filter_reasons
+    for reason, count in sorted(reasons.items()):
         lines.append(f"    {reason}: {count}")
     lines.append("")
 
@@ -2387,19 +2411,10 @@ def build_text_summary(repos, stats, extra_stats):
 
 
 def main():
-    """Full pipeline: collect → filter → dedup → score → tune → output."""
-    # Every run starts a fresh acquisition record, so a previous in-process
-    # failure cannot poison this run's status or tuning eligibility.
     reset_acquisition()
-    # Load thresholds
     thresholds = load_thresholds()
     queries = build_queries(thresholds)
-
-    print(
-        f"CONFIG: mode={MODE}, star_threshold={thresholds['star_threshold']}, "
-        f"queries={len(queries)}",
-        file=sys.stderr,
-    )
+    print(f"CONFIG: mode={MODE}, star_threshold={thresholds['star_threshold']}, queries={len(queries)}", file=sys.stderr)
 
     # Stage 1: Collection (mode-dependent)
     if MODE == "weekly":
@@ -2407,85 +2422,124 @@ def main():
     else:
         all_repos, extra_stats = collect_daily(queries)
 
-    # Stage 2: Pre-filtering
+    # Stage 2: Filter + dedup
     filtered, filter_reasons = filter_repos(all_repos, thresholds)
-
-    # Stage 2b: Dedup
     final = deduplicate_repos(filtered)
 
-    # Stage 2c: Score + sort
+    # Score + classify
     scored = score_all(final)
 
-    # Compute metrics for this run
+    # Enrich top picks
+    enrich_why(scored)
+
+    # Stats
     total = len(all_repos)
     noise_count = total - len(filtered)
     signal_count = len(final)
-    noise_rate_pct = round((noise_count / total * 100), 1) if total > 0 else 0.0
-    signal_rate_pct = round((signal_count / total * 100), 1) if total > 0 else 0.0
+    noise_rate_pct = round(noise_count / total * 100, 1) if total > 0 else 0.0
+    signal_rate_pct = round(signal_count / total * 100, 1) if total > 0 else 0.0
 
-    # Stage 3: Self-tuning from aggregated acquisition status only, as one
-    # transaction so a concurrent writer cannot overwrite the decision.
+    # Self-tune. Only a run whose WHOLE acquisition was clean may inform the
+    # threshold: the aggregate is used, so a late success cannot erase an
+    # earlier failure within the same run.
     acquisition = acquisition_status()
+    acquisition_outcome = acquisition["worst"]
     thresholds, tuning_actions, tuning_committed = tune_and_publish(
-        noise_rate_pct, signal_rate_pct, acquisition["worst"]
+        noise_rate_pct, signal_rate_pct, acquisition_outcome
     )
 
     print("TUNING:", file=sys.stderr)
-    for action in tuning_actions:
-        print(f"  {action}", file=sys.stderr)
+    for a in tuning_actions:
+        print(f"  {a}", file=sys.stderr)
 
-    # Build stats dict (passed to text summary and JSON)
     stats = {
         "total_collected": total,
         "after_filter": len(filtered),
         "after_dedup": len(final),
+        "scored": len(scored),
         "noise": noise_count,
-        "noise_rate_pct": noise_rate_pct,
         "signal_rate_pct": signal_rate_pct,
+        "noise_rate_pct": noise_rate_pct,
         "active_threshold": thresholds["star_threshold"],
-        "collection_queries": len(queries),
         "tuning_actions": tuning_actions,
+        "collection_queries": len(queries),
+        "acquisition_outcome": acquisition_outcome,
+        "acquisition_detail": acquisition["detail"],
+        "acquisition_calls": acquisition["calls"],
+        "acquisition_counts": acquisition["counts"],
+        "partial": acquisition["partial"],
         "tuning_committed": tuning_committed,
-        "filter_reasons": {k: len(v) for k, v in filter_reasons.items()},
+        "cache_committed": extra_stats.get("cache_committed"),
     }
 
-    # Build discoveries.json output
+    # Write JSON output
     output = {
         "collected_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "mode": MODE,
         "stats": stats,
-        "extra_stats": extra_stats,
-        "tuning": {
-            "actions": tuning_actions,
-            "thresholds": {
-                "star_threshold": thresholds["star_threshold"],
-                "noise_keywords_count": len(thresholds.get("noise_keywords", [])),
-                "language_filters": thresholds.get("language_filters", []),
-            },
-        },
+        "filter_reasons": {k: len(v) for k, v in filter_reasons.items()},
+        "tuning": {"actions": tuning_actions, "thresholds": {k: thresholds[k] for k in ["star_threshold", "noise_keywords", "language_filters"]}},
         "repos": scored,
+        "extra_stats": extra_stats,
     }
-
-    # Publish atomically, and only when the run is complete. Both modes share
-    # discoveries.json, so a failed scan used to overwrite the last good
-    # snapshot with an ordinary-looking empty result. A partial run is written
-    # beside it for diagnosis and the published file is left alone.
+    # Publish the run's artefacts atomically. Each file replaces its
+    # predecessor only once it is fully written, so a crash mid-run cannot
+    # expose a truncated discoveries.json as if the run had succeeded, and
+    # the previous run's output survives.
     os.makedirs(DATA_DIR, exist_ok=True)
-    generation = new_generation_id()
+    # NOTE: the shared compatibility discoveries.json is published in the
+    # complete branch only. Writing it here unconditionally let a failed
+    # timeout run overwrite the last good shared JSON even though the mode
+    # artefacts and commit marker were correctly protected.
+
+    # Write HTML report + structured repos text
+    os.makedirs(OUTPUT_TODAY, exist_ok=True)
+
+    html = build_html(scored, stats, extra_stats)
+    atomic_write_text(HTML_FILE, html)
+
+    repos_txt = build_repos_text(scored, stats, extra_stats)
+
+    # Mode-owned copies first: these are the ones a consumer can select
+    # without guessing which mode produced them.
+    # ── Committed generation ────────────────────────────────────────
+    # Publication order is text -> JSON -> manifest -> legacy -> COMMIT.
+    # The commit pointer is written last and binds the exact bytes of every
+    # artefact, so a reader can never accept a half-published or mixed
+    # generation — a block count alone cannot tell two generations apart.
     listed = len([r for r in scored if r.get("classification") != "NOISE"])
+    generation = new_generation_id()
+    status = "partial" if acquisition["partial"] else "complete"
+
+    json_text = json.dumps(output, indent=2, default=str)
+    text_sha = hashlib.sha256(repos_txt.encode("utf-8")).hexdigest()
+    json_sha = hashlib.sha256(json_text.encode("utf-8")).hexdigest()
+
     if acquisition["partial"]:
-        # A failed attempt must not displace the committed generation.
+        # A failed attempt never touches the committed generation. Its
+        # diagnostics are written beside it, so the last good cohort and its
+        # completion marker survive intact.
         atomic_write_json(ATTEMPT_FILE, {
-            "generation": generation, "mode": MODE, "date": DATE_STR,
-            "status": "partial", "acquisition_outcome": acquisition["worst"],
+            "schema": 1,
+            "generation": generation,
+            "mode": MODE,
+            "date": DATE_STR,
+            "collected_at": output["collected_at"],
+            "status": "partial",
+            "acquisition_outcome": acquisition_outcome,
             "acquisition_counts": acquisition["counts"],
-            "repos_found": len(scored), "repos_listed": listed,
+            "repos_found": len(scored),
+            "repos_listed": listed,
+            "note": "partial attempt; committed generation left untouched",
         })
-        print(f"PUBLISH: partial attempt — {OUTPUT_FILE} kept as last-good", file=sys.stderr)
+        print(f"PUBLISH: partial attempt {generation[:26]}… — committed generation kept",
+              file=sys.stderr)
     else:
-        atomic_write_json(OUTPUT_FILE, output)
-        json_sha = hashlib.sha256(
-            json.dumps(output, indent=2, default=str).encode("utf-8")).hexdigest()
+        atomic_write_text(REPOS_TXT_MODE_FILE, repos_txt)
+        atomic_write_text(DISCOVERIES_MODE_FILE, json_text)
+        # Shared compatibility JSON, published only by a complete generation.
+        atomic_write_text(OUTPUT_FILE, json_text)
+
         manifest = {
             "schema": 3,
             "generation": generation,
@@ -2493,41 +2547,59 @@ def main():
             "date": DATE_STR,
             "run_id": generation,
             "collected_at": output["collected_at"],
-            "status": "complete",
-            "acquisition_outcome": acquisition["worst"],
+            "status": status,
+            "acquisition_outcome": acquisition_outcome,
             "acquisition_counts": acquisition["counts"],
-            "partial": False,
+            "partial": acquisition["partial"],
             "tuning_eligible": acquisition["worst"] == ACQ_OK,
+            "report_html": os.path.basename(HTML_FILE),
+            "repos_text": os.path.basename(REPOS_TXT_MODE_FILE),
+            "discoveries": os.path.basename(DISCOVERIES_MODE_FILE),
             "repos_found": len(scored),
             "repos_listed": listed,
+            "repos_text_blocks": repos_txt.count("[REPO]"),
+            "repos_text_sha256": text_sha,
             "discoveries_sha256": json_sha,
         }
         atomic_write_json(MANIFEST_FILE, manifest)
         manifest_sha = hashlib.sha256(
-            json.dumps(manifest, indent=2, default=str).encode("utf-8")).hexdigest()
+            json.dumps(manifest, indent=2, default=str).encode("utf-8")
+        ).hexdigest()
+
+        # Backward-compatible shared filename: only for a complete run and
+        # only when this day has none, so it cannot displace a better report.
+        if not os.path.exists(REPOS_TXT_FILE):
+            atomic_write_text(REPOS_TXT_FILE, repos_txt)
+
         atomic_write_json(COMMIT_FILE, {
             "schema": 1,
             "generation": generation,
             "mode": MODE,
             "date": DATE_STR,
-            "status": "complete",
-            "discoveries_file": os.path.basename(OUTPUT_FILE),
-            "discoveries_sha256": hashlib.sha256(
-                open(OUTPUT_FILE, "rb").read()).hexdigest(),
+            "status": status,
+            "text_file": os.path.basename(REPOS_TXT_MODE_FILE),
+            "text_sha256": text_sha,
             "manifest_file": os.path.basename(MANIFEST_FILE),
             "manifest_sha256": manifest_sha,
-            "repos_found": len(scored),
+            "discoveries_file": os.path.basename(DISCOVERIES_MODE_FILE),
+            "discoveries_sha256": json_sha,
             "repos_listed": listed,
+            "repos_text_blocks": repos_txt.count("[REPO]"),
         })
 
-    # Print clean human-readable summary to stdout
-    print(build_text_summary(scored, stats, extra_stats))
+    # What goes to stdout: the plain report, or the short chat post (setting output.stdout_format)
+    if STDOUT_FORMAT == "chat":
+        print(build_discord_summary(scored, stats, extra_stats))
+    else:
+        print(build_text_summary(scored, stats, extra_stats, {k: len(v) for k, v in filter_reasons.items()}))
 
-    # Append metrics entry for next run's tuning loop
+    # Metrics
     metrics_entry = {
         "date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
         "mode": MODE,
         "total_repos": total,
+        # Kept for compatibility with existing readers, but it means
+        # "passed filtering", not "proved useful".
         "actionable": signal_count,
         "filter_accepted": signal_count,
         "metric_label_note": METRIC_LABEL_NOTE,
@@ -2548,7 +2620,6 @@ def main():
         metrics_entry["new_finds"] = extra_stats.get("new_finds", 0)
     elif extra_stats:
         metrics_entry["cached_total"] = extra_stats.get("total", 0)
-        metrics_entry["new_trending"] = extra_stats.get("new_trending", 0)
     append_metrics_entry(metrics_entry)
 
 
