@@ -97,7 +97,7 @@ class R2CompleteGeneration(unittest.TestCase):
         with mock.patch.object(self.d, "gh_auth_token", return_value=""), \
              mock.patch.object(self.d, "wait_for_rate_limit"), \
              mock.patch.object(self.d, "scrape_all_trending", return_value=[]), \
-             mock.patch.object(self.d, "enrich_trending_repos", side_effect=lambda r: list(r)), \
+             mock.patch.object(self.d, "enrich_trending_metadata", side_effect=lambda r: list(r)), \
              mock.patch("sys.stdout", new_callable=lambda: __import__("io").StringIO()), \
              mock.patch("sys.stderr", new_callable=lambda: __import__("io").StringIO()) as err:
             self.d.main()
@@ -123,7 +123,7 @@ class R2CompleteGeneration(unittest.TestCase):
         with mock.patch.object(self.d, "gh_auth_token", return_value="tok"), \
              mock.patch.object(self.d, "wait_for_rate_limit"), \
              mock.patch.object(self.d, "scrape_all_trending", return_value=[]), \
-             mock.patch.object(self.d, "enrich_trending_repos", side_effect=lambda r: list(r)), \
+             mock.patch.object(self.d, "enrich_trending_metadata", side_effect=lambda r: list(r)), \
              mock.patch.object(self.d, "github_search", return_value=([], 0)), \
              mock.patch("sys.stdout", new_callable=lambda: __import__("io").StringIO()), \
              mock.patch("sys.stderr", new_callable=lambda: __import__("io").StringIO()):
@@ -142,7 +142,7 @@ class R2CompleteGeneration(unittest.TestCase):
         with mock.patch.object(self.d, "gh_auth_token", return_value="tok"), \
              mock.patch.object(self.d, "wait_for_rate_limit"), \
              mock.patch.object(self.d, "scrape_all_trending", return_value=[]), \
-             mock.patch.object(self.d, "enrich_trending_repos", side_effect=lambda r: list(r)), \
+             mock.patch.object(self.d, "enrich_trending_metadata", side_effect=lambda r: list(r)), \
              mock.patch.object(self.d, "github_search", return_value=([], 0)), \
              mock.patch("sys.stdout", new_callable=lambda: __import__("io").StringIO()), \
              mock.patch("sys.stderr", new_callable=lambda: __import__("io").StringIO()):
@@ -209,7 +209,7 @@ class R3Transactions(unittest.TestCase):
         with mock.patch.object(self.d, "gh_auth_token", return_value="tok"), \
              mock.patch.object(self.d, "wait_for_rate_limit"), \
              mock.patch.object(self.d, "scrape_all_trending", return_value=[]), \
-             mock.patch.object(self.d, "enrich_trending_repos", side_effect=lambda r: list(r)), \
+             mock.patch.object(self.d, "enrich_trending_metadata", side_effect=lambda r: list(r)), \
              mock.patch.object(self.d, "github_search", return_value=([], 0)), \
              mock.patch("sys.stdout", new_callable=lambda: __import__("io").StringIO()), \
              mock.patch("sys.stderr", new_callable=lambda: __import__("io").StringIO()):
@@ -420,7 +420,7 @@ class R4PersistedHistory(unittest.TestCase):
         with mock.patch.object(self.d, "gh_auth_token", return_value="tok"), \
              mock.patch.object(self.d, "wait_for_rate_limit"), \
              mock.patch.object(self.d, "scrape_all_trending", return_value=[]), \
-             mock.patch.object(self.d, "enrich_trending_repos", side_effect=lambda r: list(r)), \
+             mock.patch.object(self.d, "enrich_trending_metadata", side_effect=lambda r: list(r)), \
              mock.patch.object(self.d, "github_search", return_value=([], 0)), \
              mock.patch("sys.stdout", new_callable=lambda: __import__("io").StringIO()), \
              mock.patch("sys.stderr", new_callable=lambda: __import__("io").StringIO()):
@@ -439,7 +439,7 @@ class R5Coverage(unittest.TestCase):
         with mock.patch.object(self.d, "load_cache_v2", return_value=(set(cache), {})), \
              mock.patch.object(self.d, "save_cache_v2") as save, \
              mock.patch.object(self.d, "scrape_all_trending", return_value=[]), \
-             mock.patch.object(self.d, "enrich_trending_repos", side_effect=lambda r: list(r)), \
+             mock.patch.object(self.d, "enrich_trending_metadata", side_effect=lambda r: list(r)), \
              mock.patch.object(self.d, "github_search", side_effect=search):
             repos, extra = self.d.collect_weekly([{"q": "q", "sort": "stars", "order": "desc"}])
         return repos, extra, save
@@ -505,9 +505,9 @@ class R5Coverage(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {self.d.RECHECK_BUDGET_ENV: "2"}), \
              mock.patch.object(self.d, "scrape_all_trending", return_value=[]), \
-             mock.patch.object(self.d, "enrich_trending_repos", side_effect=lambda r: list(r)), \
+             mock.patch.object(self.d, "enrich_trending_metadata", side_effect=lambda r: list(r)), \
              mock.patch.object(self.d, "github_search", return_value=([], 0)), \
-             mock.patch.object(self.d, "_repo_metadata", side_effect=fetch):
+             mock.patch.object(self.d, "github_repo_metadata", side_effect=fetch):
             _, extra = self.d.collect_weekly([{"q": "q", "sort": "stars", "order": "desc"}])
 
         rc = extra["recheck"]
@@ -533,9 +533,9 @@ class R5Coverage(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != self.d.RECHECK_BUDGET_ENV}
         with mock.patch.dict(os.environ, env, clear=True), \
              mock.patch.object(self.d, "scrape_all_trending", return_value=[]), \
-             mock.patch.object(self.d, "enrich_trending_repos", side_effect=lambda r: list(r)), \
+             mock.patch.object(self.d, "enrich_trending_metadata", side_effect=lambda r: list(r)), \
              mock.patch.object(self.d, "github_search", return_value=([], 0)), \
-             mock.patch.object(self.d, "_repo_metadata",
+             mock.patch.object(self.d, "github_repo_metadata",
                                side_effect=lambda i, timeout=10: calls.append(i) or None):
             _, extra = self.d.collect_weekly([{"q": "q", "sort": "stars", "order": "desc"}])
         self.assertFalse(extra["recheck"]["enabled"])

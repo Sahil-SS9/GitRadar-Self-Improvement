@@ -129,7 +129,7 @@ class SettingsLoadingTests(SettingsCase):
         ), contextlib.redirect_stderr(io.StringIO()):
             module.github_search("topic:example")
             module.scrape_trending("https://github.com/trending?since=daily", "daily")
-            module._repo_metadata("acme/widget")
+            module.github_repo_metadata("acme/widget")
         self.assertEqual(seen, ["Example-Radar/9"] * 3)
 
 

@@ -287,7 +287,7 @@ class GitRadarDiscoverTests(unittest.TestCase):
         with mock.patch.object(self.discover, "load_cache_v2", return_value=(set(), {})), \
              mock.patch.object(self.discover, "save_cache_v2") as save_cache, \
              mock.patch.object(self.discover, "scrape_all_trending", return_value=list(trending or [])), \
-             mock.patch.object(self.discover, "enrich_trending_repos", side_effect=lambda repos: list(repos)), \
+             mock.patch.object(self.discover, "enrich_trending_metadata", side_effect=lambda repos: list(repos)), \
              mock.patch.object(self.discover, "github_search", side_effect=search) as search_mock:
             repos, extra = getattr(self.discover, method_name)(queries)
         return repos, extra, search_mock, save_cache
@@ -555,7 +555,7 @@ class GitRadarTrendingMetadataTests(unittest.TestCase):
         with mock.patch.object(self.discover, "load_cache_v2", return_value=(set(), {})), \
              mock.patch.object(self.discover, "save_cache_v2"), \
              mock.patch.object(self.discover, "scrape_all_trending", return_value=list(scraped)), \
-             mock.patch.object(self.discover, "enrich_trending_repos",
+             mock.patch.object(self.discover, "enrich_trending_metadata",
                                side_effect=lambda rows: list(rows)), \
              mock.patch.object(self.discover, "github_search", return_value=([], 0)):
             return getattr(self.discover, method)([

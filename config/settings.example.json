@@ -8,5 +8,8 @@
   },
   "output": {
     "file_prefix": "gitradar"
+  },
+  "trending": {
+    "enrich_limit": 5
   }
 }

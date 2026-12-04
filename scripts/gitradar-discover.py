@@ -80,6 +80,10 @@ def _is_file_prefix(value):
     return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._-]+", value) is not None
 
 
+def _is_count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 Setting = collections.namedtuple("Setting", "check default wanted is_path", defaults=(False,))
 
 # dotted key -> Setting(check, default, what the value must be, is_path)
@@ -91,6 +95,7 @@ SETTING_SPECS = {
     "output.file_prefix": Setting(
         _is_file_prefix, "gitradar", "letters, digits, dot, dash or underscore only"
     ),
+    "trending.enrich_limit": Setting(_is_count, 5, "a whole number, 0 or more"),
 }
 
 _SETTING_SECTIONS = {
@@ -169,6 +174,7 @@ except SettingsError as _settings_error:
     sys.exit(2)
 
 USER_AGENT = SETTINGS["http.user_agent"]
+TRENDING_ENRICH_LIMIT = SETTINGS["trending.enrich_limit"]  # bounded: at most this many lookups per run
 
 # ── Data Paths ──────────────────────────────────────────────────────
 
@@ -884,13 +890,13 @@ def github_search(query, sort="stars", order="desc", per_page=100, page=1):
 # ── GitHub Trending (PRIMARY SOURCE) ────────────────────────────────
 
 
+# Enhanced trending scrape: extracts stars and description from the trending page
 def scrape_trending(url, label):
-    """Scrape one trending page. Returns list of dicts with full_name, source."""
+    """Scrape one trending page. Returns list of dicts with full_name, stars, description."""
     results = []
     try:
         req = urllib.request.Request(url, headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "text/html",
+            "User-Agent": USER_AGENT, "Accept": "text/html",
         })
         with urllib.request.urlopen(req, timeout=15) as resp:
             html = resp.read().decode("utf-8", errors="replace")
@@ -900,12 +906,17 @@ def scrape_trending(url, label):
             r'<h2[^>]*class="[^"]*h3[^"]*"[^>]*>.*?<a[^>]*href="/([^/"]+)/([^/"]+)"',
             html, re.DOTALL
         ):
-            owner = match.group(1)
-            repo = match.group(2)
+            owner, repo = match.group(1), match.group(2)
             if owner and repo:
                 results.append({
                     "full_name": f"{owner}/{repo}",
                     "source": f"trending-{label}",
+                    # The scrape yields names only. Record the absence
+                    # explicitly instead of claiming 0 stars, which made
+                    # every Trending row look like a dead repository.
+                    "stars": None,
+                    "description": "",
+                    "metadata_status": "unknown",
                 })
     except Exception as e:
         print(f"WARN: Trending scrape failed ({label}): {e}", file=sys.stderr)
@@ -926,57 +937,59 @@ def scrape_all_trending():
     return all_results
 
 
-def enrich_trending_repos(trending_repos):
-    """Fetch real metadata from GitHub API for trending repos.
-    
-    Trending scraping only gets repo names, resulting in 0 stars/metadata,
-    which causes all trending repos to be filtered as 'dead_repo'.
-    This function fetches actual metadata so trending repos can be scored properly.
-    """
-    if not trending_repos:
-        return []
-    
-    enriched = []
-    for repo in trending_repos:
-        full_name = repo["full_name"]
-        url = f"https://api.github.com/repos/{full_name}"
-        
-        token = gh_auth_token()
-        if token:
-            req = urllib.request.Request(url)
-            req.add_header("Authorization", f"Bearer {token}")
-            req.add_header("Accept", "application/vnd.github+json")
-        else:
-            req = urllib.request.Request(url)
-            req.add_header("Accept", "application/vnd.github+json")
-        
-        try:
-            with urllib.request.urlopen(req, timeout=10) as response:
-                data = json.loads(response.read().decode())
-                # Merge scraped trending data with real API data
-                enriched_repo = {
-                    "full_name": data.get("full_name", full_name),
-                    "description": data.get("description", ""),
-                    "stars": data.get("stargazers_count", 0),
-                    "forks": data.get("forks_count", 0),
-                    "language": data.get("language", ""),
-                    "topics": data.get("topics", []),
-                    "created_at": data.get("created_at", ""),
-                    "pushed_at": data.get("pushed_at", ""),
-                    "open_issues": data.get("open_issues_count", 0),
-                    "license": (data.get("license") or {}).get("spdx_id", "") if data.get("license") else "",
-                    "html_url": data.get("html_url", f"https://github.com/{full_name}"),
-                    "source": "trending",
-                }
-                enriched.append(enriched_repo)
-        except Exception as e:
-            print(f"WARN: Failed to enrich trending repo {full_name}: {e}", file=sys.stderr)
-            # Keep original scraped data as fallback
-            enriched.append(repo)
-    
-    print(f"ENRICHED: {len(enriched)} trending repos with API metadata", file=sys.stderr)
-    return enriched
+def display_stars(repo):
+    """Star count for display: unknown when metadata was never fetched.
 
+    A missing measurement must not render as "0", which would read as a
+    measured zero and invite the dead-repo conclusion.
+    """
+    stars = repo.get("stars")
+    return "unknown" if stars is None else stars
+
+def github_repo_metadata(full_name, timeout=10):
+    """Fetch one repo's real metadata. Returns None when unavailable."""
+    token = gh_auth_token()
+    url = f"https://api.github.com/repos/{full_name}"
+    req = urllib.request.Request(url)
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("User-Agent", USER_AGENT)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode())
+    except Exception as e:
+        print(f"WARN: metadata fetch failed for {full_name}: {e}", file=sys.stderr)
+        return None
+
+def enrich_trending_metadata(repos, limit=None):
+    """Resolve real metadata for Trending-only rows, on a bounded budget.
+
+    Rows that cannot be resolved keep an explicit status so filtering can
+    defer them rather than silently deleting them as dead repositories.
+    """
+    cap = TRENDING_ENRICH_LIMIT if limit is None else limit
+    pending = [r for r in repos if not metadata_is_known(r)]
+    for repo in pending[:cap]:
+        data = github_repo_metadata(repo["full_name"])
+        if not data:
+            repo["metadata_status"] = "unavailable"
+            record_acquisition(ACQ_ERROR, f"metadata lookup failed for {repo['full_name']}")
+            continue
+        repo["description"] = data.get("description") or repo.get("description", "")
+        repo["stars"] = data.get("stargazers_count")
+        repo["forks"] = data.get("forks_count")
+        repo["language"] = data.get("language") or ""
+        repo["topics"] = data.get("topics") or []
+        repo["created_at"] = data.get("created_at", "")
+        repo["pushed_at"] = data.get("pushed_at", "")
+        repo["open_issues"] = data.get("open_issues_count")
+        licence = data.get("license")
+        repo["license"] = (licence or {}).get("spdx_id", "") if licence else ""
+        repo["metadata_status"] = "complete"
+    for repo in pending[cap:]:
+        repo["metadata_status"] = "deferred"
+    return repos
 
 # ── Repo Data ───────────────────────────────────────────────────────
 
@@ -1276,7 +1289,7 @@ def plan_rechecks(tracked_ids, budget, queue=None):
 
 def run_rechecks(identities, fetch=None, budget=None):
     """Recheck a bounded batch; counters separate queried from not-queried."""
-    fetch = fetch or _repo_metadata
+    fetch = fetch or github_repo_metadata
     counters = {
         "attempted": 0, "checked": 0, "changed": 0, "unchanged": 0,
         "unavailable": 0, "failed": 0, "deferred": 0,
@@ -1340,22 +1353,6 @@ def recheck_tracked(budget=None, fetch=None, identities=None):
     counters["enabled"] = True
     save_recheck_queue({"pending": remaining, "checked_through": batch[-1] if batch else None})
     return counters
-
-
-def _repo_metadata(full_name, timeout=10):
-    """Fetch one repo's metadata; None when unavailable."""
-    token = gh_auth_token()
-    url = f"https://api.github.com/repos/{full_name}"
-    req = urllib.request.Request(url)
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
-    req.add_header("Accept", "application/vnd.github+json")
-    req.add_header("User-Agent", USER_AGENT)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode())
-    except Exception:
-        return None
 
 
 # ── Outcome recording (minimal, local) ───────────────────────────────
@@ -1612,7 +1609,7 @@ def collect_daily(queries):
 
     # Phase 2: Trending (PRIMARY source — scrape daily AND weekly)
     trending = scrape_all_trending()
-    trending = enrich_trending_repos(trending)
+    trending = enrich_trending_metadata(trending)
     trending_new = 0
     for t in trending:
         name = t["full_name"]
@@ -1705,7 +1702,7 @@ def collect_weekly(queries):
 
     # Phase 2: Trending (weekly mode)
     trending = scrape_all_trending()
-    trending = enrich_trending_repos(trending)
+    trending = enrich_trending_metadata(trending)
     for t in trending:
         name = t["full_name"]
         if name not in discovered:
