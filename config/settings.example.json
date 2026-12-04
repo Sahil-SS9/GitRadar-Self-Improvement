@@ -7,7 +7,8 @@
     "output_dir": "../output"
   },
   "output": {
-    "file_prefix": "gitradar"
+    "file_prefix": "gitradar",
+    "attach_tag": ""
   },
   "trending": {
     "enrich_limit": 5

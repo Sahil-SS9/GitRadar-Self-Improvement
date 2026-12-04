@@ -15,7 +15,7 @@ import unittest
 from test_settings import SettingsCase
 
 
-def row(name, label="INSPIRATION", score=50.0, stars: "int | None" = 100, **extra):
+def row(name, label: "str | None" = "INSPIRATION", score=50.0, stars: "int | None" = 100, **extra):
     """A scored repo as the pipeline hands it to the builders."""
     out = {
         "full_name": f"acme/{name}",

@@ -105,6 +105,11 @@ def _is_scoring_engine(value):
     return isinstance(value, str) and value in SCORING_ENGINES
 
 
+def _is_attach_tag(value):
+    # Goes straight in front of a file path on one line: no spaces or line breaks, and short.
+    return isinstance(value, str) and len(value) <= 32 and re.fullmatch(r"\S*", value) is not None
+
+
 def _is_env_name(value):
     # A variable NAME, never a value: a pasted key fails this and is not echoed.
     return isinstance(value, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is not None
@@ -129,6 +134,8 @@ SETTING_SPECS = {
         _is_file_prefix, "gitradar", "letters, digits, dot, dash or underscore only"
     ),
     "trending.enrich_limit": Setting(_is_count, 5, "a whole number, 0 or more"),
+    # Some chat tools attach a file when the "Full detail" line carries their own tag before the path.
+    "output.attach_tag": Setting(_is_attach_tag, "", "up to 32 characters with no spaces or line breaks (may be empty)"),
     # The hosted-model "why" line is off unless all three of these are set.
     "enrich.base_url": Setting(_is_https_base_url, None, "an https URL without credentials"),
     "enrich.model": Setting(_is_text, None, "a non-empty string"),
@@ -274,6 +281,7 @@ ENRICH_BASE_URL = SETTINGS["enrich.base_url"]
 ENRICH_MODEL = SETTINGS["enrich.model"]
 ENRICH_KEY_ENV = SETTINGS["enrich.api_key_env"]
 ENRICH_AUDIENCE = SETTINGS["enrich.audience"]
+ATTACH_TAG = SETTINGS["output.attach_tag"]
 SCORING_ENGINE = SETTINGS["scoring.engine"]
 RELEVANCE_HIGH = list(SETTINGS["scoring.relevance_words.high"])
 RELEVANCE_GENERIC = list(SETTINGS["scoring.relevance_words.generic"])
@@ -2227,6 +2235,47 @@ def build_repos_text(repos, stats, extra_stats=None):
     for action in stats.get("tuning_actions", []):
         lines.append(f"  • {action}")
 
+    return "\n".join(lines)
+
+def build_discord_summary(repos, stats, extra_stats=None):
+    """Concise summary for a chat post — 3-6 lines, mode-aware."""
+    top = [r for r in repos if r.get("classification") not in ("NOISE", None)][:3]
+    lines = [
+        f"**GitHub Radar** · {DAY_LABEL} {datetime.now(timezone.utc).strftime('%H:%M')} ({MODE.upper()})",
+        "",
+    ]
+    if MODE == "daily" and extra_stats and stats.get("after_dedup", 0) == 0:
+        lines.append(f"`{stats['after_dedup']} repos · {stats['scored']} scored` — "
+                    f"`{extra_stats.get('total',0)} cached`")
+        if extra_stats.get("new_trending", 0) > 0:
+            lines.append(f"`{extra_stats['new_trending']} new from trending`")
+    elif MODE == "weekly" and extra_stats:
+        lines.append(f"`{extra_stats.get('re_evaluated',0)} re-evaluated · "
+                    f"{extra_stats.get('with_new_activity',0)} with new activity · "
+                    f"{extra_stats.get('new_finds',0)} new finds`")
+    else:
+        lines.append(f"`{stats['after_dedup']} repos · {stats['scored']} scored`")
+
+    if top:
+        lines.append("")
+        lines.append("**Top picks**")
+        for r in top:
+            prefix = "🔄 " if r.get("new_activity") else "🆕 " if r.get("new_find") else ""
+            lines.append(f"• {prefix}`{r['classification']}` [{r['full_name']}]({r['html_url']}) — ★ {display_stars(r)}, score {r['score']}")
+
+    lines.append("")
+    adopt = len([r for r in repos if r['classification']=='ADOPT'])
+    extract = len([r for r in repos if r['classification']=='EXTRACT'])
+    plugin = len([r for r in repos if r['classification']=='PLUGIN/SKILL'])
+    forkp = len([r for r in repos if r['classification']=='FORK/PRODUCT'])
+    insp = len([r for r in repos if r['classification']=='INSPIRATION'])
+    lines.append(f"**Summary:** `ADOPT:{adopt} EXTRACT:{extract} PLUGIN/SKILL:{plugin} FORK/PRODUCT:{forkp} INSPIRATION:{insp}`")
+
+    if extra_stats and MODE == "daily":
+        lines.append(f"`{extra_stats.get('total',0)} cached · {extra_stats.get('new_trending',0)} trending`")
+
+    lines.append("")
+    lines.append(f"**Full detail:** {ATTACH_TAG}{HTML_FILE}")
     return "\n".join(lines)
 
 
