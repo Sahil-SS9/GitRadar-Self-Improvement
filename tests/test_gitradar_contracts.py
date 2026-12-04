@@ -30,7 +30,7 @@ class R1UnknownMetadata(unittest.TestCase):
     """R1: unknown metadata must survive scoring and render as unknown."""
 
     def setUp(self):
-        self.d = load_module("r1_public", "scripts/gitradar-discover.py")
+        self.d = load_module("r1_public", "scripts/gitradar-discover.py", testcase=self)
 
     def test_unknown_stars_does_not_crash_scoring(self):
         row = repo("acme/unknown", stars=None, metadata_status="unavailable",
@@ -69,7 +69,7 @@ class R2CompleteGeneration(unittest.TestCase):
     """R2: a failed/partial run must not masquerade as a completed one."""
 
     def setUp(self):
-        self.d = load_module("r2_public", "scripts/gitradar-discover.py")
+        self.d = load_module("r2_public", "scripts/gitradar-discover.py", testcase=self)
 
     def test_partial_run_does_not_overwrite_last_good(self):
         self.d.reset_acquisition()
@@ -169,7 +169,7 @@ class R3Transactions(unittest.TestCase):
     """R3: the threshold decision is one transaction."""
 
     def setUp(self):
-        self.d = load_module("r3_public", "scripts/gitradar-discover.py")
+        self.d = load_module("r3_public", "scripts/gitradar-discover.py", testcase=self)
 
     def test_threshold_transaction_keeps_both_histories(self):
         self.d.save_thresholds(dict(self.d.DEFAULT_THRESHOLDS, star_threshold=100))
@@ -300,7 +300,7 @@ class R3CommitHonesty(unittest.TestCase):
     """R3: a failed threshold commit must not be reported as success."""
 
     def setUp(self):
-        self.d = load_module("r3_commit", "scripts/gitradar-discover.py")
+        self.d = load_module("r3_commit", "scripts/gitradar-discover.py", testcase=self)
 
     def test_failed_commit_returns_committed_values(self):
         self.d.save_thresholds(dict(self.d.DEFAULT_THRESHOLDS, star_threshold=125))
@@ -362,7 +362,7 @@ class R4Acquisition(unittest.TestCase):
     """R4: a late success cannot erase an earlier failure."""
 
     def setUp(self):
-        self.d = load_module("r4_public", "scripts/gitradar-discover.py")
+        self.d = load_module("r4_public", "scripts/gitradar-discover.py", testcase=self)
 
     def test_timeout_then_success_is_partial(self):
         self.d.reset_acquisition()
@@ -393,7 +393,7 @@ class R4PersistedHistory(unittest.TestCase):
     """R4: failed runs must not leak through stored history."""
 
     def setUp(self):
-        self.d = load_module("r4_history", "scripts/gitradar-discover.py")
+        self.d = load_module("r4_history", "scripts/gitradar-discover.py", testcase=self)
 
     def test_ineligible_rows_are_excluded_from_the_window(self):
         self.d.save_thresholds(dict(self.d.DEFAULT_THRESHOLDS, star_threshold=75))
@@ -433,7 +433,7 @@ class R5Coverage(unittest.TestCase):
     """R5: weekly history, honest coverage and the bounded recheck."""
 
     def setUp(self):
-        self.d = load_module("r5_public", "scripts/gitradar-discover.py")
+        self.d = load_module("r5_public", "scripts/gitradar-discover.py", testcase=self)
 
     def _collect(self, cache, search):
         with mock.patch.object(self.d, "load_cache_v2", return_value=(set(cache), {})), \
@@ -547,7 +547,7 @@ class R7Outcomes(unittest.TestCase):
     """R7: minimal outcome contract with honest labels."""
 
     def setUp(self):
-        self.d = load_module("r7_public", "scripts/gitradar-discover.py")
+        self.d = load_module("r7_public", "scripts/gitradar-discover.py", testcase=self)
 
     def test_states_are_distinct_and_recorded(self):
         for state in self.d.OUTCOME_STATES:

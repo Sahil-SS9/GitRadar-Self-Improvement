@@ -1,3 +1,4 @@
+import atexit
 import importlib.util
 import json
 import os
@@ -51,12 +52,34 @@ class _ArgvGuard:
         return False
 
 
-def load_module(name, relative_path, argv=None, data_dir=None):
+_OWNED_DIRS = []
+
+
+def _remove_folders_at_exit():
+    for folder in _OWNED_DIRS:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+atexit.register(_remove_folders_at_exit)
+
+
+def _remove_when_done(folder, testcase):
+    """Remove ``folder`` after ``testcase``, or at exit when there is none."""
+    if testcase is not None:
+        testcase.addCleanup(shutil.rmtree, folder, True)
+    else:
+        _OWNED_DIRS.append(folder)
+
+
+def load_module(name, relative_path, argv=None, data_dir=None, testcase=None):
     """Import a pipeline script with controlled argv and isolated state paths.
 
     argv:      full argv exposed while importing (default: the script path).
     data_dir:  directory the module's state paths are re-pointed at.
-               Defaults to a fresh temporary directory.
+               Defaults to a fresh temporary directory, which is removed
+               when ``testcase`` finishes, or at interpreter exit when no
+               test case is given. A folder the caller supplies is theirs
+               and is never removed here.
     """
     spec = importlib.util.spec_from_file_location(name, ROOT / relative_path)
     if spec is None or spec.loader is None:
@@ -68,7 +91,11 @@ def load_module(name, relative_path, argv=None, data_dir=None):
         sys.argv[:] = list(argv) if argv is not None else [str(ROOT / relative_path)]
         spec.loader.exec_module(module)
 
-    target = data_dir or tempfile.mkdtemp(prefix="gitradar-test-")
+    if data_dir:
+        target = data_dir
+    else:
+        target = tempfile.mkdtemp(prefix="gitradar-test-")
+        _remove_when_done(target, testcase)
     for attr in STATE_PATH_NAMES:
         if hasattr(module, attr):
             real_paths[attr] = getattr(module, attr)
@@ -131,6 +158,72 @@ def repo_item(full_name, **overrides):
     return item
 
 
+class TempFolderHygieneTests(unittest.TestCase):
+    """``load_module`` must not leave the folder it creates behind.
+
+    Each call makes a throwaway state folder. Without a cleanup, every test
+    that loads the script leaves one in the temp area for good.
+    """
+
+    def _run_inner(self, body):
+        """Run one throwaway test case and return the folders it was given."""
+        seen = []
+
+        class Inner(unittest.TestCase):
+            def runTest(inner):
+                body(inner, seen)
+
+        result = unittest.TestResult()
+        Inner().run(result)
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        return seen
+
+    def test_folder_is_removed_when_the_owning_test_finishes(self):
+        def body(inner, seen):
+            module = load_module(
+                "hygiene_owned", "scripts/gitradar-discover.py", testcase=inner
+            )
+            seen.append(module._isolated_data_dir)
+            self.assertTrue(os.path.isdir(module._isolated_data_dir))
+
+        (folder,) = self._run_inner(body)
+        self.assertFalse(os.path.exists(folder), folder)
+
+    def test_a_caller_supplied_folder_is_never_removed(self):
+        keep = tempfile.mkdtemp(prefix="gitradar-hygiene-keep-")
+        self.addCleanup(shutil.rmtree, keep, True)
+
+        def body(inner, seen):
+            load_module(
+                "hygiene_supplied",
+                "scripts/gitradar-discover.py",
+                data_dir=keep,
+                testcase=inner,
+            )
+
+        self._run_inner(body)
+        self.assertTrue(os.path.isdir(keep))
+
+    def test_folder_without_an_owning_test_is_removed_at_exit(self):
+        scratch = tempfile.mkdtemp(prefix="gitradar-hygiene-exit-")
+        self.addCleanup(shutil.rmtree, scratch, True)
+        code = (
+            "import sys; sys.path.insert(0, 'tests');"
+            "from test_gitradar import load_module;"
+            "m = load_module('hygiene_exit', 'scripts/gitradar-discover.py');"
+            "print(m._isolated_data_dir)"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=ROOT,
+            env={**os.environ, "TMPDIR": scratch},
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(os.listdir(scratch), [], "folder survived interpreter exit")
+
+
 class FrozenClockTests(unittest.TestCase):
     """``freeze_clock`` pins a script's clock so date-bound tests never age.
 
@@ -140,7 +233,7 @@ class FrozenClockTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.d = load_module("frozen_clock_public", "scripts/gitradar-discover.py")
+        self.d = load_module("frozen_clock_public", "scripts/gitradar-discover.py", testcase=self)
 
     def test_now_is_pinned_and_timezone_aware(self):
         frozen = freeze_clock(self, self.d, "2031-01-02T03:04:05+00:00")
@@ -174,7 +267,7 @@ class FrozenClockTests(unittest.TestCase):
 
 class GitRadarDiscoverTests(unittest.TestCase):
     def setUp(self):
-        self.discover = load_module("gitradar_discover", "scripts/gitradar-discover.py")
+        self.discover = load_module("gitradar_discover", "scripts/gitradar-discover.py", testcase=self)
 
     def _run_collect(self, method_name, queries, search, trending=None):
         """Call collect_daily/collect_weekly with every I/O seam patched.
@@ -362,12 +455,16 @@ class GitRadarImportIsolationTests(unittest.TestCase):
             "gitradar_discover_weekly",
             "scripts/gitradar-discover.py",
             argv=["probe", "--mode", "weekly"],
+            testcase=self,
         )
         self.assertEqual(module.MODE, "weekly")
 
     def test_default_mode_is_daily_without_flag(self):
         module = load_module(
-            "gitradar_discover_daily", "scripts/gitradar-discover.py", argv=["probe"]
+            "gitradar_discover_daily",
+            "scripts/gitradar-discover.py",
+            argv=["probe"],
+            testcase=self,
         )
         self.assertEqual(module.MODE, "daily")
 
@@ -377,6 +474,7 @@ class GitRadarImportIsolationTests(unittest.TestCase):
             "gitradar_discover_argv_restore",
             "scripts/gitradar-discover.py",
             argv=["probe", "--mode", "weekly"],
+            testcase=self,
         )
         self.assertEqual(sys.argv, before)
 
@@ -429,7 +527,7 @@ class GitRadarTrendingMetadataTests(unittest.TestCase):
     """A Trending row must survive the real collector and filter path."""
 
     def setUp(self):
-        self.discover = load_module("gitradar_discover_trending", "scripts/gitradar-discover.py")
+        self.discover = load_module("gitradar_discover_trending", "scripts/gitradar-discover.py", testcase=self)
 
     def _collect(self, method, scraped):
         with mock.patch.object(self.discover, "load_cache_v2", return_value=(set(), {})), \
@@ -478,7 +576,7 @@ class GitRadarScoringContractTests(unittest.TestCase):
     """The documented output contract must be produced by the real path."""
 
     def setUp(self):
-        self.discover = load_module("gitradar_discover_scoring", "scripts/gitradar-discover.py")
+        self.discover = load_module("gitradar_discover_scoring", "scripts/gitradar-discover.py", testcase=self)
 
     @staticmethod
     def repo(name, stars, description="agent tooling mcp server plugin"):
@@ -507,7 +605,9 @@ class GitRadarScoringContractTests(unittest.TestCase):
 
     def test_scoring_agrees_with_the_scoring_script(self):
         """One scoring implementation, not two that disagree."""
-        scoring = load_module("gitradar_score_contract", "scripts/gitradar-score.py")
+        scoring = load_module(
+            "gitradar_score_contract", "scripts/gitradar-score.py", testcase=self
+        )
         stack = scoring.load_stack()
         rows = self.discover.score_all([
             self.repo("acme/huge", 90000),
@@ -543,7 +643,7 @@ class GitRadarDurabilityTests(unittest.TestCase):
     """State must survive a crash and concurrent writers."""
 
     def setUp(self):
-        self.discover = load_module("gitradar_discover_durable", "scripts/gitradar-discover.py")
+        self.discover = load_module("gitradar_discover_durable", "scripts/gitradar-discover.py", testcase=self)
         self.tmp = tempfile.mkdtemp(prefix="gitradar-durable-")
         self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
         for attr in ("CACHE_FILE", "OUTPUT_FILE", "METRICS_FILE", "THRESHOLDS_FILE"):
@@ -613,7 +713,7 @@ class GitRadarDurabilityTests(unittest.TestCase):
 
 class GitRadarScoreTests(unittest.TestCase):
     def setUp(self):
-        self.score = load_module("gitradar_score", "scripts/gitradar-score.py")
+        self.score = load_module("gitradar_score", "scripts/gitradar-score.py", testcase=self)
         self.stack = self.score.load_stack()
 
     def test_language_score_handles_github_language_casing(self):
