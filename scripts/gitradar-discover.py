@@ -645,38 +645,6 @@ def append_metrics_entry(entry):
         print(f"WARN: Failed to write metrics: {e}", file=sys.stderr)
 
 
-def _count_consecutive(window, thresholds):
-    """Analyze metrics window for consecutive days exceeding thresholds.
-    Returns (high_noise_days, good_signal_days, low_signal_days, low_noise_days).
-    """
-    hnoise = gsignal = lsig = lnoise = 0
-    for entry in window:
-        nr = entry.get("noise_rate_pct", 0)
-        sr = entry.get("signal_rate_pct", 0)
-
-        hnoise = hnoise + 1 if nr >= thresholds["noise_high_threshold_pct"] else 0
-        gsignal = gsignal + 1 if (sr >= thresholds["signal_high_threshold_pct"] and nr <= thresholds["noise_low_threshold_pct"]) else 0
-        lsig = lsig + 1 if sr <= thresholds["signal_low_threshold_pct"] else 0
-        lnoise = lnoise + 1 if nr <= thresholds["noise_low_threshold_pct"] else 0
-
-    return hnoise, gsignal, lsig, lnoise
-
-
-def _adjust_threshold(thresholds, direction, step_multiplier=1):
-    """Adjust star_threshold in the given direction, return (old, new, changed)."""
-    old = thresholds["star_threshold"]
-    if direction == "tighten":
-        new = min(old + thresholds["star_adjust_step"] * step_multiplier, thresholds["max_star_threshold"])
-    elif direction == "ease":
-        new = max(old - thresholds["star_adjust_step"], thresholds["min_star_threshold"])
-    else:
-        return old, old, False
-    if new != old:
-        thresholds["star_threshold"] = new
-        return old, new, True
-    return old, old, False
-
-
 def self_tune(thresholds, noise_rate_pct, signal_rate_pct, acquisition_outcome=None):
     """Adjust the star threshold from signal quality.
 

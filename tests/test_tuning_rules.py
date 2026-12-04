@@ -119,6 +119,24 @@ class TuningRuleTests(SettingsCase):
         self.assertIn("Not enough data", actions[0])
 
 
+class RetiredHelperTests(SettingsCase):
+    """The old tuner's two helpers have no caller and are gone (decision Q2)."""
+
+    def test_the_old_tuner_helpers_are_removed(self):
+        module = self.load()
+        for name in ("_adjust_threshold", "_count_consecutive"):
+            self.assertFalse(hasattr(module, name), f"{name} should have been removed")
+
+    def test_the_tuner_does_not_need_them(self):
+        # One full pass through every rule with the helpers gone.
+        module = self.load()
+        thresholds = dict(module.DEFAULT_THRESHOLDS, star_threshold=START, history=[])
+        earlier = [{"noise_rate_pct": 90.0, "signal_rate_pct": 30.0}] * 2
+        with mock.patch.object(module, "load_metrics", return_value=earlier):
+            updated, actions = module.self_tune(thresholds, 90.0, 30.0)
+        self.assertEqual(updated["star_threshold"], START + thresholds["star_adjust_step"], actions)
+
+
 if __name__ == "__main__":
     import unittest
 
