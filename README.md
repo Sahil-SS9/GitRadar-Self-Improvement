@@ -91,6 +91,12 @@ python3 scripts/gitradar-discover.py --mode weekly
 # Or use the convenience wrapper
 bash scripts/gitradar-weekly.sh
 
+# Use a settings file (optional): copy config/settings.example.json, edit it, then
+python3 scripts/gitradar-discover.py --settings config/settings.json
+
+# Check that nothing runs: DRY_RUN=1 prints one line and stops before any request or write
+DRY_RUN=1 python3 scripts/gitradar-discover.py
+
 # View results
 cat data/discoveries.json
 ```
@@ -140,9 +146,64 @@ Customise by editing `QUERY_TEMPLATES` in the script. Topic queries use a low st
 
 Default threshold: 75 (self-tunes between 25-500).
 
+## Settings
+
+Everything you may want to change lives in one JSON file, passed with `--settings PATH` (the weekly wrapper passes it on too). Start from `config/settings.example.json`, which lists every setting. Leave a setting out and it keeps the default below.
+
+The file is checked before the run does anything. An unknown key (the message suggests the nearest real one), a value of the wrong kind, a file that cannot be read, or settings that only work together (the three `enrich.*` ones, or `scoring.bands.high` below `scoring.bands.extract`) stop the run with a message listing every problem and exit code 2, before any request is made or any file is written. A relative path in the file is taken from the file's own folder.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `http.user_agent` | `"GitRadar/1.0"` | The User-Agent sent on every request to GitHub. |
+| `paths.data_dir` | not set (uses `data/` beside `scripts/`) | Folder for the cache, thresholds, metrics and the discoveries files. A relative path is taken from the settings file's own folder. |
+| `paths.output_dir` | not set (uses `output/` beside `scripts/`) | Folder for each day's reports and run records, one sub-folder per day. A relative path is taken from the settings file's own folder. |
+| `output.file_prefix` | `"gitradar"` | How the dated file names start. Letters, digits, dot, dash and underscore only, so a name cannot leave its folder. |
+| `output.stdout_format` | `"text"` | What a run prints: `text` is the plain report; `chat` is the short post for a chat tool. |
+| `output.attach_tag` | `""` | Text placed right before the report path on the post's last line, for chat tools that attach a file when the line carries their tag. Up to 32 characters, no spaces. |
+| `trending.enrich_limit` | `5` | How many Trending repos get a metadata lookup in one run; `0` turns the lookups off. The rest are shown with unknown stars and are never treated as dead. |
+| `enrich.base_url` | not set | The https address of a chat-completions API, for the optional one-line "why" on the top picks. With `enrich.model` and `enrich.api_key_env` it switches that step on; set only some of the three and the run refuses to start. |
+| `enrich.model` | not set | The model to ask for the one-line "why". |
+| `enrich.api_key_env` | not set | The name of the environment variable that holds the API key. The key itself is never read from the file, and is never printed. |
+| `enrich.audience` | `"a software developer"` | Who the model is told the picks are for. |
+| `scoring.engine` | `"stack"` | `stack` ranks with `config/stack.json` and falls back to the keyword rules if that cannot load; `keywords` always uses the keyword rules. |
+| `scoring.relevance_words.high` | a short generic list: see `config/settings.example.json` | Words that raise a repo's relevance a lot. Distinct, lowercase words. |
+| `scoring.relevance_words.generic` | a short generic list: see `config/settings.example.json` | Words that raise a repo's relevance a little. Distinct, lowercase words. |
+| `scoring.weights.high` | `20` | Relevance points for each high-signal word a repo has (relevance is capped at 100). |
+| `scoring.weights.generic` | `5` | Relevance points for each generic word a repo has. |
+| `scoring.weights.signal_floor` | `20` | The relevance a repo needs before it counts as on-mission. |
+| `scoring.bands.high` | `70` | The score at or above which a repo can be classed ADOPT, PLUGIN/SKILL or FORK/PRODUCT. Not lower than `scoring.bands.extract`. |
+| `scoring.bands.extract` | `60` | The score at or above which an on-mission repo is classed EXTRACT. |
+| `scoring.bands.relevance_floor` | `10` | Relevance below which a repo loses any class and is filed as INSPIRATION. |
+| `scoring.class_words.tooling` | a short generic list: see `config/settings.example.json` | Words that make a repo PLUGIN/SKILL. Distinct, lowercase words. |
+| `scoring.class_words.product` | a short generic list: see `config/settings.example.json` | Words that make a repo FORK/PRODUCT. Distinct, lowercase words. |
+| `scoring.class_words.tool` | a short generic list: see `config/settings.example.json` | Words that make a repo ADOPT. Distinct, lowercase words. |
+| `scoring.reasons.tooling` | `"Useful tooling or extension point worth trialling."` | The reason text shown for a PLUGIN/SKILL repo. |
+| `scoring.reasons.product` | `"Could become a standalone product or fork."` | The reason text shown for a FORK/PRODUCT repo. |
+| `scoring.reasons.tool` | `"High-score repo: evaluate for adoption before installing."` | The reason text shown for an ADOPT repo. |
+
+Words that describe your own projects belong in this file, not in the script: the defaults for the scoring words are short and generic.
+
 ## Output Format
 
-### Discoveries JSON (`data/discoveries.json`)
+### Files a run writes
+
+Each run writes into two folders. `data/` keeps what carries over between runs. `output/<date>/` holds that day's reports and run records. In the names below, `<prefix>` is `gitradar` unless `output.file_prefix` changes it, and `<mode>` is `daily` or `weekly`.
+
+| File | What it is |
+|---|---|
+| `data/cache.json`, `data/cache-stats.json` | Repos already seen (14-day TTL), and an advisory summary of them |
+| `data/thresholds.json`, `data/metrics.json` | The tuned star threshold with its history, and one row per run |
+| `data/discoveries-<mode>.json` | The run's full result, for example `discoveries-daily.json`. This is the file the commit pointer binds |
+| `data/discoveries.json` | The same bytes, kept for older readers. Written only by a complete run |
+| `output/<date>/<prefix>-<date>-<HHMM>.html` | The HTML report. Text from GitHub is escaped |
+| `output/<date>/<prefix>-repos-<mode>.txt` | The plain-text repos list. `<prefix>-repos.txt` holds the same text from the first complete run of the day |
+| `output/<date>/<prefix>-manifest-<mode>.json` | What the run produced and how it went |
+| `output/<date>/<prefix>-commit-<mode>.json` | The commit pointer. Written last, and it binds the exact bytes of the files above |
+| `output/<date>/<prefix>-attempt-<mode>.json` | Written instead of the four above when a run was partial. The last committed run is left untouched |
+
+Anything that must be sure of its input should read through the commit pointer. `read_committed_discoveries()` in the script returns a run only if the pointer, the manifest and the result agree byte for byte, and returns nothing otherwise.
+
+### Discoveries JSON (`data/discoveries-<mode>.json`)
 
 ```json
 {
@@ -158,7 +219,10 @@ Default threshold: 75 (self-tunes between 25-500).
     "signal_rate_pct": 93.4,
     "active_threshold": 75,
     "tuning_actions": ["HOLD: noise 6.6%, signal 93.4% — thresholds unchanged"],
-    "collection_queries": 13
+    "collection_queries": 13,
+    "acquisition_outcome": "ok",
+    "partial": false,
+    "cache_committed": true
   },
   "filter_reasons": {
     "awesome_list": 3,
@@ -171,7 +235,7 @@ Default threshold: 75 (self-tunes between 25-500).
     "actions": ["..."],
     "thresholds": {
       "star_threshold": 75,
-      "noise_keywords_count": 8,
+      "noise_keywords": ["..."],
       "language_filters": ["HTML", "CSS", "Markdown"]
     }
   },
@@ -244,7 +308,7 @@ Default threshold: 75. Range: 25-500.
 
 ## Requirements
 
-- Python 3.8+
+- Python 3.11 or newer. The tests run on 3.11 and 3.14; older versions have not been tried
 - GitHub CLI (`gh`) authenticated with `repo` scope, or a `GITHUB_TOKEN`/`GH_TOKEN` environment variable
 - Internet access to GitHub API + github.com (for trending scrape)
 
@@ -255,6 +319,24 @@ No Python packages required — uses only standard library.
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+## Changes since the community edition
+
+This release joins the community script and the one used in production into a single codebase. Here is what you would notice.
+
+- **A refused search no longer stops the run.** Until stopping returns in the next stage, a refused search (a rate limit, say) does not end the run: every remaining query is still tried, the refusal is recorded, and the run is marked partial.
+- **Settings file.** `--settings PATH` reads one JSON file; a mistake in it stops the run before any request or write (see Settings).
+- **`DRY_RUN=1`** is honoured by the script and the weekly wrapper: one line, then stop.
+- **Reports.** Each run writes an HTML report and a repos list into `output/<date>/`, a per-mode copy of the result, and a fuller manifest and commit pointer. `data/discoveries.json` is now a compatibility copy, written only by a complete run, and the reader follows the pointer to the per-mode file.
+- **What a run prints** is still the plain report. `output.stdout_format: "chat"` prints the short post instead, and `output.attach_tag` sets a chat tool's attachment tag for its last line.
+- **Fewer very small topic repos.** Every search now asks for at least three quarters of the star threshold. At the default of 75, topic searches ask for 56 stars where they asked for 5 to 20, and language searches ask for 56 where they asked for 75.
+- **Self-tuning rules changed** (see Self-Tuning Explained): good signal alone, or low noise alone, now lowers the threshold; very low signal raises it by one step, not two; the log says RAISE, LOWER, HOLD or AT LIMIT; the history keeps 30 entries.
+- **Trending lookups are capped** by `trending.enrich_limit` (default 5; they were unlimited). A repo not looked up is shown with unknown stars and is never treated as dead.
+- **Scoring.** The built-in keyword scorer used to crash; it works now, and `scoring.engine` chooses between it and the stack scorer. Its words, weights, bands and reasons are settings.
+- **Failed searches are labelled** by kind (no token, forbidden, rate limited, timeout, error), and a run that had any failure is never used to tune the threshold.
+- **Cache.** A save says whether it committed, and `data/cache-stats.json` keeps an advisory summary. The plain report's "Cached active" line became "Tracked in cache".
+- **Optional model-written "why" line** on the top picks: off unless `enrich.base_url`, `enrich.model` and `enrich.api_key_env` are all set.
+- **Weekly wrapper** stops on errors, honours `DRY_RUN`, and passes extra arguments on. The cron example named a script that does not exist; it now names the right one.
 
 ## v4.1 Changelog
 
