@@ -25,12 +25,18 @@ import io
 import json
 import os
 import re
+import runpy
+import shutil
+import socket
 import ssl
 import subprocess
+import sys
 import time
+import traceback
 import urllib.error
 import urllib.request
 import uuid
+import argparse
 from urllib.parse import urlparse
 
 FORMAT = 1
@@ -581,3 +587,307 @@ def _request_event(redactor, number, method, url, header_items, body, timeout):
         "key": request_key(method, shown_url, masked_body),
         "req": {"headers": redactor.headers(dict(header_items)), **body_fields},
     }
+
+
+# ---- the commands --------------------------------------------------------------------------------------
+
+
+class NetworkGuard:
+    """While on, any attempt to reach the network fails with a clear message, so a replay cannot go live
+    by accident (a program that opens its own sockets, or a stray import that does)."""
+
+    NAMES = (("create_connection", socket), ("getaddrinfo", socket), ("connect", socket.socket), ("connect_ex", socket.socket))
+
+    def __enter__(self):
+        def refuse(*args, **kwargs):
+            raise OSError("replay: network access is blocked while replaying")
+
+        self._saved = [(owner, name, getattr(owner, name)) for name, owner in self.NAMES]
+        for owner, name, _ in self._saved:
+            setattr(owner, name, refuse)
+        return self
+
+    def __exit__(self, *exc):
+        for owner, name, original in self._saved:
+            setattr(owner, name, original)
+        return False
+
+
+def verify_clean(folder, secrets):
+    """[(path relative to folder, how many times)] for every file that still holds any of the given values."""
+    found = []
+    wanted = [s.encode("utf-8") for s in secrets if s]
+    for here, _dirs, files in os.walk(folder):
+        for name in sorted(files):
+            path = os.path.join(here, name)
+            with open(path, "rb") as handle:
+                data = handle.read()
+            hits = sum(data.count(w) for w in wanted)
+            if hits:
+                found.append((os.path.relpath(path, folder), hits))
+    return sorted(found)
+
+
+def comparable(events):
+    """What the program did, without what it was answered: the part of two runs that must be equal."""
+    keep = {"http": ("t", "n", "method", "url", "timeout", "key", "req"), "sleep": ("t", "s"), "login": ("t", "returncode")}
+    return [{field: event[field] for field in keep.get(event["t"], tuple(event)) if field in event} for event in events]
+
+
+def run_program(script, args):
+    """Run a script exactly as `python script args` would, in this process (so the hooks apply to it).
+
+    Returns the exit code the interpreter would have ended with. The script is not edited, copied or wrapped.
+    """
+    script = os.path.abspath(script)
+    saved_argv, saved_path = sys.argv, list(sys.path)
+    sys.argv = [script, *args]
+    sys.path.insert(0, os.path.dirname(script))
+    try:
+        runpy.run_path(script, run_name="__main__")
+        return 0
+    except SystemExit as exc:
+        if exc.code is None:
+            return 0
+        if isinstance(exc.code, int):
+            return exc.code
+        print(exc.code, file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    except BaseException:
+        traceback.print_exc()
+        return 1
+    finally:
+        sys.argv = saved_argv
+        sys.path[:] = saved_path
+        sys.stdout.flush()
+        sys.stderr.flush()
+
+
+def _fail(message):
+    print(message, file=sys.stderr)
+    return 2
+
+
+def _split_program(rest):
+    if "--" not in rest:
+        return None, None
+    at = rest.index("--")
+    return rest[:at], rest[at + 1:]
+
+
+def _parser(command):
+    parser = argparse.ArgumentParser(prog=f"gitradar-replay.py {command}", add_help=True)
+    if command == "record":
+        parser.add_argument("--into", required=True, help="a new or empty folder to write the recording to")
+        parser.add_argument("--seed", help="seed for run ids (default: derived from the start time and program name)")
+    else:
+        parser.add_argument("--from", dest="source", required=True, help="the recording to replay")
+        parser.add_argument("--into", help="a folder to write what the replayed run did, and the replay result, to")
+    return parser
+
+
+def cmd_record(options, program):
+    ns = _parser("record").parse_args(options)
+    script, args = program[0], program[1:]
+    if not os.path.isfile(script):
+        return _fail(f"RECORD: no such program: {script}")
+    if os.path.exists(ns.into) and os.listdir(ns.into):
+        return _fail(f"RECORD: {ns.into} is not empty; record into a new or empty folder so nothing is overwritten")
+    os.makedirs(ns.into, exist_ok=True)
+
+    redactor = Redactor()
+    redactor.learn_environment(os.environ)
+    env_token = bool(os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
+    start = datetime.datetime.now(datetime.timezone.utc)
+    seed = ns.seed or f"{start.isoformat()}:{os.path.basename(script)}"
+    clock, events = VirtualClock(start), []
+    recorder = Recorder(clock, redactor, urllib.request.urlopen, events.append)
+    hooks = Hooks(clock, seed, log=events.append, real_sleep=time.sleep, record_login=redactor, urlopen=recorder.urlopen)
+    with hooks:
+        code = run_program(script, args)
+
+    sleeps = [e["s"] for e in events if e["t"] == "sleep"]
+    meta = {
+        "format": FORMAT, "program": os.path.basename(script), "arg_count": len(args), "exit_code": code,
+        "clock_start": clock.start.isoformat(), "seed": seed, "calls": count_calls(events),
+        "sleeps": {"count": len(sleeps), "seconds": round(sum(sleeps), 3)}, "env_token_present": env_token,
+        "masked": redactor.count, "python": sys.version.split()[0],
+    }
+    write_events(os.path.join(ns.into, "events.jsonl"), events)
+    with open(os.path.join(ns.into, "meta.json"), "w", encoding="utf-8") as handle:
+        json.dump(meta, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+    leaks = verify_clean(ns.into, sorted(redactor.secrets))
+    if leaks:
+        shutil.rmtree(ns.into)
+        where = ", ".join(f"{name} ({hits}x)" for name, hits in leaks)
+        return _fail(f"RECORD: REFUSED: a credential was found in the recording ({where}); the recording was removed")
+    calls = meta["calls"]
+    print(f"RECORDED: {calls['total']} calls ({calls['search']} search, {calls['core']} core, {calls['trending']} trending, "
+          f"{calls['other']} other), {len(sleeps)} waits ({meta['sleeps']['seconds']}s), {redactor.count} values masked, "
+          f"exit code {code}, into {ns.into}", file=sys.stderr)
+    return code
+
+
+def cmd_replay(options, program):
+    ns = _parser("replay").parse_args(options)
+    script, args = program[0], program[1:]
+    meta_path, events_path = os.path.join(ns.source, "meta.json"), os.path.join(ns.source, "events.jsonl")
+    if not (os.path.isfile(meta_path) and os.path.isfile(events_path)):
+        return _fail(f"REPLAY: no recording at {ns.source} (meta.json and events.jsonl are needed)")
+    with open(meta_path, encoding="utf-8") as handle:
+        meta = json.load(handle)
+    if meta.get("format") != FORMAT:
+        return _fail(f"REPLAY: {ns.source} is format {meta.get('format')!r}; this tool reads format {FORMAT}")
+    if not os.path.isfile(script):
+        return _fail(f"REPLAY: no such program: {script}")
+    recorded = read_events(events_path)
+
+    clock, seen = VirtualClock(datetime.datetime.fromisoformat(meta["clock_start"])), []
+    replayer = Replayer(clock, recorded, seen.append)
+    codes = [e["returncode"] for e in recorded if e["t"] == "login"] or [0]
+    hooks = Hooks(clock, meta["seed"], log=seen.append, login_returncode=codes, urlopen=replayer.urlopen)
+
+    # The run must not depend on whose machine it is: tokens come from the recording, not from here.
+    names = ("GITHUB_TOKEN", "GH_TOKEN")
+    saved = {name: os.environ.get(name) for name in names}
+    for name in names:
+        os.environ.pop(name, None)
+    if meta.get("env_token_present"):
+        os.environ["GITHUB_TOKEN"] = STAND_IN_TOKEN
+    try:
+        with NetworkGuard(), hooks:
+            code = run_program(script, args)
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    misses, unused = replayer.misses, replayer.unused()
+    result = {"recording": os.path.abspath(ns.source), "program": os.path.basename(script), "program_exit": code,
+              "misses": misses, "unused": unused, "calls": count_calls(seen)}
+    if ns.into:
+        os.makedirs(ns.into, exist_ok=True)
+        write_events(os.path.join(ns.into, "events.jsonl"), seen)
+        with open(os.path.join(ns.into, "replay-result.json"), "w", encoding="utf-8") as handle:
+            json.dump(result, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+    if misses:
+        print(f"REPLAY: {len(misses)} request(s) had no recording (the program asked for something the recording does not have):", file=sys.stderr)
+        for key in misses:
+            print(f"REPLAY:   {key}", file=sys.stderr)
+    if unused:
+        print(f"REPLAY: {len(unused)} recorded answer(s) were never asked for (the program did less than the recording):", file=sys.stderr)
+        for key in unused:
+            print(f"REPLAY:   {key}", file=sys.stderr)
+    if misses:
+        return 97
+    if unused:
+        return 98
+    print(f"REPLAYED: {result['calls']['total']} calls, program exit code {code}, nothing missing and nothing unused", file=sys.stderr)
+    return code
+
+
+# Text shaped like a credential. Built from pieces so this file never contains one, and so a scan of this
+# public file for credential prefixes finds nothing.
+CREDENTIAL_SHAPES = [
+    ("a GitHub token", re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}")),
+    ("a GitHub fine-grained token", re.compile("github" + r"_pat_[A-Za-z0-9_]{20,}")),
+    ("an API key", re.compile(r"sk-[A-Za-z0-9_-]{20,}")),
+    ("a chat token", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
+    ("a key block", re.compile("-----BEGIN [A-Z ]*" + "PRIVATE" + " KEY-----")),
+    ("a bearer value", re.compile(r"(?i)\bbearer\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{16,}")),
+]
+
+
+def check_recording(folder, environ=None):
+    """(problems, summary). Looks for a broken recording and for any credential left in it, never printing one."""
+    environ = os.environ if environ is None else environ
+    problems = []
+    meta_path, events_path = os.path.join(folder, "meta.json"), os.path.join(folder, "events.jsonl")
+    for path in (meta_path, events_path):
+        if not os.path.isfile(path):
+            problems.append(f"{os.path.basename(path)} is missing")
+    events = []
+    if os.path.isfile(events_path):
+        try:
+            events = read_events(events_path)
+        except ValueError:
+            problems.append("events.jsonl is not one JSON object per line")
+    if os.path.isfile(meta_path):
+        try:
+            with open(meta_path, encoding="utf-8") as handle:
+                if json.load(handle).get("format") != FORMAT:
+                    problems.append(f"meta.json is not format {FORMAT}")
+        except ValueError:
+            problems.append("meta.json is not valid JSON")
+
+    http = [e for e in events if e.get("t") == "http"]
+    if [e.get("n") for e in http] != list(range(1, len(http) + 1)):
+        problems.append(f"numbering: the http calls are numbered {[e.get('n') for e in http]}, not 1 to {len(http)}")
+    for event in http:
+        shown = f"call {event.get('n')}"
+        body = unpack_body(event.get("req", {}))
+        if event.get("key") != request_key(event.get("method"), event.get("url"), body):
+            problems.append(f"key: {shown} has a key that does not match its method, address and body")
+        for name, value in event.get("req", {}).get("headers", {}).items():
+            if name in SECRET_HEADERS and not (value == MASK or value.endswith(" " + MASK)):
+                problems.append(f"authorization: {shown} has an unmasked {name} header")
+        for name, value in event.get("resp", {}).get("headers", []):
+            if name in SECRET_HEADERS and value != MASK:
+                problems.append(f"authorization: {shown} has an unmasked {name} header in its answer")
+
+    secrets = {name: value for name, value in environ.items() if SECRET_NAME.search(name) and len(value.strip()) >= MIN_SECRET_LENGTH}
+    for here, _dirs, files in os.walk(folder):
+        for name in sorted(files):
+            path = os.path.join(here, name)
+            shown_path = os.path.relpath(path, folder)
+            with open(path, "rb") as handle:
+                data = handle.read()
+            text = data.decode("utf-8", errors="replace")
+            for label, shape in CREDENTIAL_SHAPES:
+                matches = len(shape.findall(text))
+                if matches:
+                    problems.append(f"credential-shaped text: {matches} match(es) for {label} in {shown_path}")
+            for var, value in secrets.items():
+                if value.strip().encode("utf-8") in data:
+                    problems.append(f"credential: the value of the environment variable {var} is in {shown_path}")
+    summary = {"http": len(http), "sleep": sum(1 for e in events if e.get("t") == "sleep"), "login": sum(1 for e in events if e.get("t") == "login")}
+    return problems, summary
+
+
+def cmd_check(rest):
+    if len(rest) != 1:
+        return _fail("usage: gitradar-replay.py check FOLDER")
+    problems, summary = check_recording(rest[0])
+    if problems:
+        print(f"PROBLEMS in {rest[0]}:")
+        for problem in problems:
+            print(f"  - {problem}")
+        return 1
+    print(f"OK: {summary['http']} http, {summary['sleep']} sleep, {summary['login']} login events; keys match, numbering is complete, no credential found")
+    return 0
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    command, rest = argv[0], argv[1:]
+    if command == "check":
+        return cmd_check(rest)
+    if command in ("record", "replay"):
+        options, program = _split_program(rest)
+        if not program:
+            return _fail(f"usage: gitradar-replay.py {command} {'--into' if command == 'record' else '--from'} FOLDER -- PROGRAM [ARGS...]")
+        return (cmd_record if command == "record" else cmd_replay)(options, program)
+    return _fail(f"unknown command {command!r}; use record, replay or check")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
