@@ -54,6 +54,19 @@ class R1UnknownMetadata(unittest.TestCase):
         self.assertNotIn("★None", text)
         self.assertIn("unknown", text.lower())
 
+    def test_daily_summary_reports_the_cache_size_without_a_stats_key(self):
+        """The collector no longer returns a cached_active count; the plain summary derives the
+        figure from the cache file instead, so it prints a real number and not 0."""
+        self.d.save_cache_v2({"acme/one", "acme/two", "acme/three"}, {})
+        stats = {
+            "active_threshold": 75, "collection_queries": 1, "total_collected": 1,
+            "after_filter": 1, "after_dedup": 1, "scored": 1, "noise": 0,
+            "signal_rate_pct": 100.0, "noise_rate_pct": 0.0, "tuning_actions": [],
+        }
+        text = self.d.build_text_summary([], stats, {"new_api": 1, "new_trending": 0})
+        self.assertIn("Tracked in cache: 3", text)
+        self.assertNotIn("Cached active", text)
+
     def test_measured_zero_still_dead(self):
         row = repo("acme/dead", stars=0, description="", topics=[], language="")
         self.assertEqual(self.d.classify_noise(row, self.d.DEFAULT_THRESHOLDS), (True, "dead_repo"))

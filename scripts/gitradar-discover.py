@@ -1805,7 +1805,7 @@ def score_all(repos):
 def collect_daily(queries):
     """
     Daily mode: dedup against cache. Trending is a primary source.
-    Returns (repos, extra_stats) where extra_stats describes the collection.
+    Returns (repos, cache_stats) where cache_stats = {total, new, refreshed}.
     """
     active_cache, pushed_map = load_cache_v2()
     seen = set(active_cache)
@@ -1820,36 +1820,32 @@ def collect_daily(queries):
         q = query_def["q"]
         sort = query_def.get("sort", "stars")
         order = query_def.get("order", "desc")
-
         page = 1
         while page <= MAX_PAGES and not rate_limited:
             items, total = github_search(q, sort, order, 100, page)
-            if total == -1:  # rate-limited sentinel
-                rate_limited = True
-                break
             if not items:
                 break
             for item in items:
-                full_name = item.get("full_name", "")
-                if full_name and full_name not in discovered:
-                    discovered.add(full_name)
-                    seen.add(full_name)
+                fn = item.get("full_name", "")
+                if fn and fn not in discovered:
+                    discovered.add(fn)
+                    seen.add(fn)
                     all_repos.append(extract_repo(item))
             page += 1
+            if page <= MAX_PAGES:
+                pass  # rate limiting handled by wait_for_rate_limit() in github_search
 
     # Phase 2: Trending (PRIMARY source — scrape daily AND weekly)
-    trending = scrape_all_trending()
-    trending = enrich_trending_metadata(trending)
+    # Resolve real metadata where we can, and keep whatever the scrape
+    # actually found. Rebuilding these rows with stars=0 threw the metadata
+    # away and made every one of them un-filterable as a dead repo.
+    trending = enrich_trending_metadata(scrape_all_trending())
     trending_new = 0
     for t in trending:
         name = t["full_name"]
         if name not in discovered:
             discovered.add(name)
             seen.add(name)
-            # Keep what enrichment actually returned. Rebuilding the row
-            # with stars=0 threw the fetched metadata away and made every
-            # Trending repo a dead_repo, so this "primary source" contributed
-            # nothing at all.
             all_repos.append({
                 "full_name": name,
                 "description": t.get("description", ""),
@@ -1873,21 +1869,16 @@ def collect_daily(queries):
         if r.get("pushed_at"):
             collected_pushed[r["full_name"]] = r["pushed_at"]
 
-    save_cache_v2(seen, collected_pushed)
+    cache_committed = save_cache_v2(seen, collected_pushed, checked_set=discovered)
 
-    api_new = len(all_repos) - trending_new
-    extra_stats = {
+    cache_stats = {
         "total": len(seen),
-        "new_api": api_new,
+        "new_api": len(all_repos) - trending_new,
         "new_trending": trending_new,
-        "cached_active": len(active_cache),
+        "refreshed": trending_new,
     }
-    print(
-        f"DAILY: {len(all_repos)} new ({api_new} API, {trending_new} trending), "
-        f"{len(active_cache)} cached active",
-        file=sys.stderr,
-    )
-    return all_repos, extra_stats
+    print(f"DAILY: {len(all_repos)} total ({len(all_repos)-trending_new} API, {trending_new} trending), {len(active_cache)} cached", file=sys.stderr)
+    return all_repos, cache_stats
 
 
 def collect_weekly(queries):
@@ -1895,13 +1886,14 @@ def collect_weekly(queries):
     Weekly mode: full re-scan without cache dedup.
     Uses fewer pages (WEEKLY_PAGES=5) to stay within GitHub's 30 req/min search API limit.
     Compares pushed_at against cached last_pushed to find repos with new activity.
-    Returns (repos, extra_stats).
+    Returns (repos, re_eval_stats) where re_eval_stats = {total, with_new_activity, new_finds}.
     """
     active_cache, pushed_map = load_cache_v2()
     all_repos = []
-    # `seen` is written back, so it must start from the tracked cache: it
-    # previously began empty, which replaced the whole 14-day watchlist with
-    # whatever one scan returned.
+    # `seen` doubles as the set written back to the cache, so it must START
+    # from the tracked cache. It previously began empty, which meant every
+    # weekly run replaced the whole watchlist with whatever this single scan
+    # returned — a temporarily unreachable repo simply disappeared.
     seen = set(active_cache)
     discovered = set()  # repos this run actually returned
     rate_limited = False
@@ -1913,35 +1905,28 @@ def collect_weekly(queries):
         q = query_def["q"]
         sort = query_def.get("sort", "stars")
         order = query_def.get("order", "desc")
-
         page = 1
         while page <= WEEKLY_PAGES and not rate_limited:
             items, total = github_search(q, sort, order, 100, page)
-            if total == -1:
-                rate_limited = True
-                break
             if not items:
                 break
             for item in items:
-                full_name = item.get("full_name", "")
-                if full_name and full_name not in discovered:
-                    discovered.add(full_name)
-                    seen.add(full_name)
+                fn = item.get("full_name", "")
+                if fn and fn not in discovered:
+                    discovered.add(fn)
+                    seen.add(fn)
                     all_repos.append(extract_repo(item))
             page += 1
+            if page <= WEEKLY_PAGES:
+                pass  # rate limiting handled by wait_for_rate_limit() in github_search
 
-    # Phase 2: Trending (weekly mode)
-    trending = scrape_all_trending()
-    trending = enrich_trending_metadata(trending)
+    # Phase 2: Trending — same metadata preservation as the daily path.
+    trending = enrich_trending_metadata(scrape_all_trending())
     for t in trending:
         name = t["full_name"]
         if name not in discovered:
             discovered.add(name)
             seen.add(name)
-            # Keep what enrichment actually returned. Rebuilding the row
-            # with stars=0 threw the fetched metadata away and made every
-            # Trending repo a dead_repo, so this "primary source" contributed
-            # nothing at all.
             all_repos.append({
                 "full_name": name,
                 "description": t.get("description", ""),
@@ -1961,7 +1946,6 @@ def collect_weekly(queries):
     # Phase 3: Compare against cached pushed_at
     checked = discovered & active_cache          # tracked AND seen again
     unavailable = active_cache - discovered      # tracked, not returned
-    not_queried = set()                          # no bounded recheck queue yet
     re_evaluated = len(checked)
     with_new_activity = 0
     new_finds = 0
@@ -1984,16 +1968,17 @@ def collect_weekly(queries):
         if r.get("pushed_at"):
             updated_pushed[r["full_name"]] = r["pushed_at"]
 
-    save_cache_v2(seen, updated_pushed, checked_set=discovered)
+    cache_committed = save_cache_v2(seen, updated_pushed, checked_set=discovered)
 
     # Identity rechecks for tracked repos discovery did not return. This is
-    # the caller the helper exists for; it stays disabled with a truthful
-    # reason until an operator configures a budget.
+    # the caller the helper was built for. It stays disabled with a truthful
+    # reason until an operator configures a budget; no quota is invented.
     recheck = recheck_tracked(identities=sorted(unavailable))
-    recheck_attempted = recheck.get("attempted", 0) if recheck.get("enabled") else 0
-    unqueried = max(0, len(unavailable) - recheck_attempted)
 
-    extra_stats = {
+    recheck_attempted = recheck.get("attempted", 0) if recheck.get("enabled") else 0
+    not_queried = max(0, len(unavailable) - recheck_attempted)
+
+    stats = {
         "re_evaluated": len(checked) + (recheck.get("checked", 0) if recheck.get("enabled") else 0),
         "with_new_activity": with_new_activity,
         "new_finds": new_finds,
@@ -2002,9 +1987,9 @@ def collect_weekly(queries):
         "cache_size": len(active_cache),
         "attempted": len(discovered) + recheck_attempted,
         "checked": len(checked) + (recheck.get("checked", 0) if recheck.get("enabled") else 0),
-        # Not returned by discovery is not "unavailable" — it was not queried
-        # unless the bounded recheck actually attempted it.
-        "not_queried": unqueried,
+        # Not returned by discovery is NOT unavailable — it simply was not
+        # queried unless the bounded recheck actually attempted it.
+        "not_queried": not_queried,
         "recheck_unavailable": recheck.get("unavailable", 0) if recheck.get("enabled") else 0,
         "deferred": recheck.get("deferred", 0) if recheck.get("enabled") else 0,
         "recheck": {
@@ -2019,48 +2004,38 @@ def collect_weekly(queries):
             "failed": recheck.get("failed", 0),
             "deferred": recheck.get("deferred", 0),
         },
+        "cache_committed": cache_committed,
     }
     print(
         f"WEEKLY: {len(checked)} of {len(active_cache)} tracked repos checked, "
-        f"{len(unavailable)} not returned this run, "
+        f"{len(unavailable)} unavailable this run, "
         f"{with_new_activity} with new activity, {new_finds} new finds",
         file=sys.stderr,
     )
-    return all_repos, extra_stats
+    return all_repos, stats
 
 
 # ── Filtering ──────────────────────────────────────────────────────
 
 
 def filter_repos(repos, thresholds):
-    """Stage 2: Pre-filtering using tuned thresholds.
-    Returns (keep, filtered_out_with_reasons).
-    """
     keep = []
     filtered = defaultdict(list)
-
     for repo in repos:
         is_noise, reason = classify_noise(repo, thresholds)
         if is_noise:
             filtered[reason].append(repo["full_name"])
         else:
             keep.append(repo)
-
-    print(f"FILTER: {len(keep)} kept, {len(repos) - len(keep)} filtered:", file=sys.stderr)
+    print(f"FILTER: {len(keep)} kept, {len(repos)-len(keep)} filtered", file=sys.stderr)
     for reason, names in sorted(filtered.items()):
         print(f"  {reason}: {len(names)}", file=sys.stderr)
-
     return keep, dict(filtered)
 
 
 def deduplicate_repos(repos):
-    """Stage 2b: Deduplication."""
     result = deduplicate(repos)
-    print(
-        f"DEDUP: {len(result)} unique after dedup "
-        f"({len(repos) - len(result)} duplicates removed)",
-        file=sys.stderr,
-    )
+    print(f"DEDUP: {len(result)} unique ({len(repos)-len(result)} removed)", file=sys.stderr)
     return result
 
 
@@ -2101,7 +2076,7 @@ def build_text_summary(repos, stats, extra_stats):
             f"  Total new finds: {stats['total_collected']}",
             f"    From API: {extra_stats.get('new_api', 0)}",
             f"    From trending: {extra_stats.get('new_trending', 0)}",
-            f"  Cached active: {extra_stats.get('cached_active', 0)} (TTL={CACHE_TTL_DAYS}d)",
+            f"  Tracked in cache: {cache_stats()['total']} (TTL={CACHE_TTL_DAYS}d)",
             "",
         ])
 
