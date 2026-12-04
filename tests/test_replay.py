@@ -369,5 +369,72 @@ class LoginHookTests(unittest.TestCase):
         self.assertEqual(log, [{"t": "login", "returncode": 4}])
 
 
+class RealSubprocessTests(unittest.TestCase):
+    """The standard library's subprocess waits by calling time.sleep in a loop. That is the library
+    waiting for a child, not the program under test sleeping, and it takes a different number of turns
+    each time. If the hooks saw it, a recording would hold a different list of sleeps every run and a
+    replay (which starts no child) could never match it."""
+
+    def setUp(self):
+        self.m = load_replay()
+        self.clock = self.m.VirtualClock(START)
+
+    def test_the_waiting_a_real_child_causes_is_not_logged_and_does_not_move_the_clock(self):
+        log = []
+        with self.m.Hooks(self.clock, seed="s", log=log.append):
+            done = subprocess.run(["sh", "-c", "sleep 0.4"], timeout=20)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(log, [], "the library's own polling was taken for the program sleeping")
+        self.assertEqual(self.clock.elapsed, 0.0)
+
+    def test_the_real_login_lookup_while_recording_adds_nothing_to_the_log_but_the_login(self):
+        import shutil as _shutil, stat as _stat, tempfile as _tempfile
+        folder = _tempfile.mkdtemp(prefix="replay-gh-")
+        self.addCleanup(_shutil.rmtree, folder, True)
+        script = os.path.join(folder, "gh")
+        with open(script, "w") as handle:
+            handle.write('#!/bin/sh\nsleep 0.3\necho "a-real-login-value-123"\n')
+        os.chmod(script, os.stat(script).st_mode | _stat.S_IEXEC)
+        log = []
+        redactor = self.m.Redactor()
+        real_run = subprocess.run
+        with self.m.Hooks(self.clock, seed="s", log=log.append, record_login=redactor,
+                          real_run=lambda args, **kw: real_run([script, *args[1:]], **kw)):
+            done = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=20)
+        self.assertEqual(done.stdout.strip(), "a-real-login-value-123")
+        self.assertEqual(log, [{"t": "login", "returncode": 0}])
+
+    def test_the_program_sleeping_while_a_child_runs_elsewhere_is_still_logged(self):
+        log = []
+        with self.m.Hooks(self.clock, seed="s", log=log.append):
+            subprocess.run(["sh", "-c", "true"], timeout=20)
+            time.sleep(2.5)
+        self.assertEqual(log, [{"t": "sleep", "s": 2.5}])
+
+    def test_the_library_waiting_for_a_child_really_waits_so_it_does_not_spin_the_processor(self):
+        waits, real = [], time.sleep
+
+        def counting_sleep(seconds):
+            waits.append(seconds)
+            real(seconds)
+
+        time.sleep = counting_sleep  # what the hooks will find and keep as the real one
+        try:
+            with self.m.Hooks(self.clock, seed="s"):
+                subprocess.run(["sh", "-c", "sleep 0.4"], timeout=20)
+        finally:
+            time.sleep = real
+        self.assertTrue(waits, "the library's polling never reached the real sleep")
+        self.assertTrue(all(w > 0 for w in waits))
+
+    def test_the_hooked_sleep_is_back_after_the_child_finishes_even_if_it_fails(self):
+        hooked = None
+        with self.m.Hooks(self.clock, seed="s"):
+            hooked = time.sleep
+            with self.assertRaises(subprocess.TimeoutExpired):
+                subprocess.run(["sh", "-c", "sleep 5"], timeout=0.2)
+            self.assertIs(time.sleep, hooked)
+
+
 if __name__ == "__main__":
     unittest.main()

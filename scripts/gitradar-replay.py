@@ -247,12 +247,20 @@ class Hooks:
         self.login_returncode = login_returncode
         self._uuid_count = 0
         self._saved = None
+        self._children = 0  # how many real child processes are being waited for right now
 
     # -- the replacements -------------------------------------------------------------------
     def _sleep(self, seconds):
         seconds = float(seconds)
         if seconds < 0:
             raise ValueError("sleep length must be non-negative")
+        if self._children:
+            # subprocess waits for a child by calling time.sleep in a loop. That is the library waiting,
+            # not the program under test sleeping, and it takes a different number of turns every time:
+            # logging it would give every recording a different list of sleeps, and a replay (which starts
+            # no child) could never match. So it really sleeps, unlogged, and the virtual clock stays put.
+            self._saved[(time, "sleep")](seconds)
+            return
         if self.real_sleep is not None:
             self.real_sleep(seconds)
         self.clock.advance(seconds)
@@ -263,11 +271,19 @@ class Hooks:
         digest = hashlib.sha256(f"{self.seed}:{self._uuid_count}".encode()).digest()
         return uuid.UUID(bytes=digest[:16], version=4)
 
+    def _real_child(self, args, *more, **kwargs):
+        """Run a real child process; the library's own waiting inside it is not the program's."""
+        self._children += 1
+        try:
+            return self.real_run(args, *more, **kwargs)
+        finally:
+            self._children -= 1
+
     def _run(self, args, *more, **kwargs):
         if not (isinstance(args, (list, tuple)) and list(args) == ["gh", "auth", "token"]):
-            return self.real_run(args, *more, **kwargs)
+            return self._real_child(args, *more, **kwargs)
         if self.record_login is not None:
-            done = self.real_run(args, *more, **kwargs)
+            done = self._real_child(args, *more, **kwargs)
             if done.returncode == 0:
                 out = done.stdout.decode() if isinstance(done.stdout, bytes) else (done.stdout or "")
                 self.record_login.learn(out.strip())
