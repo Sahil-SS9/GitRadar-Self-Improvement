@@ -11,12 +11,16 @@ import io
 import json
 import os
 import shutil
+import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 
 from test_gitradar import ROOT, load_module
 
 DISCOVER = "scripts/gitradar-discover.py"
+INDEX = "scripts/gitradar-index.py"
 
 
 class IndexSettingsCase(unittest.TestCase):
@@ -94,6 +98,274 @@ class IndexSettingLoadingTests(IndexSettingsCase):
         code, message = self.refused(path)
         self.assertNotEqual(code, 0)
         self.assertIn("index.nope", message)
+
+
+class IndexScriptCase(unittest.TestCase):
+    """Runs the index command line in a subprocess against temp folders."""
+
+    def make_folder(self, prefix):
+        folder = tempfile.mkdtemp(prefix=prefix)
+        self.addCleanup(shutil.rmtree, folder, True)
+        return folder
+
+    def write(self, folder, name, text):
+        path = os.path.join(folder, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return path
+
+    def run_index(self, *args, env_extra=None):
+        env = dict(os.environ)
+        if env_extra:
+            env.update(env_extra)
+        return subprocess.run(
+            [sys.executable, str(ROOT / INDEX), *args],
+            capture_output=True, text=True, env=env, timeout=120,
+        )
+
+    def index_settings(self, folder, **overrides):
+        index = {
+            "db_path": os.path.join(folder, "index.sqlite"),
+            "library_dir": os.path.join(folder, "library"),
+            "radar_lists_dir": os.path.join(folder, "lists"),
+            "radar_state_dir": os.path.join(folder, "state"),
+            "catalog_path": os.path.join(folder, "catalog.json"),
+            "note_paths": [],
+        }
+        index.update(overrides)
+        path = os.path.join(folder, "settings.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"index": index}, handle)
+        return path
+
+    def dump_index(self, db_path):
+        conn = sqlite3.connect(db_path)
+        try:
+            return (
+                conn.execute("SELECT * FROM repos ORDER BY full_name").fetchall(),
+                conn.execute("SELECT * FROM notes ORDER BY id").fetchall(),
+                conn.execute("SELECT kind, key, name, body FROM items_fts ORDER BY kind, key").fetchall(),
+            )
+        finally:
+            conn.close()
+
+
+PAGE_WIDGET = """---
+title: acme/widget-maker
+type: repo
+stars: 77
+language: Python
+classification: tool
+adoption_status: kept
+created: 2026-11-01
+updated: 2026-11-20
+upstream_last_checked: 2026-11-25
+---
+
+# acme/widget-maker
+
+A widget maker kept in the library.
+"""
+
+PAGE_WIDGET_DUP = """---
+title: ACME/Widget-Maker
+stars: 77
+created: 2026-10-15
+updated: 2026-12-01---
+"""
+
+PAGE_NO_OWNER = """---
+title: unknown/loose-thing
+stars: 5
+created: 2026-11-02
+---
+
+No owner recorded, so the library keeps the page but the index cannot key it.
+"""
+
+PAGE_PYTHON_TOOLKIT = """---
+title: acme/python-toolkit
+stars: 10
+language: Python
+created: 2026-11-01
+---
+
+A toolkit.
+"""
+
+PAGE_THING = """---
+title: beta/thing
+stars: 3
+language: Python
+created: 2026-11-01
+---
+
+A thing.
+"""
+
+
+class LibraryIndexTests(IndexScriptCase):
+    def build_library(self, pages):
+        folder = self.make_folder("gitradar-index-lib-")
+        library = os.path.join(folder, "library")
+        os.makedirs(library)
+        for name, text in pages:
+            self.write(library, name, text)
+        return folder
+
+    def test_duplicate_pages_fold_into_one_record_listing_every_page(self):
+        folder = self.build_library([
+            ("a-widget-maker.md", PAGE_WIDGET),
+            ("z-widget-maker-dup.md", PAGE_WIDGET_DUP),
+            ("b-loose.md", PAGE_NO_OWNER),
+        ])
+        settings = self.index_settings(folder)
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rows = self.dump_index(os.path.join(folder, "index.sqlite"))[0]
+        self.assertEqual(len(rows), 1)
+        full, display, _desc, _topics, stars, language, first, last, sources, pages = rows[0]
+        self.assertEqual(full, "acme/widget-maker")
+        self.assertEqual(display, "acme/widget-maker")
+        self.assertEqual(stars, 77)
+        self.assertEqual(language, "Python")
+        self.assertEqual(first, "2026-10-15")
+        self.assertEqual(last, "2026-12-01")
+        self.assertEqual(json.loads(sources), ["library"])
+        self.assertEqual(json.loads(pages), ["a-widget-maker.md", "z-widget-maker-dup.md"])
+
+    def test_search_finds_a_repo_and_garbage_finds_nothing(self):
+        folder = self.build_library([("a-widget-maker.md", PAGE_WIDGET)])
+        settings = self.index_settings(folder)
+        self.assertEqual(self.run_index("build", "--settings", settings).returncode, 0)
+        proc = self.run_index("search", "widget", "maker", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[repo] acme/widget-maker", proc.stdout)
+        proc = self.run_index("search", "zzzznothing", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("no matches", proc.stdout)
+
+    def test_a_name_match_ranks_above_a_passing_mention(self):
+        folder = self.build_library([
+            ("a-python-toolkit.md", PAGE_PYTHON_TOOLKIT),
+            ("z-thing.md", PAGE_THING),
+        ])
+        settings = self.index_settings(folder)
+        self.assertEqual(self.run_index("build", "--settings", settings).returncode, 0)
+        proc = self.run_index("search", "python", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        first_line = proc.stdout.strip().splitlines()[0]
+        self.assertIn("acme/python-toolkit", first_line)
+
+
+class IndexBoundaryTests(IndexScriptCase):
+    def test_rebuilding_gives_the_same_records(self):
+        folder = self.build_library_pages()
+        settings = self.index_settings(folder)
+        db = os.path.join(folder, "index.sqlite")
+        self.run_index("build", "--settings", settings)
+        first = self.dump_index(db)
+        self.run_index("build", "--settings", settings)
+        self.assertEqual(self.dump_index(db), first)
+        other = self.index_settings(folder, db_path=os.path.join(folder, "other.sqlite"))
+        self.run_index("build", "--settings", other)
+        self.assertEqual(self.dump_index(os.path.join(folder, "other.sqlite")), first)
+
+    def build_library_pages(self):
+        folder = self.make_folder("gitradar-index-det-")
+        library = os.path.join(folder, "library")
+        os.makedirs(library)
+        self.write(library, "a-widget-maker.md", PAGE_WIDGET)
+        self.write(library, "b-loose.md", PAGE_NO_OWNER)
+        return folder
+
+    def test_build_without_db_path_is_refused(self):
+        folder = self.make_folder("gitradar-index-off-")
+        path = os.path.join(folder, "settings.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"index": {"library_dir": os.path.join(folder, "library")}}, handle)
+        proc = self.run_index("build", "--settings", path)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("index.db_path", proc.stderr)
+
+    def test_search_before_build_says_so(self):
+        folder = self.make_folder("gitradar-index-nobuild-")
+        settings = self.index_settings(folder)
+        proc = self.run_index("search", "widget", "--settings", settings)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("build", proc.stderr)
+
+    def test_a_missing_source_folder_is_warned_about_and_skipped(self):
+        folder = self.make_folder("gitradar-index-empty-")
+        settings = self.index_settings(folder, library_dir=os.path.join(folder, "no-such-folder"))
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("warning", proc.stderr)
+        self.assertIn("does not exist", proc.stderr)
+        self.assertEqual(self.dump_index(os.path.join(folder, "index.sqlite"))[0], [])
+        proc = self.run_index("search", "anything", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("no matches", proc.stdout)
+
+    def test_help_lists_both_commands(self):
+        proc = self.run_index("--help")
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("build", proc.stdout)
+        self.assertIn("search", proc.stdout)
+
+    def test_dry_run_stops_before_anything(self):
+        folder = self.make_folder("gitradar-index-dry-")
+        settings = self.index_settings(folder)
+        proc = self.run_index("build", "--settings", settings, env_extra={"DRY_RUN": "1"})
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout.strip(), "[DRY_RUN] gitradar-index.py")
+        self.assertFalse(os.path.exists(os.path.join(folder, "index.sqlite")))
+
+    def test_an_unknown_command_is_refused(self):
+        proc = self.run_index("frobnicate")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--help", proc.stderr)
+
+
+class IndexParsingUnitTests(unittest.TestCase):
+    def setUp(self):
+        self.index = load_module("index_under_test", INDEX, argv=["probe"], testcase=self)
+
+    def test_front_matter_reads_a_glued_closing_header(self):
+        fields, closed = self.index.front_matter("---\ntitle: a/b\nupdated: 2026-12-01---\n")
+        self.assertEqual(fields["title"], "a/b")
+        self.assertEqual(fields["updated"], "2026-12-01")
+        self.assertFalse(closed)
+
+    def test_front_matter_without_a_header(self):
+        fields, closed = self.index.front_matter("# Just a page\n")
+        self.assertEqual(fields, {})
+        self.assertFalse(closed)
+
+    def test_parse_day_takes_the_date_part_only(self):
+        self.assertEqual(self.index.parse_day("2026-12-01T04:35:10Z"), "2026-12-01")
+        self.assertEqual(self.index.parse_day("2026-12-01"), "2026-12-01")
+        self.assertEqual(self.index.parse_day("garbage"), "")
+        self.assertEqual(self.index.parse_day(None), "")
+
+    def test_fts_escape_quotes_each_word(self):
+        self.assertEqual(self.index.fts_escape('widget "maker tools'), '"widget" "maker" "tools"')
+
+    def test_repo_key_lowercases_and_refuses_odd_shapes(self):
+        self.assertEqual(self.index.repo_key("Acme/Widget.Maker"), "acme/widget.maker")
+        self.assertEqual(self.index.repo_key("acme/widget.git"), "acme/widget")
+        self.assertIsNone(self.index.repo_key("only-one-part"))
+        self.assertIsNone(self.index.repo_key("a/b/c"))
+
+    def test_library_page_falls_back_to_repo_full_name_and_slug(self):
+        parsed = self.index.library_page(
+            "x.md", "---\nrepo_full_name: other/thing\nupstream_url: https://github.com/other/thing\n---\n"
+        )
+        self.assertEqual(parsed[0], "other/thing")
+        parsed = self.index.library_page("y.md", "---\nupstream_url: https://github.com/third/slug.git\n---\n")
+        self.assertEqual(parsed[0], "third/slug")
+        self.assertIsNone(self.index.library_page("z.md", "---\ntitle: unknown/loose\n---\n"))
 
 
 if __name__ == "__main__":

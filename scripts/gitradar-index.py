@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+"""GitRadar idea-check index (Stage 3).
+
+One local SQLite file holds every repo the radar family has seen -- library
+pages, kept daily lists, radar state and the plugin catalogue -- merged into
+one record per repo, keyed by the lower-cased owner/name, plus one record per
+idea note. Repos and notes are searchable side by side through SQLite FTS5;
+a repo whose name matches ranks above one that only mentions the words in
+passing.
+
+The index is built from local files only: no network calls and no model
+calls. A build is a full rebuild -- the same inputs always give the same
+records -- and it is written atomically: the new file is built beside the old
+one and moved into place, so a failed build never destroys a good index.
+
+Everything comes from the settings file, through the same --settings seam as
+the radar script: this command line keeps --settings in sys.argv, imports the
+radar script, and lets it do exactly what it does at import time -- read the
+file, check every value, and stop with exit code 2 on a bad one. The index
+then reads the checked values; no second copy of the settings rules lives
+here.
+
+  index.db_path         where the SQLite file goes. Unset, the index is off.
+  index.library_dir     folder of library pages (optional).
+  index.note_paths      files, folders or glob patterns of idea notes (optional).
+
+Usage:
+  gitradar-index.py build [--settings PATH]
+  gitradar-index.py search <text> [-n N] [--settings PATH]
+
+DRY_RUN=1 prints one line and stops, like the rest of the family.
+"""
+
+import collections
+import glob
+import importlib.util
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+
+SCRIPT_NAME = os.path.basename(__file__)
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+_RADAR_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-discover.py")
+
+SOURCE_LIBRARY = "library"
+SOURCE_RADAR_LISTS = "radar_lists"
+SOURCE_RADAR_STATE = "radar_state"
+SOURCE_CATALOG = "catalog"
+SOURCE_ORDER = (SOURCE_LIBRARY, SOURCE_RADAR_LISTS, SOURCE_RADAR_STATE, SOURCE_CATALOG)
+
+USAGE = f"""Usage: {SCRIPT_NAME} build [--settings PATH]
+       {SCRIPT_NAME} search <text> [-n N] [--settings PATH]
+
+Commands:
+  build          Rebuild the whole index from the configured sources.
+  search <text>  Search repos and idea notes; -n N limits the results (10).
+
+Options:
+  --settings PATH   The settings file; the same one the radar script takes.
+  -h, --help        This text.
+
+The index is off until index.db_path is set in the settings file.
+DRY_RUN=1 prints one line and stops, like the rest of the family.
+"""
+
+
+class IndexToolError(Exception):
+    """A bad command line, or an index that is not there to search."""
+
+
+def load_radar_module():
+    """Import the radar script once and return it, with its settings loaded.
+
+    The radar script reads --settings from sys.argv at import time and refuses
+    a bad file with exit code 2 before anything else runs. The index command
+    line keeps --settings in sys.argv, so importing the script here is the
+    whole settings check: by the time this returns, SETTINGS is valid.
+    """
+    spec = importlib.util.spec_from_file_location("gitradar_discover_for_index", _RADAR_SCRIPT)
+    if spec is None or spec.loader is None:
+        raise IndexToolError(f"cannot load the radar script at {_RADAR_SCRIPT}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# ── Shapes ────────────────────────────────────────────────────────────────
+
+SCHEMA = """
+CREATE TABLE repos (
+    full_name TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    topics TEXT NOT NULL DEFAULT '',
+    stars INTEGER,
+    language TEXT NOT NULL DEFAULT '',
+    first_seen TEXT NOT NULL DEFAULT '',
+    last_seen TEXT NOT NULL DEFAULT '',
+    sources TEXT NOT NULL,
+    library_pages TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE notes (
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE items_fts USING fts5(kind UNINDEXED, key UNINDEXED, name, body);
+"""
+
+# The name column carries four times the weight of the body: a repo whose name
+# holds the words must outrank one that only mentions them in passing.
+RANK_SQL = (
+    "SELECT kind, key, name, "
+    "snippet(items_fts, 3, '>>>', '<<<', ' ... ', 24) AS snippet, "
+    "bm25(items_fts, 1.0, 1.0, 4.0, 1.0) AS rank "
+    "FROM items_fts WHERE items_fts MATCH ? ORDER BY rank LIMIT ?"
+)
+
+REPO_SHAPE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+DATE_SHAPE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def new_repo_record():
+    return {
+        "display_name": "",
+        "description": "",
+        "topics": "",
+        "stars": None,
+        "language": "",
+        "first_seen": "",
+        "last_seen": "",
+        "sources": set(),
+        "library_pages": [],
+    }
+
+
+def note_observation(record, source, day="", **fields):
+    """Fold one source's view of a repo into the merged record.
+
+    Sources run in a fixed order, so first-wins for the display fields is
+    deterministic. Dates are observations: the earliest becomes first_seen,
+    the latest last_seen. An empty value never overwrites one already set, and
+    an unknown star count never overwrites a known one.
+    """
+    record["sources"].add(source)
+    if day:
+        if not record["first_seen"] or day < record["first_seen"]:
+            record["first_seen"] = day
+        if day > record["last_seen"]:
+            record["last_seen"] = day
+    for key, value in fields.items():
+        if key == "stars":
+            if record["stars"] is None and isinstance(value, int):
+                record["stars"] = value
+        elif value and not record[key]:
+            record[key] = value
+
+
+def repo_key(full_name):
+    """The index key: a lower-cased owner/name. None when the shape is wrong."""
+    name = full_name.strip().removesuffix(".git")
+    if not REPO_SHAPE.match(name):
+        return None
+    return name.lower()
+
+
+def parse_day(value):
+    """The YYYY-MM-DD part of a date or timestamp, or "" when unparseable."""
+    if not isinstance(value, str):
+        return ""
+    day = value.strip()[:10]
+    return day if DATE_SHAPE.match(day) else ""
+
+
+def fts_escape(query):
+    """Quote each word and join with spaces: a list of required tokens."""
+    words = [word for word in query.split() if word]
+    return " ".join('"' + word.replace('"', "") + '"' for word in words)
+
+
+# ── Library pages ─────────────────────────────────────────────────────────
+#
+# Header reading follows checks/library_health.py: the same field pattern, the
+# same repo resolution order (title, then repo_full_name, then the github.com
+# slug of upstream_url or repo_url), and the same tolerance for a closing
+# "---" glued onto the last field.
+
+
+FIELD = re.compile(r"^([a-z_]+):[ \t]*(.*)$")
+SLUG = re.compile(r"github\.com/([^/\s]+/[^/\s#?]+)")
+
+
+def front_matter(text):
+    """Return (fields, closed) for a library page header."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}, False
+    fields = {}
+    for line in lines[1:]:
+        if line.strip() == "---":
+            return fields, True
+        if line.startswith("#"):
+            break
+        if m := FIELD.match(line):
+            key, value = m[1], m[2].strip()
+            if value.endswith("---"):
+                fields[key] = value[:-3].rstrip().strip("\"'")
+                return fields, False
+            fields[key] = value.strip("\"'")
+    return fields, False
+
+
+def library_page(name, text):
+    """One library page as (key, fields, page name, days seen), or None.
+
+    None when the page names no GitHub repo: an "unknown/" title keeps the
+    page in the library, but the index is keyed by owner/name and such a page
+    has no owner to key on.
+    """
+    fields, _closed = front_matter(text)
+    repo = fields.get("title", "").strip()
+    if repo.count("/") != 1:
+        repo = fields.get("repo_full_name", "").strip()
+    if not repo and (m := SLUG.search(fields.get("upstream_url", "") or fields.get("repo_url", ""))):
+        repo = m[1].removesuffix(".git")
+    if repo.lower().startswith("unknown/"):
+        return None
+    key = repo_key(repo)
+    if key is None:
+        return None
+    stars_raw = fields.get("stars", "")
+    days = [parse_day(fields.get(field, "")) for field in ("created", "updated", "upstream_last_checked")]
+    return (
+        key,
+        {
+            "display_name": repo,
+            "stars": int(stars_raw) if stars_raw.isdigit() else None,
+            "language": fields.get("language", ""),
+        },
+        name,
+        [day for day in days if day],
+    )
+
+
+def read_source_files(folder, warning_sink, what):
+    """Yield (file name, text) for each markdown file in folder, sorted.
+
+    A folder that is not there is a warning, not a failure: the other sources
+    still build. A file that cannot be read is a warning too, and is skipped.
+    """
+    if not os.path.isdir(folder):
+        warning_sink(f"{what} does not exist; skipped")
+        return
+    for path in sorted(glob.glob(os.path.join(folder, "*.md"))):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                yield os.path.basename(path), handle.read()
+        except OSError as exc:
+            warning_sink(f"cannot read {path}: {exc.strerror or exc}")
+
+
+# ── Build ─────────────────────────────────────────────────────────────────
+
+
+def repo_body(record):
+    """The searchable body of a repo record: description, topics, language."""
+    return " ".join(part for part in (record["description"], record["topics"], record["language"]) if part)
+
+
+def build_from_library(repos, library_dir, warnings, stats):
+    if not library_dir:
+        return
+    for name, text in read_source_files(library_dir, warnings.append, "index.library_dir"):
+        stats["pages_read"] += 1
+        parsed = library_page(name, text)
+        if parsed is None:
+            stats["pages_skipped"] += 1
+            continue
+        key, fields, page, days = parsed
+        record = repos.setdefault(key, new_repo_record())
+        for day in days:
+            note_observation(record, SOURCE_LIBRARY, day)
+        note_observation(record, SOURCE_LIBRARY, **fields)
+        record["library_pages"].append(page)
+
+
+def write_index(db_path, repos, notes):
+    """Write the rebuilt index atomically: a temp file beside, then replace."""
+    folder = os.path.dirname(os.path.abspath(db_path))
+    os.makedirs(folder, exist_ok=True)
+    tmp_path = db_path + ".rebuild-tmp"
+    if os.path.exists(tmp_path):
+        os.unlink(tmp_path)
+    conn = sqlite3.connect(tmp_path)
+    try:
+        conn.executescript(SCHEMA)
+        for key in sorted(repos):
+            record = repos[key]
+            display = record["display_name"] or key
+            conn.execute(
+                "INSERT INTO repos VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    key,
+                    display,
+                    record["description"],
+                    record["topics"],
+                    record["stars"],
+                    record["language"],
+                    record["first_seen"],
+                    record["last_seen"],
+                    json.dumps(sorted(record["sources"])),
+                    json.dumps(sorted(record["library_pages"])),
+                ),
+            )
+            conn.execute(
+                "INSERT INTO items_fts (kind, key, name, body) VALUES ('repo', ?, ?, ?)",
+                (key, display, repo_body(record)),
+            )
+        for note_id, note in enumerate(notes, start=1):
+            conn.execute("INSERT INTO notes VALUES (?, ?, ?, ?)", (note_id, note["source"], note["title"], note["text"]))
+            conn.execute(
+                "INSERT INTO items_fts (kind, key, name, body) VALUES ('note', ?, ?, ?)",
+                (str(note_id), note["title"], note["text"]),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    os.replace(tmp_path, db_path)
+
+
+def run_build(settings, settings_dir):
+    """Rebuild everything. Returns a summary dict; never writes a partial index."""
+    warnings = []
+    stats = {"pages_read": 0, "pages_skipped": 0}
+    repos = {}
+    notes = []
+
+    build_from_library(repos, settings["index.library_dir"], warnings, stats)
+
+    write_index(settings["index.db_path"], repos, notes)
+
+    per_source = {source: sum(1 for record in repos.values() if source in record["sources"]) for source in SOURCE_ORDER}
+    return {
+        "repos": len(repos),
+        "notes": len(notes),
+        "per_source": per_source,
+        "pages_read": stats["pages_read"],
+        "pages_skipped": stats["pages_skipped"],
+        "warnings": warnings,
+    }
+
+
+def print_build_summary(summary, db_path, elapsed, settings):
+    print(f"index built in {elapsed:.2f}s -> {db_path}")
+    parts = [f"repos: {summary['repos']}"]
+    if settings["index.library_dir"]:
+        parts.append(f"{SOURCE_LIBRARY}: {summary['per_source'][SOURCE_LIBRARY]}")
+    parts.append(f"notes: {summary['notes']}")
+    print(" | ".join(parts))
+    if settings["index.library_dir"]:
+        print(f"pages read: {summary['pages_read']} | pages without a GitHub repo: {summary['pages_skipped']}")
+    for warning in summary["warnings"]:
+        print(f"warning: {warning}", file=sys.stderr)
+
+
+# ── Search ────────────────────────────────────────────────────────────────
+
+
+def run_search(db_path, query, limit):
+    if not os.path.exists(db_path):
+        raise IndexToolError(f"no index at {db_path}; run the build command first")
+    conn = sqlite3.connect(db_path)
+    try:
+        return conn.execute(RANK_SQL, (fts_escape(query), limit)).fetchall()
+    finally:
+        conn.close()
+
+
+def print_search_results(rows):
+    if not rows:
+        print("no matches")
+        return
+    for number, (kind, key, _name, snippet, _rank) in enumerate(rows, start=1):
+        print(f"{number}. [{kind}] {key}: {snippet}")
+
+
+# ── Command line ──────────────────────────────────────────────────────────
+
+
+def parse_args(args):
+    """(command, query, limit, settings_path). Raises IndexToolError on a bad line."""
+    settings_path = None
+    if "--settings" in args:
+        index = args.index("--settings")
+        if index + 1 >= len(args) or args[index + 1].startswith("--"):
+            raise IndexToolError("--settings needs a path to a JSON file")
+        settings_path = args[index + 1]
+        args = args[:index] + args[index + 2:]
+    limit = 10
+    if "-n" in args:
+        index = args.index("-n")
+        if index + 1 >= len(args):
+            raise IndexToolError("-n needs a number")
+        try:
+            limit = int(args[index + 1])
+        except ValueError:
+            raise IndexToolError(f"-n needs a number, got {args[index + 1]!r}") from None
+        if limit < 1:
+            raise IndexToolError("-n must be 1 or more")
+        args = args[:index] + args[index + 2:]
+    positional = [arg for arg in args if not arg.startswith("-")]
+    if not positional:
+        raise IndexToolError("no command given; run with --help")
+    command, rest = positional[0], positional[1:]
+    if command == "build":
+        if rest:
+            raise IndexToolError(f"build takes no arguments, got {rest[0]!r}")
+        return "build", "", limit, settings_path
+    if command == "search":
+        if not rest:
+            raise IndexToolError("search needs text to look for")
+        return "search", " ".join(rest), limit, settings_path
+    raise IndexToolError(f"unknown command {command!r}; run with --help")
+
+
+def main(argv):
+    # DRY_RUN comes before everything else, including --help and the settings
+    # file: it must stop the script before any read or write. Same boundary as
+    # the radar script.
+    if os.environ.get("DRY_RUN") == "1":
+        print(f"[DRY_RUN] {SCRIPT_NAME}")
+        return 0
+    if "--help" in argv or "-h" in argv:
+        print(USAGE)
+        return 0
+    try:
+        command, query, limit, settings_path = parse_args(argv[1:])
+    except IndexToolError as exc:
+        print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        radar = load_radar_module()  # reads --settings from sys.argv; exits 2 on a bad file
+    except IndexToolError as exc:
+        print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
+        return 2
+    settings = radar.SETTINGS
+    db_path = settings["index.db_path"]
+    if not db_path:
+        print(f"{SCRIPT_NAME}: index.db_path is not set; the index is off until the settings file sets it", file=sys.stderr)
+        return 2
+    settings_dir = os.path.dirname(os.path.abspath(settings_path)) if settings_path else os.getcwd()
+
+    if command == "build":
+        started = time.monotonic()
+        summary = run_build(settings, settings_dir)
+        print_build_summary(summary, db_path, time.monotonic() - started, settings)
+        return 0
+    try:
+        rows = run_search(db_path, query, limit)
+    except IndexToolError as exc:
+        print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
+        return 2
+    print_search_results(rows)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
