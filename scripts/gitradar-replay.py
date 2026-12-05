@@ -18,6 +18,19 @@ when the run waits, and run ids that repeat, so the same recording gives the
 same output every time. Two programs fed the same recording can then be
 compared file by file.
 
+What it can and cannot see. The recorder only sees traffic that goes through
+the Python calls it hooks: urllib, http.client and the login lookup (the gh
+command). Another HTTP library, a raw socket or a child process that talks to
+the network on its own is not recorded (and is not replayed). Because of that,
+replay does not rely on its hooks to stay offline. Run as a command, `replay`
+puts the program, and everything the program starts, in a network namespace of
+its own (`unshare --map-current-user --net`): there is no network device in it
+but loopback, so nothing can leave the machine. If that namespace cannot be
+set up, replay is refused with one line and exit code 2; it never falls back to
+the hooks alone. It needs the `unshare` tool and user namespaces. Unix-domain
+sockets on disk are not network traffic and are not blocked. `record` is not
+isolated, because it has to reach the real network.
+
 The standard library only. Nothing here is specific to one installation.
 """
 
@@ -672,6 +685,31 @@ def _fail(message):
     return 2
 
 
+# ---- offline by namespace ---------------------------------------------------------------------------------
+
+UNSHARE_OPTIONS = ["--map-current-user", "--net"]  # not "-r": a namespace root bypasses file permission checks
+REEXEC_MARK = "GITRADAR_REPLAY_REEXEC"  # stops a loop; it never counts as proof of isolation
+
+
+def network_interfaces():
+    """The network devices this process can see (a namespace of its own has only loopback), or None if unreadable."""
+    try:
+        with open("/proc/net/dev", encoding="utf-8") as handle:
+            lines = handle.read().splitlines()[2:]
+    except OSError:
+        return None
+    return sorted(line.split(":", 1)[0].strip() for line in lines if ":" in line)
+
+
+def in_offline_namespace():
+    names = network_interfaces()
+    return names is not None and set(names) <= {"lo"}
+
+
+def _no_namespace(why):
+    return _fail(f"REPLAY: REFUSED: {why}; nothing was run (a replay never runs without a network namespace of its own)")
+
+
 def _split_program(rest):
     if "--" not in rest:
         return None, None
@@ -734,6 +772,9 @@ def cmd_record(options, program):
 
 
 def cmd_replay(options, program):
+    if not in_offline_namespace():
+        return _no_namespace("this process is not in a network namespace of its own")
+    os.environ.pop(REEXEC_MARK, None)
     ns = _parser("replay").parse_args(options)
     script, args = program[0], program[1:]
     meta_path, events_path = os.path.join(ns.source, "meta.json"), os.path.join(ns.source, "events.jsonl")
@@ -980,6 +1021,26 @@ def main(argv=None):
     return _fail(f"unknown command {command!r}; use record, replay or check")
 
 
+def enter_offline_namespace():
+    """Called first when this file is run as a command. For `replay` it restarts the process once inside a network
+    namespace of its own, or refuses: nothing the program (or anything it starts) does can then leave the machine.
+    It is never skipped because a tool is missing; it never falls back to the Python hooks alone. Code that calls
+    main() itself is not restarted, but cmd_replay checks the namespace again and refuses if it is not in one."""
+    if len(sys.argv) < 2 or sys.argv[1] != "replay" or in_offline_namespace():
+        return
+    if os.environ.get(REEXEC_MARK):
+        sys.exit(_no_namespace("the network namespace did not take effect"))
+    unshare = shutil.which("unshare")
+    if not unshare:
+        sys.exit(_no_namespace("the unshare tool was not found"))
+    probe = subprocess.run([unshare, *UNSHARE_OPTIONS, sys.executable, "-c", "pass"], capture_output=True)
+    if probe.returncode != 0:
+        sys.exit(_no_namespace("a network namespace could not be set up (user namespaces may be switched off)"))
+    env = dict(os.environ)
+    env[REEXEC_MARK] = "1"
+    os.execve(unshare, [unshare, *UNSHARE_OPTIONS, sys.executable, *sys.argv], env)
+
+
 def pin_hash_seed():
     """Restart this process once with PYTHONHASHSEED=0 if it is not already, so a set of strings comes out in
     the same order every time. Python randomises string hashing per process; a program that writes a set in
@@ -992,5 +1053,6 @@ def pin_hash_seed():
 
 
 if __name__ == "__main__":
+    enter_offline_namespace()
     pin_hash_seed()
     sys.exit(main())

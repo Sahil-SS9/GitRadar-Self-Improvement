@@ -358,7 +358,8 @@ class ReplayTests(Workspace):
         with mock.patch.dict(os.environ, self.env(GITHUB_TOKEN="x-token-value-1234"), clear=True), \
                 mock.patch.object(sys, "stdout", new_callable=__import__("io").StringIO), mock.patch.object(sys, "stderr", new_callable=__import__("io").StringIO):
             snapshot = dict(os.environ)
-            self.m.main(["replay", "--from", self.recording, "--", self.sample, self.base])
+            with mock.patch.object(self.m, "network_interfaces", return_value=["lo"]):  # this call is in-process: say it is isolated
+                self.m.main(["replay", "--from", self.recording, "--", self.sample, self.base])
             self.assertEqual(dict(os.environ), snapshot)
         self.assertEqual(dict(os.environ), before)
 
