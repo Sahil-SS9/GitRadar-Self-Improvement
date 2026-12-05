@@ -497,8 +497,8 @@ CAT_LINK = re.compile(r"github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
 
 
 def catalogue_key(owner, name):
-    """The coverage checker's own normalisation of one link."""
-    return f"{owner.lower()}/{re.sub(r'.git$', '', name.strip('.')).lower()}"
+    """One catalogue link as a repo key, under the index's one key rule."""
+    return repo_key(f"{owner}/{name}")
 
 
 def build_from_catalogue(repos, catalog_path, warnings, stats):
@@ -523,7 +523,9 @@ def build_from_catalogue(repos, catalog_path, warnings, stats):
         for value in entry.values():
             text = value if isinstance(value, str) else json.dumps(value, default=str)
             for owner, name in CAT_LINK.findall(text):
-                keys.add(catalogue_key(owner, name))
+                key = catalogue_key(owner, name)
+                if key is not None:
+                    keys.add(key)
         for key in sorted(keys):
             record = repos.setdefault(key, new_repo_record())
             note_observation(record, SOURCE_CATALOG, description=description)

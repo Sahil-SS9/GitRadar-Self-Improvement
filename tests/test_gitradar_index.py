@@ -545,8 +545,21 @@ class CatalogueIndexTests(IndexScriptCase):
         settings = self.index_settings(folder)
         self.assertEqual(self.run_index("build", "--settings", settings).returncode, 0)
         rows = [name for name, *_ in self.dump_index(os.path.join(folder, "index.sqlite"))[0]]
-        # widget-tool twice (.git suffix), dotted twice (trailing dot): both fold
-        self.assertEqual(sorted(rows), ["acme/dotted", "acme/widget-tool", "beta/thing"])
+        # widget-tool twice (.git suffix) folds. The trailing dot stays: the
+        # index has one key rule, repo_key, and it does not strip dots
+        self.assertEqual(sorted(rows), ["acme/dotted", "acme/dotted.", "acme/widget-tool", "beta/thing"])
+
+    def test_a_name_with_git_in_it_is_not_cut(self):
+        # the coverage checker's unescaped-dot rule cut lazygit to laz;
+        # the index uses repo_key, which only removes a real .git suffix
+        folder = self.catalogue_folder(entries=[
+            {"name": "lazygit", "repo": "https://github.com/evan/lazygit", "description": "Simple tui for git."},
+        ])
+        settings = self.index_settings(folder)
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIsNotNone(self.row(folder, "evan/lazygit"))
+        self.assertIsNone(self.row(folder, "evan/laz"))
 
     def test_a_missing_catalog_file_is_warned_about_and_skipped(self):
         folder = self.catalogue_folder(write_file=False)
