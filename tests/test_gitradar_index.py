@@ -204,6 +204,20 @@ created: 2026-11-01
 A thing.
 """
 
+PAGE_WHY = """---
+title: acme/why-keeper
+stars: 4
+language: Python
+tags: [keepers, shelves]
+description: Keeps the why of a keeper.
+why_it_matters: It matters because the why survives.
+what_we_did: We shelved it beside the ledger.
+created: 2026-11-01
+---
+
+Body paragraph that says nothing searchable.
+"""
+
 
 class LibraryIndexTests(IndexScriptCase):
     def build_library(self, pages):
@@ -257,6 +271,31 @@ class LibraryIndexTests(IndexScriptCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         first_line = proc.stdout.strip().splitlines()[0]
         self.assertIn("acme/python-toolkit", first_line)
+
+    def test_tags_feed_topics_and_the_description_field_feeds_description(self):
+        folder = self.build_library([("a-why-keeper.md", PAGE_WHY)])
+        settings = self.index_settings(folder)
+        self.assertEqual(self.run_index("build", "--settings", settings).returncode, 0)
+        row = self.dump_index(os.path.join(folder, "index.sqlite"))[0][0]
+        description, topics = row[2], row[3]
+        self.assertEqual(description, "Keeps the why of a keeper.")
+        self.assertEqual(topics, "keepers shelves")
+
+    def test_without_a_description_field_the_first_body_paragraph_feeds_it(self):
+        folder = self.build_library([("a-widget-maker.md", PAGE_WIDGET)])
+        settings = self.index_settings(folder)
+        self.assertEqual(self.run_index("build", "--settings", settings).returncode, 0)
+        row = self.dump_index(os.path.join(folder, "index.sqlite"))[0][0]
+        self.assertEqual(row[2], "A widget maker kept in the library.")
+
+    def test_why_it_matters_and_what_we_did_are_searchable(self):
+        folder = self.build_library([("a-why-keeper.md", PAGE_WHY)])
+        settings = self.index_settings(folder)
+        self.assertEqual(self.run_index("build", "--settings", settings).returncode, 0)
+        for word in ("survives", "shelved"):
+            proc = self.run_index("search", word, "--settings", settings)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("[repo] acme/why-keeper", proc.stdout)
 
 
 class IndexBoundaryTests(IndexScriptCase):

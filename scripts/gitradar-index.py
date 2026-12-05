@@ -136,6 +136,7 @@ def new_repo_record():
         "last_seen": "",
         "sources": set(),
         "library_pages": [],
+        "page_text": "",
     }
 
 
@@ -215,6 +216,34 @@ def front_matter(text):
     return fields, False
 
 
+def parse_tags(value):
+    """The tags field as space-joined topics: [a, b] or a, b."""
+    parts = [part.strip().strip("\"'") for part in value.strip().strip("[]").split(",")]
+    return " ".join(part for part in parts if part)
+
+
+def first_paragraph(text):
+    """The first body paragraph of a page: after the header, up to a blank line."""
+    lines = text.splitlines()
+    start = 0
+    if lines and lines[0].strip() == "---":
+        for index, line in enumerate(lines[1:], start=1):
+            stripped = line.strip()
+            if stripped == "---" or stripped.endswith("---"):
+                start = index + 1
+                break
+    paragraph = []
+    for line in lines[start:]:
+        stripped = line.strip()
+        if not paragraph:
+            if not stripped or stripped.startswith("#"):
+                continue
+        elif not stripped:
+            break
+        paragraph.append(stripped)
+    return " ".join(paragraph)
+
+
 def library_page(name, text):
     """One library page as (key, fields, page name, days seen), or None.
 
@@ -235,12 +264,23 @@ def library_page(name, text):
         return None
     stars_raw = fields.get("stars", "")
     days = [parse_day(fields.get(field, "")) for field in ("created", "updated", "upstream_last_checked")]
+    description = fields.get("description", "").strip()
+    if not description:
+        description = first_paragraph(text)
+    page_text = " ".join(
+        part
+        for part in (fields.get("why_it_matters", "").strip(), fields.get("what_we_did", "").strip())
+        if part
+    )
     return (
         key,
         {
             "display_name": repo,
             "stars": int(stars_raw) if stars_raw.isdigit() else None,
             "language": fields.get("language", ""),
+            "description": description,
+            "topics": parse_tags(fields.get("tags", "")),
+            "page_text": page_text,
         },
         name,
         [day for day in days if day],
@@ -268,8 +308,10 @@ def read_source_files(folder, warning_sink, what):
 
 
 def repo_body(record):
-    """The searchable body of a repo record: description, topics, language."""
-    return " ".join(part for part in (record["description"], record["topics"], record["language"]) if part)
+    """The searchable body of a repo record: description, topics, language, page notes."""
+    return " ".join(
+        part for part in (record["description"], record["topics"], record["language"], record["page_text"]) if part
+    )
 
 
 def build_from_library(repos, library_dir, warnings, stats):
