@@ -382,42 +382,106 @@ def build_from_radar_state(repos, state_dir, warnings, stats):
         return
     discoveries_path = os.path.join(state_dir, "discoveries.json")
     if os.path.isfile(discoveries_path):
-        data = read_json_file(discoveries_path, warnings) or {}
-        for item in data.get("repos", []):
-            key = repo_key(item.get("full_name", ""))
-            if key is None:
-                continue
-            record = repos.setdefault(key, new_repo_record())
-            for field in ("created_at", "pushed_at"):
-                note_observation(record, SOURCE_RADAR_STATE, parse_day(item.get(field, "")))
-            stars = item.get("stars")
-            topics = item.get("topics") or []
-            note_observation(
-                record,
-                SOURCE_RADAR_STATE,
-                description=item.get("description") or "",
-                stars=stars if isinstance(stars, int) else None,
-                language=item.get("language") or "",
-                topics=" ".join(str(topic) for topic in topics),
-            )
-        stats["state_files_read"] += 1
+        _index_discoveries(repos, discoveries_path, warnings, stats)
     else:
         warnings.append(f"{discoveries_path} not found; skipped")
     cache_path = os.path.join(state_dir, "cache.json")
     if os.path.isfile(cache_path):
-        data = read_json_file(cache_path, warnings) or {}
-        seen = data.get("seen") or {}
-        for name in sorted(seen):
-            key = repo_key(name)
-            if key is None:
-                continue
-            record = repos.setdefault(key, new_repo_record())
-            info = seen[name] or {}
-            for field in ("first_seen", "last_checked", "last_pushed"):
-                note_observation(record, SOURCE_RADAR_STATE, parse_day(info.get(field, "")))
-        stats["state_files_read"] += 1
+        _index_cache(repos, cache_path, warnings, stats)
     else:
         warnings.append(f"{cache_path} not found; skipped")
+
+
+def _index_discoveries(repos, path, warnings, stats):
+    """One discoveries.json: wrong shapes warn and skip, never crash."""
+    data = read_json_file(path, warnings)
+    if data is None:
+        return
+    if not isinstance(data, dict):
+        warnings.append(f"{path} is not a JSON object; skipped")
+        return
+    items = data.get("repos", [])
+    if not isinstance(items, list):
+        warnings.append(f"{path}: repos is not a list; skipped")
+        return
+    bad_items = 0
+    bad_fields = {"description": 0, "language": 0, "topics": 0}
+    for item in items:
+        if not isinstance(item, dict):
+            bad_items += 1
+            continue
+        full_name = item.get("full_name", "")
+        if not isinstance(full_name, str):
+            bad_items += 1
+            continue
+        key = repo_key(full_name)
+        if key is None:
+            continue
+        record = repos.setdefault(key, new_repo_record())
+        for field in ("created_at", "pushed_at"):
+            note_observation(record, SOURCE_RADAR_STATE, parse_day(item.get(field, "")))
+        description = _text_field(item, "description", path, warnings, bad_fields)
+        language = _text_field(item, "language", path, warnings, bad_fields)
+        topics = item.get("topics")
+        if not isinstance(topics, list):
+            if topics is not None:
+                bad_fields["topics"] += 1
+            topics = []
+        stars = item.get("stars")
+        note_observation(
+            record,
+            SOURCE_RADAR_STATE,
+            description=description,
+            stars=stars if isinstance(stars, int) else None,
+            language=language,
+            topics=" ".join(str(topic) for topic in topics),
+        )
+    if bad_items:
+        warnings.append(f"{path}: {bad_items} repos entries are not objects; skipped")
+    for field, count in bad_fields.items():
+        if count:
+            warnings.append(f"{path}: {count} {field} values are not the expected type; ignored")
+    stats["state_files_read"] += 1
+
+
+def _text_field(item, field, path, warnings, bad_fields):
+    value = item.get(field)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        bad_fields[field] += 1
+        return ""
+    return value
+
+
+def _index_cache(repos, path, warnings, stats):
+    """One cache.json: wrong shapes warn and skip, never crash."""
+    data = read_json_file(path, warnings)
+    if data is None:
+        return
+    if not isinstance(data, dict):
+        warnings.append(f"{path} is not a JSON object; skipped")
+        return
+    seen = data.get("seen")
+    if not isinstance(seen, dict):
+        warnings.append(f"{path}: seen is not an object; skipped")
+        return
+    bad = 0
+    for name in sorted(seen):
+        key = repo_key(name) if isinstance(name, str) else None
+        if key is None:
+            continue
+        record = repos.setdefault(key, new_repo_record())
+        info = seen[name]
+        if not isinstance(info, dict):
+            bad += 1
+            note_observation(record, SOURCE_RADAR_STATE)
+            continue
+        for field in ("first_seen", "last_checked", "last_pushed"):
+            note_observation(record, SOURCE_RADAR_STATE, parse_day(info.get(field, "")))
+    if bad:
+        warnings.append(f"{path}: {bad} seen entries are not objects; values skipped")
+    stats["state_files_read"] += 1
 
 
 # ── Catalogue ─────────────────────────────────────────────────────────────

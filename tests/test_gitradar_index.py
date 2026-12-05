@@ -636,5 +636,89 @@ class NoteIndexTests(IndexScriptCase):
         self.assertEqual(len([line for line in lines if "[note]" in line]), 1)
 
 
+class StateShapeTests(IndexScriptCase):
+    """Review fix 1: a wrongly shaped radar state file warns and is skipped.
+
+    The family rule from Stage 0 is that every wrong shape gives an empty
+    result for that file, never a crash and never a lost build.
+    """
+
+    def state_folder(self, discoveries, cache=None):
+        folder = self.make_folder("gitradar-index-state-")
+        os.makedirs(os.path.join(folder, "state"), exist_ok=True)
+        self.write(folder, os.path.join("state", "discoveries.json"), discoveries)
+        if cache is not None:
+            self.write(folder, os.path.join("state", "cache.json"), cache)
+        return folder
+
+    def build(self, folder):
+        settings = self.index_settings(folder)
+        return self.run_index("build", "--settings", settings)
+
+    def row(self, folder, key):
+        conn = sqlite3.connect(os.path.join(folder, "index.sqlite"))
+        try:
+            return conn.execute("SELECT * FROM repos WHERE full_name = ?", (key,)).fetchone()
+        finally:
+            conn.close()
+
+    def test_discoveries_that_is_a_list_warns_and_is_skipped(self):
+        folder = self.state_folder(json.dumps([{"full_name": "acme/widget-tool"}]))
+        proc = self.build(folder)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("discoveries.json is not a JSON object", proc.stderr)
+
+    def test_repos_holding_a_number_warns_and_is_skipped(self):
+        folder = self.state_folder(json.dumps({"repos": 7}))
+        proc = self.build(folder)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("repos is not a list", proc.stderr)
+
+    def test_repos_holding_an_object_warns_and_is_skipped(self):
+        folder = self.state_folder(json.dumps({"repos": {"acme/widget-tool": {}}}))
+        proc = self.build(folder)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("repos is not a list", proc.stderr)
+
+    def test_a_repos_entry_that_is_not_an_object_warns_and_the_rest_still_index(self):
+        folder = self.state_folder(json.dumps({"repos": ["nope", {"full_name": "gamma/ok"}]}))
+        proc = self.build(folder)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("repos entries are not objects", proc.stderr)
+        row = self.row(folder, "gamma/ok")
+        self.assertIsNotNone(row)
+
+    def test_cache_seen_that_is_a_list_warns_and_is_skipped(self):
+        folder = self.state_folder(json.dumps({"repos": []}), cache=json.dumps({"seen": ["acme/widget-tool"]}))
+        proc = self.build(folder)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("seen is not an object", proc.stderr)
+
+    def test_a_seen_value_that_is_text_warns_and_keeps_the_repo(self):
+        folder = self.state_folder(json.dumps({"repos": []}), cache=json.dumps({"seen": {"acme/widget-tool": "text"}}))
+        proc = self.build(folder)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("seen entries are not objects", proc.stderr)
+        row = self.row(folder, "acme/widget-tool")
+        self.assertIsNotNone(row)
+        self.assertIn("radar_state", row[8])
+
+    def test_numeric_fields_are_ignored_with_a_warning_and_the_repo_still_indexes(self):
+        folder = self.state_folder(json.dumps({"repos": [
+            {"full_name": "acme/widget-tool", "description": 42, "language": 7, "topics": "not-a-list", "stars": "many"},
+        ]}))
+        proc = self.build(folder)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("description values are not the expected type", proc.stderr)
+        self.assertIn("language values are not the expected type", proc.stderr)
+        row = self.row(folder, "acme/widget-tool")
+        self.assertIsNotNone(row)
+        _full, display, description, topics, stars, language, first, last, sources, pages = row
+        self.assertEqual(description, "")
+        self.assertEqual(topics, "")
+        self.assertEqual(language, "")
+        self.assertIsNone(stars)
+
+
 if __name__ == "__main__":
     unittest.main()
