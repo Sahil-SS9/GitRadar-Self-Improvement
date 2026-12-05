@@ -369,6 +369,48 @@ def radar_list_with_shared(*owners):
     return "\n".join(lines) + "\n"
 
 
+PAGE_PLACEHOLDER = """---
+title: acme/placeholder-page
+stars: 5
+language: Python
+created: 2026-11-01
+---
+
+(no description provided by the radar)
+"""
+
+PAGE_WHY_LABEL = """---
+title: acme/why-label-page
+stars: 6
+language: Python
+why_it_matters: The reason the keeper is kept.
+created: 2026-11-01
+---
+
+Why it matters: a plain label repeating the field name.
+"""
+
+PAGE_BARE_LABEL = """---
+title: acme/bare-label-page
+stars: 7
+language: Python
+created: 2026-11-01
+---
+
+Note:
+"""
+
+PAGE_BRACKET_PREFIX = """---
+title: acme/bracket-page
+stars: 8
+language: Python
+created: 2026-11-01
+---
+
+[BETA] A tool that sorts the shed labels.
+"""
+
+
 class LibraryIndexTests(IndexScriptCase):
     def build_library(self, pages):
         folder = self.make_folder("gitradar-index-lib-")
@@ -625,6 +667,34 @@ class LibraryTextRuleTests(IndexScriptCase):
         )
         self.assertEqual(self.row(folder, "acme/owner-a")[2], "The shared fork sentence about widgets.")
         self.assertIn("shared fork sentence", self.body(folder, "acme/owner-a"))
+
+    def test_a_wholly_bracketed_placeholder_is_never_a_library_description(self):
+        # R4-4: "(no description ...)" is a placeholder, not a description,
+        # whichever rule found it. Here the plain-prose rule found it.
+        folder, _ = self.build([("a-placeholder.md", PAGE_PLACEHOLDER)])
+        self.assertEqual(self.row(folder, "acme/placeholder-page")[2], "")
+        self.assertNotIn("no description provided", self.body(folder, "acme/placeholder-page"))
+
+    def test_a_plain_label_for_one_of_the_pages_own_fields_is_never_a_description(self):
+        # R4-4: the body repeats the page's own why_it_matters field name.
+        folder, _ = self.build([("a-why-label.md", PAGE_WHY_LABEL)])
+        self.assertEqual(self.row(folder, "acme/why-label-page")[2], "")
+        self.assertNotIn("plain label repeating", self.body(folder, "acme/why-label-page"))
+
+    def test_a_bare_label_is_never_a_library_description(self):
+        # R4-4: "Note:" ends with a colon and is one word.
+        folder, _ = self.build([("a-bare-label.md", PAGE_BARE_LABEL)])
+        self.assertEqual(self.row(folder, "acme/bare-label-page")[2], "")
+
+    def test_a_bracket_prefix_before_prose_is_kept_as_the_description(self):
+        # R4-4 guard: "[BETA] A tool ..." is prose with a prefix, not a
+        # placeholder wholly wrapped in brackets. Holds on the parent too.
+        folder, _ = self.build([("a-bracket.md", PAGE_BRACKET_PREFIX)])
+        self.assertEqual(
+            self.row(folder, "acme/bracket-page")[2],
+            "[BETA] A tool that sorts the shed labels.",
+        )
+        self.assertIn("sorts the shed labels", self.body(folder, "acme/bracket-page"))
 
 
 class IndexBoundaryTests(IndexScriptCase):

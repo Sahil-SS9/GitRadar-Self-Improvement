@@ -303,7 +303,51 @@ def _paragraph_after_heading(lines, index):
     return " ".join(paragraph)
 
 
+def _is_junk_description(value, fields):
+    """R4-4: true when a library description candidate is junk.
+
+    Three kinds, whichever rule found the text: a placeholder wholly
+    wrapped in one pair of brackets or parentheses; a plain-text label
+    naming one of the page's own header fields (the field name with
+    underscores read as spaces, any case, with or without bold, followed
+    by a colon); a bare label ending with a colon and five words or
+    fewer. A bracket prefix such as "[BETA] A tool ..." is kept: it is
+    prose, not wholly wrapped.
+    """
+    text = value.strip()
+    if not text:
+        return False
+    if len(text) >= 3:
+        opening, closing = text[0], text[-1]
+        if {"(": ")", "[": "]"}.get(opening) == closing:
+            inner = text[1:-1]
+            if opening not in inner and closing not in inner:
+                return True
+    stripped = text[2:].strip() if text.startswith("**") else text
+    for name in fields:
+        label = name.replace("_", " ").lower()
+        if stripped.lower().startswith(label):
+            rest = stripped[len(label):].lstrip()
+            if rest.startswith("**"):
+                rest = rest[2:].lstrip()
+            if rest.startswith(":"):
+                return True
+    return text.endswith(":") and len(text.split()) <= 5
+
+
 def library_description(text, fields, closed):
+    """The description a library page gives, or "" when it gives none.
+
+    R4-4: a candidate that is junk is never the description, whichever
+    rule found it.
+    """
+    value = _description_by_rules(text, fields, closed)
+    if value and _is_junk_description(value, fields):
+        return ""
+    return value
+
+
+def _description_by_rules(text, fields, closed):
     """The description a library page gives, or "" when it gives none.
 
     The first rule that applies wins:
