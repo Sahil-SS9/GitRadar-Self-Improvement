@@ -507,7 +507,7 @@ class LibraryTextRuleTests(IndexScriptCase):
     """The library text rules (r3, r4): real descriptions, no label lines,
     GitHub and catalogue text first, the library only filling gaps."""
 
-    def build(self, pages, lists=None, catalog=None):
+    def build(self, pages, lists=None, catalog=None, state=None):
         folder = self.make_folder("gitradar-index-r3rules-")
         library = os.path.join(folder, "library")
         os.makedirs(library)
@@ -516,6 +516,9 @@ class LibraryTextRuleTests(IndexScriptCase):
         if lists is not None:
             for rel, text in lists:
                 self.write(folder, os.path.join("lists", rel), text)
+        if state is not None:
+            for rel, text in state:
+                self.write(folder, os.path.join("state", rel), text)
         if catalog is not None:
             self.write(folder, "catalog.json", json.dumps({"entries": catalog}))
         settings = self.index_settings(folder)
@@ -639,6 +642,41 @@ class LibraryTextRuleTests(IndexScriptCase):
         self.assertEqual(self.row(folder, "acme/widget-tool")[2], "Catalogue widget tool.")
         body = self.body(folder, "acme/widget-tool")
         self.assertIn("Catalogue widget tool", body)
+        self.assertNotIn("widget maker kept in the library", body)
+
+    def test_every_non_library_description_stays_searchable(self):
+        # R4-2's rule in one pin, standing in for the coverage test
+        # test_every_source_description_stays_searchable that f8aeccd removed:
+        # the radar, state and catalogue descriptions all stay in the
+        # searchable body while the library's own prose does not, and the
+        # radar's text is the shown one. A guard: it holds on the parent.
+        list_text = (
+            "**GitHub Radar** · 01/12/2026 04:35 (DAILY)\n"
+            "---REPOS---\n"
+            "[REPO] acme/widget-tool | stars:120 | lang:Python | classification:TOOL | score:80.0 | url:https://github.com/acme/widget-tool\n"
+            "  Description: The radar kept view of the tool.\n"
+        )
+        state = [
+            ("discoveries.json", json.dumps({"repos": [
+                {"full_name": "acme/widget-tool", "description": "The state filed view of the tool.",
+                 "stars": 120, "created_at": "2026-10-01T00:00:00Z", "pushed_at": "2026-11-15T00:00:00Z"}
+            ]})),
+            ("cache.json", json.dumps({"seen": {"acme/widget-tool": {
+                "first_seen": "2026-10-01", "last_checked": "2026-12-01", "last_pushed": "2026-11-15"}}})),
+        ]
+        folder, _ = self.build(
+            [("a-widget-maker.md", PAGE_WIDGET.replace("acme/widget-maker", "acme/widget-tool"))],
+            lists=[("2026-12-01/gitradar-repos.txt", list_text)],
+            catalog=[{"name": "widget-tool", "repo": "https://github.com/acme/widget-tool",
+                      "description": "The catalogue listed view of the tool."}],
+            state=state,
+        )
+        row = self.row(folder, "acme/widget-tool")
+        # The radar runs before the state and the catalogue, so its text shows.
+        self.assertEqual(row[2], "The radar kept view of the tool.")
+        body = self.body(folder, "acme/widget-tool")
+        for phrase in ("radar kept view", "state filed view", "catalogue listed view"):
+            self.assertIn(phrase, body)
         self.assertNotIn("widget maker kept in the library", body)
 
     def test_an_identical_description_from_two_sources_is_indexed_once(self):
