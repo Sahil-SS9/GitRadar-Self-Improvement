@@ -330,6 +330,20 @@ All tuning decisions are logged in the discovery output and saved to `thresholds
 
 Default threshold: 75. Range: 25-500.
 
+## Idea Check Index
+
+`scripts/gitradar-index.py` keeps a local search index over everything the radar family knows: library pages, kept lists, radar state, the plugin catalogue and idea notes. It is off until `index.db_path` is set in the settings file.
+
+```bash
+python3 scripts/gitradar-index.py build --settings config/settings.example.json
+python3 scripts/gitradar-index.py search "session replay" --settings config/settings.example.json
+```
+
+- **build** rebuilds the whole index from the configured sources. The same inputs always give the same file, and the new file replaces the old one atomically. A source that is missing or unreadable is reported as a warning and skipped; the build still finishes.
+- **search** ranks matches with SQLite FTS5. A repo whose name holds the words ranks above one that only mentions them, and notes are returned alongside repos. `-n N` limits the results (10).
+
+One record per repo, keyed by the lower-cased owner/name: description, topics, stars, language, first and last seen, the sources that know it, and its library pages. Duplicate pages fold into one record listing every page. Each idea note is one record, searchable side by side. The index is built from local files only: no network calls and no model calls.
+
 ## Requirements
 
 - Python 3.11 or newer. The tests run on 3.11 and 3.14; older versions have not been tried
@@ -361,6 +375,7 @@ This release joins the community script and the one used in production into a si
 - **Cache.** A save says whether it committed, and `data/cache-stats.json` keeps an advisory summary. The plain report's "Cached active" line became "Tracked in cache".
 - **Optional model-written "why" line** on the top picks: off unless `enrich.base_url`, `enrich.model` and `enrich.api_key_env` are all set.
 - **Weekly wrapper** stops on errors, honours `DRY_RUN`, and passes extra arguments on. The cron example named a script that does not exist; it now names the right one.
+- **Idea check index** (new): `scripts/gitradar-index.py` builds a local full-text index over library pages, kept lists, radar state, the plugin catalogue and idea notes, and searches repos and notes side by side. See Idea Check Index.
 
 ## v4.1 Changelog
 
