@@ -487,18 +487,41 @@ def _index_cache(repos, path, warnings, stats):
 # ── Catalogue ─────────────────────────────────────────────────────────────
 #
 # The plugin catalogue names its repos in the repo field and, less often,
-# inside docs and description text. The link shape and normalisation are
-# copied from checks/radar_catalog_coverage.py so index keys and the coverage
-# denominator agree by construction: every link anywhere in an entry becomes
-# a record, folded by key, carrying the entry's description.
+# inside docs and description text. The description belongs to the entry's
+# own repo only; other github.com links in the entry are recorded without
+# one. Only github.com and www.github.com hosts count, and GitHub's own
+# dashboard paths (sponsors, orgs, user-attachments, ...) are not repos.
 
 
-CAT_LINK = re.compile(r"github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
+CAT_LINK = re.compile(r"(?<![A-Za-z0-9.-])(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
+
+# First segments that are GitHub's own pages, not repository owners. Real
+# owners are never dropped, so org-shaped tabs and real org names (actions,
+# github, ...) stay out of this list.
+CAT_NON_REPO_OWNERS = frozenset({
+    "about", "account", "admin", "apps", "collections", "codereview",
+    "customer-stories", "enterprise", "events", "features", "home", "join",
+    "login", "marketplace", "new", "notifications", "orgs", "organizations",
+    "pricing", "settings", "signup", "solutions", "sponsors", "topics",
+    "user-attachments",
+})
 
 
 def catalogue_key(owner, name):
     """One catalogue link as a repo key, under the index's one key rule."""
     return repo_key(f"{owner}/{name}")
+
+
+def catalogue_links(text):
+    """Repo keys in one piece of catalogue text, dashboard paths dropped."""
+    keys = set()
+    for owner, name in CAT_LINK.findall(text):
+        if owner.lower() in CAT_NON_REPO_OWNERS:
+            continue
+        key = catalogue_key(owner, name)
+        if key is not None:
+            keys.add(key)
+    return keys
 
 
 def build_from_catalogue(repos, catalog_path, warnings, stats):
@@ -519,16 +542,18 @@ def build_from_catalogue(repos, catalog_path, warnings, stats):
             continue
         description = entry.get("description")
         description = description.strip() if isinstance(description, str) else ""
-        keys = set()
+        repo_field = entry.get("repo", "")
+        own_keys = catalogue_links(repo_field) if isinstance(repo_field, str) else set()
+        other_keys = set()
         for value in entry.values():
             text = value if isinstance(value, str) else json.dumps(value, default=str)
-            for owner, name in CAT_LINK.findall(text):
-                key = catalogue_key(owner, name)
-                if key is not None:
-                    keys.add(key)
-        for key in sorted(keys):
+            other_keys |= catalogue_links(text)
+        for key in sorted(own_keys):
             record = repos.setdefault(key, new_repo_record())
             note_observation(record, SOURCE_CATALOG, description=description)
+        for key in sorted(other_keys - own_keys):
+            record = repos.setdefault(key, new_repo_record())
+            note_observation(record, SOURCE_CATALOG)
         stats["catalogue_entries"] += 1
 
 

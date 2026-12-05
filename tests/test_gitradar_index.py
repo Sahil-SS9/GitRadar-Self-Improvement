@@ -535,10 +535,11 @@ class CatalogueIndexTests(IndexScriptCase):
         self.assertEqual(row[2], "Catalogue widget tool.")
         self.assertEqual(json.loads(row[8]), ["catalog"])
         # the gitlab repo field is not a key, but the link inside its
-        # description is, so beta/thing is indexed with that description
+        # description is, so beta/thing is indexed; the description belongs
+        # to the entry's own repo field only, so beta/thing carries none
         row = self.row(folder, "beta/thing")
         self.assertIsNotNone(row)
-        self.assertEqual(row[2], "Mirrored at https://github.com/beta/thing mirror.")
+        self.assertEqual(row[2], "")
 
     def test_catalogue_duplicates_fold_into_one_record(self):
         folder = self.catalogue_folder()
@@ -560,6 +561,64 @@ class CatalogueIndexTests(IndexScriptCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIsNotNone(self.row(folder, "evan/lazygit"))
         self.assertIsNone(self.row(folder, "evan/laz"))
+
+    def test_the_description_goes_only_to_the_entries_own_repo(self):
+        folder = self.catalogue_folder(entries=[
+            {
+                "name": "primary",
+                "repo": "https://github.com/acme/primary",
+                "docs_url": "https://github.com/acme/secondary",
+                "description": "Primary description.",
+            },
+        ])
+        settings = self.index_settings(folder)
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.row(folder, "acme/primary")[2], "Primary description.")
+        secondary = self.row(folder, "acme/secondary")
+        self.assertIsNotNone(secondary)
+        self.assertEqual(secondary[2], "")
+
+    def test_only_github_hosts_count_as_repos(self):
+        folder = self.catalogue_folder(entries=[
+            {
+                "name": "hosted",
+                "repo": "https://www.github.com/acme/www-host",
+                "description": "Hosted entry.",
+                "api": "https://api.github.com/copilot_internal/user",
+                "mirror": "https://gitlab.com/acme/mirror",
+                "impostor": "https://notgithub.com/acme/impostor",
+            },
+        ])
+        settings = self.index_settings(folder)
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIsNotNone(self.row(folder, "acme/www-host"))
+        self.assertIsNone(self.row(folder, "copilot_internal/user"))
+        self.assertIsNone(self.row(folder, "acme/mirror"))
+        self.assertIsNone(self.row(folder, "acme/impostor"))
+
+    def test_githubs_own_dashboard_paths_are_not_repos(self):
+        folder = self.catalogue_folder(entries=[
+            {
+                "name": "dashboard",
+                "repo": "https://github.com/acme/real-repo",
+                "description": "Dashboard entry.",
+                "sponsoring": "https://github.com/sponsors/acme",
+                "attachment": "https://github.com/user-attachments/assets/abc123",
+                "app": "https://github.com/apps/my-app",
+                "marketplace": "https://github.com/marketplace/actions/x",
+                "topics": "https://github.com/topics/agents",
+                "settings": "https://github.com/settings/profile",
+            },
+        ])
+        settings = self.index_settings(folder)
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.row(folder, "acme/real-repo")[2], "Dashboard entry.")
+        for key in ("sponsors/acme", "user-attachments/assets", "apps/my-app",
+                    "marketplace/actions", "topics/agents", "settings/profile"):
+            self.assertIsNone(self.row(folder, key), key)
 
     def test_a_missing_catalog_file_is_warned_about_and_skipped(self):
         folder = self.catalogue_folder(write_file=False)
