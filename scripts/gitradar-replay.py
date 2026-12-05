@@ -794,11 +794,15 @@ def cmd_replay(options, program):
 
 # Text shaped like a credential. Built from pieces so this file never contains one, and so a scan of this
 # public file for credential prefixes finds nothing.
+# A real credential stands alone: it is not the tail of a longer word. Without that rule "risk-", "task-" and
+# "kiosk-" followed by a few more words in a repository name look like an API key (the first live recording
+# had 180 such false alarms).
+ALONE = r"(?<![A-Za-z0-9])"
 CREDENTIAL_SHAPES = [
-    ("a GitHub token", re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}")),
-    ("a GitHub fine-grained token", re.compile("github" + r"_pat_[A-Za-z0-9_]{20,}")),
-    ("an API key", re.compile(r"sk-[A-Za-z0-9_-]{20,}")),
-    ("a chat token", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
+    ("a GitHub token", re.compile(ALONE + r"gh[pousr]_[A-Za-z0-9]{20,}")),
+    ("a GitHub fine-grained token", re.compile(ALONE + "github" + r"_pat_[A-Za-z0-9_]{20,}")),
+    ("an API key", re.compile(ALONE + r"sk-[A-Za-z0-9_-]{20,}")),
+    ("a chat token", re.compile(ALONE + r"xox[baprs]-[A-Za-z0-9-]{10,}")),
     ("a key block", re.compile("-----BEGIN [A-Z ]*" + "PRIVATE" + " KEY-----")),
     ("a bearer value", re.compile(r"(?i)\bbearer\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{16,}")),
 ]

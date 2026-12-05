@@ -474,6 +474,30 @@ class CheckTests(Workspace):
         self.assertIn("credential-shaped", done.stdout)
         self.assertNotIn(leaked, done.stdout + done.stderr)
 
+    def test_ordinary_words_that_end_in_sk_are_not_mistaken_for_a_key(self):
+        """Repository names and descriptions are full of 'risk-', 'task-' and 'kiosk-' followed by more words."""
+        self.made()
+        words = "risk-management-for-trading-agents kiosk-display-manager-for-retail-stores task-orchestrator-for-agents-and-tools"
+        self.edit_events(lambda events: events[1]["resp"].__setitem__("body", json.dumps({"items": [{"name": words}]})))
+        done = self.check()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_stand_alone_value_shaped_like_an_api_key_is_still_reported(self):
+        self.made()
+        shapes = {
+            "an API key": "s" + "k-" + "A1b2C3d4E5f6G7h8I9j0K1l2",
+            "a GitHub token": "gh" + "o_" + "A1b2C3d4E5f6G7h8I9j0K1l2",
+            "a chat token": "xo" + "xb-" + "1234567890-abcdefghij",
+        }
+        for label, value in shapes.items():
+            with self.subTest(shape=label):
+                for where in ('"%s"', "key=%s&x=1", "Authorization: %s"):
+                    self.edit_events(lambda events, w=where, v=value: events[1]["resp"].__setitem__("body", w % v))
+                    done = self.check()
+                    self.assertEqual(done.returncode, 1, (where, done.stdout))
+                    self.assertIn(label, done.stdout)
+                    self.assertNotIn(value, done.stdout + done.stderr)
+
     def test_an_unmasked_authorization_header_is_reported(self):
         self.made()
         self.edit_events(lambda events: events[1]["req"]["headers"].__setitem__("authorization", "Bearer " + "abcdefghij" + "klmnopqrstu"))
