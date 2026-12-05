@@ -9,15 +9,19 @@ Not `unshare -r`: that makes the program "root" of the namespace, which changes 
 """
 
 import contextlib
+import io
 import os
+import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
+from test_replay import load_replay
 from test_replay_cli import HARNESS, Workspace
 
 # A program that starts a CHILD process (no hooks in it) and has it try to reach a server on this machine.
@@ -104,9 +108,17 @@ class Offline(Workspace):
         """An environment whose PATH is just this folder: the harness is started by its full path."""
         return self.env(with_gh=False, PATH=folder)
 
+    def skip_when_this_machine_is_already_offline(self, why):
+        """A machine whose only network device is loopback is already offline: the harness sees that and never reaches
+        the steps these tests are about. The same decisions are tested with made-up device lists further down."""
+        names = self.m.network_interfaces()
+        if names is None or set(names) <= {"lo"}:
+            self.skipTest(f"this machine has no network device besides loopback, so {why}")
+
 
 class ReplayHasNoNetwork(Offline):
     def test_a_child_process_cannot_reach_a_server_outside_the_namespace(self):
+        self.skip_when_this_machine_is_already_offline("the program is offline already, and the test's own server on loopback is in the same namespace")
         self.make_recording()
         with self.host_server():
             done = self.replay_reach()
@@ -164,12 +176,14 @@ class ReplayRefusesWithoutIsolation(Offline):
         self.assertEqual(done.stdout, "")
 
     def test_without_the_unshare_tool_it_is_refused(self):
+        self.skip_when_this_machine_is_already_offline("a replay never looks for the unshare tool")
         self.make_recording()
         empty = os.path.join(self.folder, "empty-path")
         os.makedirs(empty)
         self.assert_refused(self.replay_reach(env=self.only(empty)), "the unshare tool was not found")
 
     def test_when_unshare_cannot_set_the_namespace_up_it_is_refused(self):
+        self.skip_when_this_machine_is_already_offline("a replay never tries to set a namespace up")
         self.make_recording()
         folder = self.tool_folder("fails", '#!/bin/sh\necho "unshare: unshare failed: Operation not permitted" >&2\nexit 1\n')
         self.assert_refused(self.replay_reach(env=self.only(folder)), "could not be set up")
@@ -216,6 +230,181 @@ class ReplayRefusesWithoutIsolation(Offline):
             code = self.m.main(["replay", "--from", self.recording, "--", *self.args()])
         self.assertEqual(code, 0)
         self.assertTrue(os.path.exists(self.marker))
+
+
+class TheRestartDecisionNeedsNoRealNetworkDevice(unittest.TestCase):
+    """What enter_offline_namespace() decides, given a made-up list of network devices, a made-up unshare tool and a
+    made-up environment. These run the same on a machine with several devices and on one with only loopback."""
+
+    ARGV = ["gitradar-replay.py", "replay", "--from", "somewhere", "--", "program.py"]
+
+    def setUp(self):
+        self.m = load_replay()
+        self.folder = tempfile.mkdtemp(prefix="replay-restart-")
+        self.addCleanup(shutil.rmtree, self.folder, True)
+
+    def path_with(self, name, script=None):
+        """A PATH made of one folder: empty, or holding an `unshare` that is this script."""
+        folder = os.path.join(self.folder, name)
+        os.makedirs(folder)
+        if script is not None:
+            tool = os.path.join(folder, "unshare")
+            with open(tool, "w") as handle:
+                handle.write(script)
+            os.chmod(tool, os.stat(tool).st_mode | stat.S_IXUSR)
+        return folder
+
+    def decide(self, devices, path, argv=None, mark=False):
+        """(what it exited with or None, what it wrote to stderr, the os.execve calls it made)."""
+        restarts, err, code = [], io.StringIO(), None
+        with mock.patch.dict(os.environ, {"PATH": path}), mock.patch.object(sys, "argv", argv or self.ARGV), \
+                mock.patch.object(self.m, "network_interfaces", return_value=devices), \
+                mock.patch.object(self.m.os, "execve", side_effect=lambda *a: restarts.append(a)), \
+                contextlib.redirect_stderr(err):
+            os.environ.pop(self.m.REEXEC_MARK, None)
+            if mark:
+                os.environ[self.m.REEXEC_MARK] = "1"
+            try:
+                self.m.enter_offline_namespace()
+            except SystemExit as stop:
+                code = stop.code
+        return code, err.getvalue(), restarts
+
+    def assert_refused(self, outcome, reason):
+        code, err, restarts = outcome
+        self.assertEqual(code, 2, outcome)
+        lines = [line for line in err.splitlines() if line.strip()]
+        self.assertEqual(len(lines), 1, f"one line, not a trace: {err!r}")
+        self.assertTrue(lines[0].startswith("REPLAY: REFUSED"), lines[0])
+        self.assertIn(reason, lines[0])
+        self.assertEqual(restarts, [], "a refused replay is never restarted")
+
+    def test_without_the_unshare_tool_it_is_refused(self):
+        self.assert_refused(self.decide(["eth0", "lo"], self.path_with("none")), "the unshare tool was not found")
+
+    def test_when_unshare_cannot_set_the_namespace_up_it_is_refused(self):
+        tool = self.path_with("fails", '#!/bin/sh\necho "unshare: unshare failed: Operation not permitted" >&2\nexit 1\n')
+        self.assert_refused(self.decide(["eth0", "lo"], tool), "could not be set up")
+
+    def test_a_restart_that_left_the_network_in_place_is_refused_and_not_restarted_again(self):
+        tool = self.path_with("works", "#!/bin/sh\nexit 0\n")
+        self.assert_refused(self.decide(["eth0", "lo"], tool, mark=True), "did not take effect")
+
+    def test_an_unreadable_device_list_is_not_taken_as_offline(self):
+        self.assert_refused(self.decide(None, self.path_with("none")), "the unshare tool was not found")
+
+    def test_when_unshare_works_the_process_is_restarted_inside_it_once(self):
+        tool = self.path_with("works", "#!/bin/sh\nexit 0\n")
+        code, err, restarts = self.decide(["eth0", "lo"], tool)
+        self.assertIsNone(code)
+        self.assertEqual(err, "")
+        self.assertEqual(len(restarts), 1)
+        path, argv, env = restarts[0]
+        self.assertEqual(path, os.path.join(tool, "unshare"))
+        self.assertEqual(argv, [path, "--map-current-user", "--net", sys.executable, *self.ARGV])
+        self.assertEqual(env[self.m.REEXEC_MARK], "1")
+
+    def test_a_machine_that_is_offline_already_is_not_restarted_and_no_tool_is_needed(self):
+        for devices in (["lo"], []):
+            with self.subTest(devices=devices):
+                code, err, restarts = self.decide(devices, self.path_with("none-" + str(len(devices))))
+                self.assertEqual((code, err, restarts), (None, "", []))
+
+    def test_only_a_replay_is_looked_at(self):
+        for command in ("record", "check"):
+            with self.subTest(command=command):
+                outcome = self.decide(["eth0", "lo"], self.path_with("none-" + command), argv=["gitradar-replay.py", command, "x"])
+                self.assertEqual(outcome, (None, "", []))
+
+
+# Runs the real harness file as a command, but in a process that sees a made-up list of network devices. A
+# machine with several devices and a machine with only loopback then behave the same in these tests.
+DRIVER = r'''
+import builtins, io, runpy, sys
+
+harness, devices = sys.argv[1], sys.argv[2].split(",")
+real_open = builtins.open
+
+
+def fake_open(path, *args, **kwargs):
+    if path == "/proc/net/dev":
+        return io.StringIO("Inter-|   Receive\n face |bytes\n" + "".join(f"{name}: 0 0\n" for name in devices))
+    return real_open(path, *args, **kwargs)
+
+
+builtins.open = fake_open
+sys.argv = [harness, *sys.argv[3:]]
+runpy.run_path(harness, run_name="__main__")
+'''
+
+# An unshare that only writes down how it was called (and whether the restart mark was set), then succeeds.
+LOGGING_UNSHARE = '#!/bin/sh\necho "mark=${GITRADAR_REPLAY_REEXEC:-unset} $*" >> "$UNSHARE_LOG"\n'
+NOISY_FAILING_UNSHARE = '#!/bin/sh\necho "noise-on-stdout"\necho "noise-on-stderr" >&2\nexit 1\n'
+
+
+class TheCommandActsTheSameOnAnyMachine(Offline):
+    """N4: the file run as a command, the way a person runs it, with the device list made up. These are what a
+    machine that is already offline (loopback only) cannot show for itself."""
+
+    def setUp(self):
+        super().setUp()
+        self.driver = os.path.join(self.folder, "driver.py")
+        with open(self.driver, "w") as handle:
+            handle.write(DRIVER)
+        self.log = os.path.join(self.folder, "unshare.log")
+
+    def as_a_command(self, devices, tool, *args, mark=False):
+        env = self.env(with_gh=False, PATH=self.tool_folder("fake", tool), PYTHONHASHSEED="0", UNSHARE_LOG=self.log)
+        env.pop(self.m.REEXEC_MARK, None)
+        if mark:
+            env[self.m.REEXEC_MARK] = "1"
+        return subprocess.run([sys.executable, self.driver, HARNESS, ",".join(devices), *args], capture_output=True, text=True, env=env,
+                              timeout=60, cwd=self.folder)
+
+    def calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as handle:
+            return handle.read().splitlines()
+
+    def test_a_replay_on_a_machine_with_a_network_device_is_probed_then_restarted_inside_unshare(self):
+        done = self.as_a_command(["eth0", "lo"], LOGGING_UNSHARE + "exit 0\n", "replay")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.calls(), [
+            f"mark=unset --map-current-user --net {sys.executable} -c pass",
+            f"mark=1 --map-current-user --net {sys.executable} {HARNESS} replay",
+        ])
+
+    def test_a_machine_with_only_loopback_is_not_restarted_and_needs_no_tool(self):
+        done = self.as_a_command(["lo"], LOGGING_UNSHARE + "exit 0\n", "replay")
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)  # no program given: the usage line, not a refusal
+        self.assertNotIn("REFUSED", done.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_only_a_replay_is_ever_restarted(self):
+        for command in (["record"], ["check", os.path.join(self.folder, "nothing-here")], ["unknown-command"]):
+            with self.subTest(command=command):
+                self.as_a_command(["eth0", "lo"], LOGGING_UNSHARE + "exit 0\n", *command)
+                self.assertEqual(self.calls(), [])
+
+    def test_when_unshare_fails_only_the_one_refusal_line_is_shown(self):
+        done = self.as_a_command(["eth0", "lo"], NOISY_FAILING_UNSHARE, "replay")
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertEqual(done.stdout, "")
+        lines = [line for line in done.stderr.splitlines() if line.strip()]
+        self.assertEqual(len(lines), 1, done.stderr)
+        self.assertTrue(lines[0].startswith("REPLAY: REFUSED"), lines[0])
+        self.assertNotIn("noise", done.stdout + done.stderr, "what the failing tool printed is not shown")
+
+    def test_the_restart_mark_is_gone_before_the_program_runs_even_when_the_machine_is_already_offline(self):
+        self.make_recording()
+        env_program = os.path.join(self.folder, "env_program.py")
+        with open(env_program, "w") as handle:
+            handle.write("import os\nprint(sorted(k for k in os.environ if k.startswith('GITRADAR')))\n")
+        done = self.as_a_command(["lo"], LOGGING_UNSHARE + "exit 0\n", "replay", "--from", self.recording, "--", env_program, mark=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.strip(), "[]")
+        self.assertEqual(self.calls(), [])
 
 
 class TheLimitIsWrittenDown(unittest.TestCase):
