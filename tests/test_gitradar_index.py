@@ -115,13 +115,13 @@ class IndexScriptCase(unittest.TestCase):
             handle.write(text)
         return path
 
-    def run_index(self, *args, env_extra=None):
+    def run_index(self, *args, env_extra=None, cwd=None):
         env = dict(os.environ)
         if env_extra:
             env.update(env_extra)
         return subprocess.run(
             [sys.executable, str(ROOT / INDEX), *args],
-            capture_output=True, text=True, env=env, timeout=120,
+            capture_output=True, text=True, env=env, timeout=120, cwd=cwd,
         )
 
     def index_settings(self, folder, **overrides):
@@ -718,6 +718,38 @@ class StateShapeTests(IndexScriptCase):
         self.assertEqual(topics, "")
         self.assertEqual(language, "")
         self.assertIsNone(stars)
+
+
+class NotePathResolutionTests(IndexScriptCase):
+    """Review fix 2: note paths resolve from the settings file's folder.
+
+    Every other path setting follows the settings file. Relative note paths
+    and ~ must do the same, wherever the build is run from.
+    """
+
+    def test_relative_note_paths_resolve_from_the_settings_folder(self):
+        settings_folder = self.make_folder("gitradar-index-settings-")
+        run_folder = self.make_folder("gitradar-index-run-")
+        self.write(settings_folder, os.path.join("notes", "01-idea.md"), NOTE_MD)
+        settings = self.index_settings(settings_folder, note_paths=["notes/*.md"])
+        proc = self.run_index("build", "--settings", settings, cwd=run_folder)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        _repos, notes, _fts = self.dump_index(os.path.join(settings_folder, "index.sqlite"))
+        self.assertEqual(len(notes), 1)
+        self.assertIn("widget", notes[0][3])
+
+    def test_tilde_note_paths_expand_under_home(self):
+        home = self.make_folder("gitradar-index-home-")
+        settings_folder = self.make_folder("gitradar-index-settings-")
+        self.write(home, os.path.join("notes", "01-idea.md"), NOTE_MD)
+        settings = self.index_settings(settings_folder, note_paths=["~/notes/*.md"])
+        proc = self.run_index(
+            "build", "--settings", settings, env_extra={"HOME": home}, cwd=settings_folder
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        _repos, notes, _fts = self.dump_index(os.path.join(settings_folder, "index.sqlite"))
+        self.assertEqual(len(notes), 1)
+        self.assertIn("widget", notes[0][3])
 
 
 if __name__ == "__main__":

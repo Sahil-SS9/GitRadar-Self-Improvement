@@ -582,6 +582,18 @@ def expand_note_path(pattern, warnings):
     return []
 
 
+def resolve_note_path(pattern, settings_dir):
+    """One configured note path: expand ~ and resolve from the settings folder.
+
+    Every other path setting follows the settings file's folder; note paths
+    must not depend on the folder the build happens to run in.
+    """
+    pattern = os.path.expanduser(pattern)
+    if not os.path.isabs(pattern):
+        pattern = os.path.normpath(os.path.join(settings_dir, pattern))
+    return pattern
+
+
 def build_from_notes(notes, note_paths, warnings):
     seen = set()
     for pattern in note_paths:
@@ -655,7 +667,8 @@ def run_build(settings, settings_dir):
     build_from_radar_lists(repos, settings["index.radar_lists_dir"], warnings, stats, settings["output.file_prefix"])
     build_from_radar_state(repos, settings["index.radar_state_dir"], warnings, stats)
     build_from_catalogue(repos, settings["index.catalog_path"], warnings, stats)
-    build_from_notes(notes, settings["index.note_paths"], warnings)
+    note_paths = [resolve_note_path(pattern, settings_dir) for pattern in settings["index.note_paths"]]
+    build_from_notes(notes, note_paths, warnings)
 
     write_index(settings["index.db_path"], repos, notes)
 

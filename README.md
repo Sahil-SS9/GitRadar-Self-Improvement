@@ -203,7 +203,7 @@ The file is checked before the run does anything. An unknown key (the message su
 | `index.radar_lists_dir` | not set | Folder of the radar's dated kept-list folders that the index reads. |
 | `index.radar_state_dir` | not set | Folder of the radar's state files (its cache and discoveries results) that the index reads. |
 | `index.catalog_path` | not set | The plugin catalogue JSON file that the index reads. |
-| `index.note_paths` | no paths by default: see `config/settings.example.json` for the shape | Files, folders or glob patterns of idea notes that the index reads. |
+| `index.note_paths` | no paths by default: see `config/settings.example.json` for the shape | Files, folders or glob patterns of idea notes that the index reads. Relative paths and `~` resolve from the settings file's folder, like every other path setting. |
 
 Words that describe your own projects belong in this file, not in the script: the defaults for the scoring words are short and generic.
 
