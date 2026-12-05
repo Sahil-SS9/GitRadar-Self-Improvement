@@ -893,5 +893,17 @@ def main(argv=None):
     return _fail(f"unknown command {command!r}; use record, replay or check")
 
 
+def pin_hash_seed():
+    """Restart this process once with PYTHONHASHSEED=0 if it is not already, so a set of strings comes out in
+    the same order every time. Python randomises string hashing per process; a program that writes a set in
+    iteration order (the production radar does, with its cache file) would otherwise write a different file on
+    every run, and a replay could never repeat a recording. Only record and replay need it, and only when run
+    as a command: code that calls main() itself is never restarted."""
+    if len(sys.argv) > 1 and sys.argv[1] in ("record", "replay") and os.environ.get("PYTHONHASHSEED") != "0":
+        os.environ["PYTHONHASHSEED"] = "0"
+        os.execv(sys.executable, [sys.executable, *sys.argv])
+
+
 if __name__ == "__main__":
+    pin_hash_seed()
     sys.exit(main())

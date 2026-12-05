@@ -48,6 +48,10 @@ def get(path):
         return e.code, e.read().decode(), e.headers.get("Retry-After")
 
 
+if "--set-order" in flags:
+    print("set order:", ",".join({f"repo-{i}/name" for i in range(40)}))
+if "--hashseed" in flags:
+    print("hash seed in the environment:", os.environ.get("PYTHONHASHSEED"))
 if "--argv" in flags:
     print("argv", [os.path.basename(sys.argv[0])] + sys.argv[1:], "name", __name__, "file", os.path.basename(__file__))
 if "--boom" in flags:
@@ -367,6 +371,66 @@ class ComparableTests(unittest.TestCase):
         self.assertEqual(m.comparable([http, {"t": "sleep", "s": 1.0}, {"t": "login", "returncode": 0}]),
                          [{"t": "http", "n": 1, "method": "GET", "url": "u", "timeout": 5, "key": "k", "req": {"headers": {}, "body": None}},
                           {"t": "sleep", "s": 1.0}, {"t": "login", "returncode": 0}])
+
+
+class HashSeedTests(Workspace):
+    """A program that writes a set in iteration order writes it differently on each run, because Python
+    randomises string hashing. The production radar does exactly that with its cache file. A replay that
+    changed with the caller's seed could never be repeated, so record and replay both pin the seed."""
+
+    def with_seed(self, seed):
+        return self.env(PYTHONHASHSEED=str(seed))
+
+    def order_line(self, out):
+        return [line for line in out.split("\n") if line.startswith("set order:")][0]
+
+    def test_the_seed_is_pinned_to_zero_for_the_program_in_both_commands(self):
+        with self.server() as base:
+            live = self.run_harness("record", "--into", self.recording, "--", self.sample, base, "--hashseed", env=self.with_seed(321))
+        again = self.run_harness("replay", "--from", self.recording, "--", self.sample, self.base, "--hashseed", env=self.with_seed(654))
+        self.assertIn("hash seed in the environment: 0", live.stdout)
+        self.assertIn("hash seed in the environment: 0", again.stdout)
+
+    def test_the_order_a_set_comes_out_in_is_the_same_live_and_in_every_replay_whatever_the_callers_seed(self):
+        with self.server() as base:
+            live = self.run_harness("record", "--into", self.recording, "--", self.sample, base, "--set-order", env=self.with_seed(111))
+        first = self.run_harness("replay", "--from", self.recording, "--", self.sample, self.base, "--set-order", env=self.with_seed(222))
+        second = self.run_harness("replay", "--from", self.recording, "--", self.sample, self.base, "--set-order", env=self.with_seed(333))
+        self.assertEqual(self.order_line(first.stdout), self.order_line(second.stdout))
+        self.assertEqual(self.order_line(live.stdout), self.order_line(first.stdout))
+
+    def test_check_does_not_restart_itself_and_main_can_still_be_called_from_other_code(self):
+        self.record_one()
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONHASHSEED"}
+        # the situation that matters: the process was started as a record or replay command, with no seed set
+        with mock.patch.object(sys, "argv", ["gitradar-replay.py", "replay", "--from", "x"]), mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(os, "execv", side_effect=AssertionError("restarted")), \
+                mock.patch.object(sys, "stdout", new_callable=__import__("io").StringIO):
+            self.assertEqual(self.m.main(["check", self.recording]), 0)
+            self.assertNotIn("PYTHONHASHSEED", os.environ)
+
+    def test_the_restart_happens_once_and_only_for_a_command_run_as_a_script(self):
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONHASHSEED"}
+        calls = []
+        with mock.patch.object(os, "execv", lambda exe, args: calls.append((exe, args))), mock.patch.dict(os.environ, env, clear=True):
+            for argv, expected in ((["x", "record"], 1), (["x", "replay"], 1), (["x", "check"], 0), (["x"], 0)):
+                calls.clear()
+                with mock.patch.object(sys, "argv", argv):
+                    self.m.pin_hash_seed()
+                self.assertEqual(len(calls), expected, argv)
+                if expected:
+                    self.assertEqual(os.environ.get("PYTHONHASHSEED"), "0", "the restart must set the seed it checks for, or it restarts forever")
+                    self.assertEqual(calls[0][1][-len(argv):], argv, "the restart repeats the same command line")
+                os.environ.pop("PYTHONHASHSEED", None)
+            os.environ["PYTHONHASHSEED"] = "0"
+            calls.clear()
+            with mock.patch.object(sys, "argv", ["x", "record"]):
+                self.m.pin_hash_seed()
+            self.assertEqual(calls, [], "already pinned: no second restart, so no loop")
+
+    def record_one(self):
+        with self.server() as base:
+            self.record(base)
 
 
 class NetworkGuardTests(unittest.TestCase):
