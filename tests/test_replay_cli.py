@@ -43,7 +43,7 @@ def get(path):
     request.add_header("Authorization", "Bearer " + token)
     try:
         with urllib.request.urlopen(request, timeout=10) as resp:
-            return resp.status, resp.read().decode(), resp.headers.get("X-Multi")
+            return resp.status, resp.read().decode(), resp.headers.get("ETag")
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode(), e.headers.get("Retry-After")
 
@@ -464,7 +464,7 @@ class NetworkGuardTests(unittest.TestCase):
         socket.create_connection(("127.0.0.1", port), timeout=1).close()
 
 
-class VerifyCleanTests(unittest.TestCase):
+class ScanForGivenValuesTests(unittest.TestCase):
     def setUp(self):
         self.m = load_replay()
         self.folder = tempfile.mkdtemp(prefix="replay-clean-")
@@ -474,17 +474,17 @@ class VerifyCleanTests(unittest.TestCase):
         os.makedirs(os.path.join(self.folder, "deep", "er"))
         open(os.path.join(self.folder, "a.json"), "w").write("clean")
         open(os.path.join(self.folder, "deep", "er", "b.txt"), "w").write(f"x {LOGIN} y {LOGIN}")
-        self.assertEqual(self.m.verify_clean(self.folder, [LOGIN]), [(os.path.join("deep", "er", "b.txt"), 2)])
+        self.assertEqual(self.m.scan_for_credentials(self.folder, [LOGIN]), [(os.path.join("deep", "er", "b.txt"), self.m.GIVEN_LABEL, 2)])
 
     def test_it_finds_a_value_in_a_file_that_is_not_text(self):
         open(os.path.join(self.folder, "blob"), "wb").write(b"\xff\xfe" + LOGIN.encode() + b"\x00")
-        self.assertEqual(self.m.verify_clean(self.folder, [LOGIN]), [("blob", 1)])
+        self.assertEqual(self.m.scan_for_credentials(self.folder, [LOGIN]), [("blob", self.m.GIVEN_LABEL, 1)])
 
     def test_a_clean_folder_and_empty_secrets_report_nothing(self):
         open(os.path.join(self.folder, "a.json"), "w").write("clean")
-        self.assertEqual(self.m.verify_clean(self.folder, [LOGIN]), [])
-        self.assertEqual(self.m.verify_clean(self.folder, []), [])
-        self.assertEqual(self.m.verify_clean(self.folder, [""]), [])
+        self.assertEqual(self.m.scan_for_credentials(self.folder, [LOGIN]), [])
+        self.assertEqual(self.m.scan_for_credentials(self.folder, []), [])
+        self.assertEqual(self.m.scan_for_credentials(self.folder, [""]), [])
 
 
 class CheckTests(Workspace):

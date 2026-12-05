@@ -84,7 +84,7 @@ class RecorderTests(unittest.TestCase):
         self.assertEqual(resp.headers.get("content-type"), "application/json")
 
     def test_the_exchange_is_logged_with_the_request_the_answer_and_the_time_it_took(self):
-        rec = self.recorder(FakeResponse(b'{"a": 1}', 200, "OK", [("X-Thing", "v")], SEARCH), ticks=(10.0, 10.25))
+        rec = self.recorder(FakeResponse(b'{"a": 1}', 200, "OK", [("ETag", "v")], SEARCH), ticks=(10.0, 10.25))
         with rec.urlopen(make_request(SEARCH), timeout=30) as resp:
             resp.read()
         (event,) = self.log
@@ -93,7 +93,7 @@ class RecorderTests(unittest.TestCase):
         self.assertEqual((event["method"], event["url"], event["timeout"]), ("GET", SEARCH, 30))
         self.assertEqual(event["key"], f"GET {SEARCH} -")
         self.assertEqual(event["req"]["headers"], {"authorization": "Bearer [REDACTED]", "accept": "application/vnd.github+json", "user-agent": "Example/1"})
-        self.assertEqual(event["resp"], {"kind": "response", "status": 200, "reason": "OK", "headers": [["x-thing", "v"]], "body": '{"a": 1}'})
+        self.assertEqual(event["resp"], {"kind": "response", "status": 200, "reason": "OK", "headers": [["etag", "v"]], "body": '{"a": 1}'})
         self.assertEqual(event["dt"], 0.25)
 
     def test_the_clock_moves_by_the_time_the_call_took(self):
@@ -392,7 +392,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/ok"):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
-            self.send_header("X-Multi", "a")
+            self.send_header("ETag", "a")
             self.send_header("Set-Cookie", "session=SESSION-VALUE-12345; Path=/")
             body = b'{"real": true}'
         elif self.path.startswith("/limited"):
@@ -440,7 +440,7 @@ class RealLibraryTests(unittest.TestCase):
         for path in paths:
             try:
                 with rec.urlopen(make_request(self.url(path)), timeout=10) as resp:
-                    results.append(("ok", resp.status, resp.reason, resp.headers.get("X-Multi"), resp.read()))
+                    results.append(("ok", resp.status, resp.reason, resp.headers.get("ETag"), resp.read()))
             except urllib.error.HTTPError as e:
                 results.append(("http", e.code, e.reason, e.headers.get("Retry-After"), e.read()))
         return results, log
@@ -455,16 +455,18 @@ class RealLibraryTests(unittest.TestCase):
         for path in paths:
             try:
                 with replayer.urlopen(make_request(self.url(path)), timeout=10) as resp:
-                    replayed.append(("ok", resp.status, resp.reason, resp.headers.get("X-Multi"), resp.read()))
+                    replayed.append(("ok", resp.status, resp.reason, resp.headers.get("ETag"), resp.read()))
             except urllib.error.HTTPError as e:
                 replayed.append(("http", e.code, e.reason, e.headers.get("Retry-After"), e.read()))
         self.assertEqual(replayed, live)
 
-    def test_a_cookie_the_server_sets_is_masked_in_the_recording(self):
+    def test_a_cookie_the_server_sets_never_reaches_the_recording(self):
+        """Round 2: a replay has no use for a cookie, so neither its value nor its name is kept."""
         _, log = self.recording(["/ok"])
         text = json.dumps(log)
         self.assertNotIn("SESSION-VALUE-12345", text)
-        self.assertIn(["set-cookie", "[REDACTED]"], log[0]["resp"]["headers"])
+        self.assertNotIn("set-cookie", text.lower())
+        self.assertIn(["etag", "a"], log[0]["resp"]["headers"], "the headers a replay can need are kept")
 
     def test_a_refused_connection_is_recorded_and_replayed_as_a_network_error(self):
         dead = socket.socket()

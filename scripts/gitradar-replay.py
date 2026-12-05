@@ -6,8 +6,13 @@
     gitradar-replay.py check FOLDER
 
 A recording holds every HTTP exchange of one run, the GitHub login lookup, and
-every wait, as JSON lines. It never holds a credential: the Authorization
-header and any token the run was given are masked before anything is written.
+every wait, as JSON lines. It never holds a credential, and it fails closed:
+the Authorization header and any token the run was given are masked as it is
+written, only the few response headers a replay can need are kept, and before
+a recording is kept everything in it is scanned again, in the forms a value can
+hide in (JSON strings, JSON inside JSON, percent-encoding, base64 bodies). If
+anything credential-shaped is found, the whole recording is removed, one line
+says so without showing the value, and the command exits 2.
 Replaying serves the recorded answers with no network, a clock that only moves
 when the run waits, and run ids that repeat, so the same recording gives the
 same output every time. Two programs fed the same recording can then be
@@ -37,12 +42,18 @@ import urllib.error
 import urllib.request
 import uuid
 import argparse
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 FORMAT = 1
 MASK = "[REDACTED]"
 # Headers that carry a credential, whatever the scheme.
 SECRET_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "x-auth-token"})
+# The only response headers a recording keeps. A replay answers a program from the recording, and a program
+# can only act on what it reads: the status, the body and a few plain headers. Anything else (cookies, ids,
+# scopes, account details) is dropped before it is written, so it cannot leak. The caller sees the same set
+# while recording as it will on every replay.
+KEPT_RESPONSE_HEADERS = frozenset({"content-type", "content-encoding", "link", "etag", "last-modified", "retry-after"})
+KEPT_RESPONSE_HEADER_PREFIXES = ("x-ratelimit-",)
 SECRET_NAME = re.compile(r"(?i)(token|secret|password|api[_-]?key|credential)")
 MIN_SECRET_LENGTH = 8  # shorter values are not learned: they would mask ordinary words
 # What a replay hands to a program that asks the GitHub CLI for a login. Not a credential, and long
@@ -106,6 +117,12 @@ class Redactor:
             (masked,) = self.headers({name: value}).items()
             out.append([masked[0], masked[1]])
         return out
+
+
+def keep_response_headers(items):
+    """The (name, value) pairs of a real answer that a replay can need, in their order."""
+    return [(name, value) for name, value in items
+            if name.lower() in KEPT_RESPONSE_HEADERS or name.lower().startswith(KEPT_RESPONSE_HEADER_PREFIXES)]
 
 
 def find_secrets(text, secrets):
@@ -483,7 +500,7 @@ class Recorder:
                     # one step at a time: if read() fails, the status and headers are already known
                     status = getattr(real, "status", None) or real.getcode()
                     reason = getattr(real, "reason", "")
-                    pairs = list(real.headers.items())
+                    pairs = keep_response_headers(real.headers.items())
                     raw = real.read()
             except urllib.error.HTTPError:
                 raise
@@ -497,7 +514,7 @@ class Recorder:
                 answer = ReplayResponse(url, status, reason, pairs, raw)
         except urllib.error.HTTPError as exc:
             raw = exc.read() if exc.fp is not None else b""
-            pairs = list(exc.headers.items()) if exc.headers is not None else []
+            pairs = keep_response_headers(exc.headers.items()) if exc.headers is not None else []
             event["resp"] = {"kind": "http_error", "code": exc.code, "reason": exc.reason, "headers": self.redactor.pairs(pairs),
                              **_body_fields(self.redactor, raw)}
             raised = urllib.error.HTTPError(exc.url or url, exc.code, exc.reason, _message(pairs), io.BytesIO(raw))
@@ -613,21 +630,6 @@ class NetworkGuard:
         return False
 
 
-def verify_clean(folder, secrets):
-    """[(path relative to folder, how many times)] for every file that still holds any of the given values."""
-    found = []
-    wanted = [s.encode("utf-8") for s in secrets if s]
-    for here, _dirs, files in os.walk(folder):
-        for name in sorted(files):
-            path = os.path.join(here, name)
-            with open(path, "rb") as handle:
-                data = handle.read()
-            hits = sum(data.count(w) for w in wanted)
-            if hits:
-                found.append((os.path.relpath(path, folder), hits))
-    return sorted(found)
-
-
 def comparable(events):
     """What the program did, without what it was answered: the part of two runs that must be equal."""
     keep = {"http": ("t", "n", "method", "url", "timeout", "key", "req"), "sleep": ("t", "s"), "login": ("t", "returncode")}
@@ -719,11 +721,11 @@ def cmd_record(options, program):
     with open(os.path.join(ns.into, "meta.json"), "w", encoding="utf-8") as handle:
         json.dump(meta, handle, indent=2, sort_keys=True)
         handle.write("\n")
-    leaks = verify_clean(ns.into, sorted(redactor.secrets))
+    leaks = scan_for_credentials(ns.into, sorted(redactor.secrets))
     if leaks:
         shutil.rmtree(ns.into)
-        where = ", ".join(f"{name} ({hits}x)" for name, hits in leaks)
-        return _fail(f"RECORD: REFUSED: a credential was found in the recording ({where}); the recording was removed")
+        where = ", ".join(f"{name}: {label} x{count}" for name, label, count in leaks)
+        return _fail(f"RECORD: REFUSED: something credential-shaped was found in the recording ({where}); the recording was removed")
     calls = meta["calls"]
     print(f"RECORDED: {calls['total']} calls ({calls['search']} search, {calls['core']} core, {calls['trending']} trending, "
           f"{calls['other']} other), {len(sleeps)} waits ({meta['sleeps']['seconds']}s), {redactor.count} values masked, "
@@ -794,18 +796,111 @@ def cmd_replay(options, program):
 
 # Text shaped like a credential. Built from pieces so this file never contains one, and so a scan of this
 # public file for credential prefixes finds nothing.
-# A real credential stands alone: it is not the tail of a longer word. Without that rule "risk-", "task-" and
-# "kiosk-" followed by a few more words in a repository name look like an API key (the first live recording
-# had 180 such false alarms).
-ALONE = r"(?<![A-Za-z0-9])"
+# The prefix "sk-" ends many ordinary words ("risk-", "task-", "kiosk-"), so a repository name such as
+# "risk-management-for-trading-agents" looks like an API key (the first live recording had 180 such false
+# alarms). A real key is not the tail of a longer word, so a letter in front rules it out. A digit or a
+# separator in front does not: "id9sk-..." is still a key. The other prefixes are specific enough to need no rule.
+NOT_A_WORD_TAIL = r"(?<![A-Za-z])"
 CREDENTIAL_SHAPES = [
-    ("a GitHub token", re.compile(ALONE + r"gh[pousr]_[A-Za-z0-9]{20,}")),
-    ("a GitHub fine-grained token", re.compile(ALONE + "github" + r"_pat_[A-Za-z0-9_]{20,}")),
-    ("an API key", re.compile(ALONE + r"sk-[A-Za-z0-9_-]{20,}")),
-    ("a chat token", re.compile(ALONE + r"xox[baprs]-[A-Za-z0-9-]{10,}")),
+    ("a GitHub token", re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}")),
+    ("a GitHub fine-grained token", re.compile("github" + r"_pat_[A-Za-z0-9_]{20,}")),
+    ("an API key", re.compile(NOT_A_WORD_TAIL + r"sk-[A-Za-z0-9_-]{20,}")),
+    ("a chat token", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
     ("a key block", re.compile("-----BEGIN [A-Z ]*" + "PRIVATE" + " KEY-----")),
     ("a bearer value", re.compile(r"(?i)\bbearer\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{16,}")),
 ]
+GIVEN_LABEL = "a value this run was given"
+MAX_NESTING = 12  # JSON inside JSON inside JSON...; deeper than this is still scanned, as plain text
+
+
+def _forms(text):
+    """The ways one piece of text can be read, so a credential cannot hide in an encoding: as written,
+    with escape sequences (backslash-n and the like) read as spaces, and percent-decoded, up to four layers deep."""
+    layers, current = [text], text
+    for _ in range(4):
+        decoded = unquote(current)
+        if decoded == current:
+            break
+        layers.append(decoded)
+        current = decoded
+    out = []
+    for layer in layers:
+        out.append(layer)
+        flat = re.sub(r"\\[ntrbf]", " ", layer)
+        if flat != layer:
+            out.append(flat)
+    return out
+
+
+def _strings(value, depth=0):
+    """Every string in a JSON value, keys included; a string that is itself JSON is opened too; a base64 body is decoded."""
+    if isinstance(value, str):
+        yield value
+        if depth < MAX_NESTING and value[:1] in ("{", "[", '"'):
+            try:
+                inner = json.loads(value)
+            except ValueError:
+                return
+            yield from _strings(inner, depth + 1)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _strings(key, depth)
+            if key == "body_b64" and isinstance(item, str):
+                try:
+                    yield base64.b64decode(item).decode("utf-8", errors="replace")
+                except ValueError:
+                    pass
+            yield from _strings(item, depth)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item, depth)
+
+
+def _folder_texts(folder):
+    """(path relative to folder, [every form of every text in that file]) for each file, nothing printed."""
+    for here, _dirs, files in os.walk(folder):
+        for name in sorted(files):
+            path = os.path.join(here, name)
+            with open(path, "rb") as handle:
+                text = handle.read().decode("utf-8", errors="replace")
+            texts = [text]  # always the file as written, whatever it is
+            if name.endswith((".json", ".jsonl")):
+                for part in (text.splitlines() if name.endswith(".jsonl") else [text]):
+                    try:
+                        texts.extend(_strings(json.loads(part)))
+                    except ValueError:
+                        pass  # not JSON: the plain-text pass above already covered it
+            forms = []
+            for one in texts:
+                forms.extend(_forms(one))
+            yield os.path.relpath(path, folder), forms
+
+
+def _shape_hits(forms):
+    """{label: number of distinct credential-shaped strings} over all forms of one file."""
+    found = {}
+    for label, shape in CREDENTIAL_SHAPES:
+        matches = {m.group(0) for form in forms for m in shape.finditer(form)}
+        if matches:
+            found[label] = len(matches)
+    return found
+
+
+def scan_for_credentials(folder, secrets=()):
+    """[(path, label, count)] for anything in the folder that is, or hides, a credential. Never returns the value.
+
+    It looks at every file as written and at every string inside the JSON files, opening JSON held in a string,
+    percent-encoding and base64 bodies. Any given value (a token this run was handed) is looked for in every form.
+    """
+    wanted = [s for s in secrets if s]
+    found = []
+    for path, forms in _folder_texts(folder):
+        for label, count in _shape_hits(forms).items():
+            found.append((path, label, count))
+        given = max((form.count(w) for w in wanted for form in forms), default=0)
+        if given:
+            found.append((path, GIVEN_LABEL, given))
+    return sorted(found)
 
 
 def check_recording(folder, environ=None):
@@ -846,20 +941,12 @@ def check_recording(folder, environ=None):
                 problems.append(f"authorization: {shown} has an unmasked {name} header in its answer")
 
     secrets = {name: value for name, value in environ.items() if SECRET_NAME.search(name) and len(value.strip()) >= MIN_SECRET_LENGTH}
-    for here, _dirs, files in os.walk(folder):
-        for name in sorted(files):
-            path = os.path.join(here, name)
-            shown_path = os.path.relpath(path, folder)
-            with open(path, "rb") as handle:
-                data = handle.read()
-            text = data.decode("utf-8", errors="replace")
-            for label, shape in CREDENTIAL_SHAPES:
-                matches = len(shape.findall(text))
-                if matches:
-                    problems.append(f"credential-shaped text: {matches} match(es) for {label} in {shown_path}")
-            for var, value in secrets.items():
-                if value.strip().encode("utf-8") in data:
-                    problems.append(f"credential: the value of the environment variable {var} is in {shown_path}")
+    for shown_path, forms in _folder_texts(folder):
+        for label, matches in _shape_hits(forms).items():
+            problems.append(f"credential-shaped text: {matches} match(es) for {label} in {shown_path}")
+        for var, value in secrets.items():
+            if any(value.strip() in form for form in forms):
+                problems.append(f"credential: the value of the environment variable {var} is in {shown_path}")
     summary = {"http": len(http), "sleep": sum(1 for e in events if e.get("t") == "sleep"), "login": sum(1 for e in events if e.get("t") == "login")}
     return problems, summary
 
