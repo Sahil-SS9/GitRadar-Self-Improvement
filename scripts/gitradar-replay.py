@@ -12,7 +12,13 @@ written, only the few response headers a replay can need are kept, and before
 a recording is kept everything in it is scanned again, in the forms a value can
 hide in (JSON strings, JSON inside JSON, percent-encoding, base64 bodies). If
 anything credential-shaped is found, the whole recording is removed, one line
-says so without showing the value, and the command exits 2.
+says so without showing the value, and the command exits 2. The same happens if
+the check itself fails: whatever it could not look at is not kept.
+What the check does not open: base64 text inside a JSON field is not opened
+(GitHub serves file contents that way; nothing the shipped scripts ask for comes
+back like that), and a compressed answer is refused, not decompressed: any
+answer that says it is encoded some way other than identity, or that starts like
+gzip, makes the whole recording be removed.
 Replaying serves the recorded answers with no network, a clock that only moves
 when the run waits, and run ids that repeat, so the same recording gives the
 same output every time. Two programs fed the same recording can then be
@@ -728,6 +734,15 @@ def _parser(command):
     return parser
 
 
+def _discard(folder):
+    """Remove a recording that must not be kept, and say truthfully whether it is gone."""
+    try:
+        shutil.rmtree(folder)
+    except OSError:
+        pass
+    return "the recording was removed" if not os.path.exists(folder) else f"the recording could NOT be removed: delete {folder} yourself"
+
+
 def cmd_record(options, program):
     ns = _parser("record").parse_args(options)
     script, args = program[0], program[1:]
@@ -759,11 +774,16 @@ def cmd_record(options, program):
     with open(os.path.join(ns.into, "meta.json"), "w", encoding="utf-8") as handle:
         json.dump(meta, handle, indent=2, sort_keys=True)
         handle.write("\n")
-    leaks = scan_for_credentials(ns.into, sorted(redactor.secrets))
+    try:
+        leaks = scan_for_credentials(ns.into, sorted(redactor.secrets))
+    except Exception as error:  # the check itself broke: what it did not get to look at is not kept; the error's text could hold the value
+        return _fail(f"RECORD: REFUSED: the recording could not be checked ({type(error).__name__}); {_discard(ns.into)}")
+    except BaseException:  # an interrupt part-way through the check
+        _discard(ns.into)
+        raise
     if leaks:
-        shutil.rmtree(ns.into)
         where = ", ".join(f"{name}: {label} x{count}" for name, label, count in leaks)
-        return _fail(f"RECORD: REFUSED: something credential-shaped was found in the recording ({where}); the recording was removed")
+        return _fail(f"RECORD: REFUSED: something credential-shaped, or something the check cannot open, was found in the recording ({where}); {_discard(ns.into)}")
     calls = meta["calls"]
     print(f"RECORDED: {calls['total']} calls ({calls['search']} search, {calls['core']} core, {calls['trending']} trending, "
           f"{calls['other']} other), {len(sleeps)} waits ({meta['sleeps']['seconds']}s), {redactor.count} values masked, "
@@ -851,6 +871,8 @@ CREDENTIAL_SHAPES = [
     ("a bearer value", re.compile(r"(?i)\bbearer\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{16,}")),
 ]
 GIVEN_LABEL = "a value this run was given"
+UNOPENED_LABEL = "an answer this check cannot open (compressed, or in an encoding other than identity)"
+GZIP_MAGIC = b"\x1f\x8b"
 MAX_NESTING = 12  # JSON inside JSON inside JSON...; deeper than this is still scanned, as plain text
 
 
@@ -917,6 +939,31 @@ def _folder_texts(folder):
             yield os.path.relpath(path, folder), forms
 
 
+def _answers_not_opened(folder):
+    """How many recorded answers the check cannot look inside: one that says it is encoded in any way other than
+    identity, or whose bytes start like gzip whatever it says. They are stored as bytes, never decompressed."""
+    path = os.path.join(folder, "events.jsonl")
+    if not os.path.isfile(path):
+        return 0
+    try:
+        events = read_events(path)
+    except ValueError:
+        return 0  # not events at all: the plain-text pass already looked at it
+    count = 0
+    for event in events:
+        answer = event.get("resp") if isinstance(event, dict) else None
+        if not isinstance(answer, dict):
+            continue
+        said = any(isinstance(pair, (list, tuple)) and len(pair) == 2 and str(pair[0]).lower() == "content-encoding"
+                   and str(pair[1]).strip().lower() not in ("", "identity") for pair in answer.get("headers") or [])
+        try:
+            starts = (unpack_body(answer) or b"")[:2] == GZIP_MAGIC
+        except (ValueError, TypeError, AttributeError):
+            starts = False
+        count += said or starts
+    return count
+
+
 def _shape_hits(forms):
     """{label: number of distinct credential-shaped strings} over all forms of one file."""
     found = {}
@@ -941,6 +988,9 @@ def scan_for_credentials(folder, secrets=()):
         given = max((form.count(w) for w in wanted for form in forms), default=0)
         if given:
             found.append((path, GIVEN_LABEL, given))
+    unopened = _answers_not_opened(folder)
+    if unopened:
+        found.append(("events.jsonl", UNOPENED_LABEL, unopened))
     return sorted(found)
 
 
@@ -982,12 +1032,19 @@ def check_recording(folder, environ=None):
                 problems.append(f"authorization: {shown} has an unmasked {name} header in its answer")
 
     secrets = {name: value for name, value in environ.items() if SECRET_NAME.search(name) and len(value.strip()) >= MIN_SECRET_LENGTH}
-    for shown_path, forms in _folder_texts(folder):
-        for label, matches in _shape_hits(forms).items():
-            problems.append(f"credential-shaped text: {matches} match(es) for {label} in {shown_path}")
-        for var, value in secrets.items():
-            if any(value.strip() in form for form in forms):
-                problems.append(f"credential: the value of the environment variable {var} is in {shown_path}")
+    try:
+        for shown_path, forms in _folder_texts(folder):
+            for label, matches in _shape_hits(forms).items():
+                problems.append(f"credential-shaped text: {matches} match(es) for {label} in {shown_path}")
+            for var, value in secrets.items():
+                if any(value.strip() in form for form in forms):
+                    problems.append(f"credential: the value of the environment variable {var} is in {shown_path}")
+        unopened = _answers_not_opened(folder)
+    except Exception as error:  # a recording the check cannot read is not a clean one
+        problems.append(f"the recording could not be checked ({type(error).__name__}), so it cannot be called free of credentials")
+        unopened = 0
+    if unopened:
+        problems.append(f"{UNOPENED_LABEL}: {unopened} in events.jsonl")
     summary = {"http": len(http), "sleep": sum(1 for e in events if e.get("t") == "sleep"), "login": sum(1 for e in events if e.get("t") == "login")}
     return problems, summary
 

@@ -10,6 +10,8 @@ value. The recording also keeps only the response headers a replay can need.
 Every token here is invented, built from pieces so this file holds none.
 """
 
+import contextlib
+import gzip
 import io
 import json
 import os
@@ -18,7 +20,9 @@ import subprocess
 import sys
 import unittest
 import urllib.error
+import zlib
 from http.server import BaseHTTPRequestHandler
+from unittest import mock
 
 from test_replay import START, load_replay
 from test_replay_cli import Workspace
@@ -52,7 +56,21 @@ ANSWERS = {
     "/in-a-kept-header": (b"{}", [("Link", f"<https://x.test/?k={GH}>; rel=\"next\"")]),
     "/in-a-dropped-header": (b"{}", [("X-Custom-Thing", GH), ("X-Oauth-Client-Id", "client-1234567890")]),
     "/clean": (b'{"items": [{"name": "risk-management-for-trading-agents"}]}', [("Content-Type", "application/json")]),
+    # N1: JSON nested far deeper than the reader can follow (GitHub never sends this; the promise must hold anyway)
+    "/deep-only": (("[" * 3000 + "]" * 3000).encode(), []),
+    "/deep-json": (("[" * 3000 + json.dumps(GH) + "]" * 3000).encode(), []),
+    # N3: answers the check cannot look inside
+    "/gzip-body": (gzip.compress(b"hello " + GH.encode()), [("Content-Encoding", "gzip")]),
+    "/gzip-without-saying-so": (gzip.compress(b"hello " + GH.encode()), []),
+    "/deflate-body": (zlib.compress(b"hello " + GH.encode()), [("Content-Encoding", "deflate")]),
+    "/brotli-body": (b"\x0b\x05\x80not really brotli", [("Content-Encoding", "br")]),
+    "/deflate-listed-after-identity": (zlib.compress(b"hello " + GH.encode()), [("Content-Encoding", "identity, deflate")]),
+    "/identity-coding": (b'{"items": []}', [("Content-Encoding", "Identity")]),
 }
+
+# The answers above that have their own tests below, and the ones a recording may keep.
+OWN_TESTS = ("/deep-only", "/deep-json", "/gzip-body", "/gzip-without-saying-so", "/deflate-body", "/brotli-body", "/deflate-listed-after-identity")
+KEPT = ("/in-a-dropped-header", "/clean", "/identity-coding")
 
 
 class LeakHandler(BaseHTTPRequestHandler):
@@ -110,7 +128,7 @@ class Leaky(Workspace):
 
 
 class RecordRefusesWhatItDidNotLearn(Leaky):
-    REFUSED = [p for p in ANSWERS if p not in ("/in-a-dropped-header", "/clean")]
+    REFUSED = [p for p in ANSWERS if p not in KEPT + OWN_TESTS]
 
     def test_an_unlearnt_credential_in_an_answer_stops_the_recording_in_every_form_it_can_take(self):
         for path in self.REFUSED:
@@ -151,7 +169,7 @@ class RecordRefusesWhatItDidNotLearn(Leaky):
         self.assertEqual(self.record_probe("/clean").returncode, 0)
         path = os.path.join(self.recording, "events.jsonl")
         for name, (body, _headers) in ANSWERS.items():
-            if name in ("/clean", "/in-a-kept-header", "/in-a-dropped-header"):
+            if name in ("/clean", "/in-a-kept-header", "/in-a-dropped-header", "/identity-coding") + OWN_TESTS:
                 continue
             with self.subTest(path=name):
                 events = self.m.read_events(path)
@@ -164,6 +182,175 @@ class RecordRefusesWhatItDidNotLearn(Leaky):
                 self.assertIn("credential-shaped", done.stdout)
                 self.assertNotIn(GH, done.stdout + done.stderr)
                 self.assertNotIn(SK, done.stdout + done.stderr)
+
+
+def deep_events(test, text):
+    """Make a recording by hand whose one answer is `text`, the way record would have kept it before it learnt to refuse."""
+    test.assertEqual(test.record_probe("/clean").returncode, 0)
+    path = os.path.join(test.recording, "events.jsonl")
+    events = test.m.read_events(path)
+    events[0]["resp"].pop("body_b64", None)
+    events[0]["resp"]["body"] = text
+    test.m.write_events(path, events)
+
+
+class RecordFailsClosedWhenItsOwnCheckBreaks(Leaky):
+    """N1: the promise is that a recording is only kept after the check looked at all of it. If the check itself
+    raises, whatever it did not get to look at is not kept, and the run ends the same way as for a found credential."""
+
+    def refused_cleanly(self, code, shown_out, shown_err):
+        shown = shown_out + shown_err
+        self.assertEqual(code, 2, shown)
+        self.assertFalse(os.path.exists(self.recording), "nothing is left behind, not even events.jsonl")
+        self.assertNotIn("Traceback", shown)
+        self.assertNotIn(GH, shown)
+        refused = [line for line in shown_err.splitlines() if "REFUSED" in line]
+        self.assertEqual(len(refused), 1, shown)
+        return refused[0]
+
+    def quiet_program(self):
+        """A program that does nothing: what these tests are about is the check, not the program."""
+        path = os.path.join(self.folder, "quiet_program.py")
+        with open(path, "w") as handle:
+            handle.write("pass\n")
+        return path
+
+    def record_in_process(self, effect):
+        sink = io.StringIO()
+        with mock.patch.object(self.m, "scan_for_credentials", side_effect=effect), contextlib.redirect_stderr(sink):
+            code = self.m.main(["record", "--into", self.recording, "--", self.quiet_program()])
+        return code, sink.getvalue()
+
+    def test_an_answer_nested_too_deep_to_read_removes_the_recording(self):
+        for path in ("/deep-only", "/deep-json"):
+            with self.subTest(path=path):
+                done = self.record_probe(path)
+                line = self.refused_cleanly(done.returncode, done.stdout, done.stderr)
+                self.assertIn("could not be checked", line)
+                self.assertIn("RecursionError", line, "it says what went wrong, by type only")
+                self.assertTrue(line.endswith("the recording was removed"), line)
+
+    def test_any_error_raised_by_the_check_removes_the_recording_and_shows_no_value(self):
+        code, err = self.record_in_process(RuntimeError("boom " + GH))
+        line = self.refused_cleanly(code, "", err)
+        self.assertIn("could not be checked (RuntimeError)", line)
+        self.assertNotIn("boom", err, "the text of the error is never shown: it could hold the value")
+
+    def test_an_interrupt_during_the_check_removes_the_recording_and_is_still_an_interrupt(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.record_in_process(KeyboardInterrupt())
+        self.assertFalse(os.path.exists(self.recording))
+
+    def test_when_the_recording_cannot_be_removed_it_says_so_and_still_refuses(self):
+        for effect in (RuntimeError("boom"), lambda *a, **k: [("events.jsonl", "a GitHub token", 1)]):
+            with self.subTest(effect=type(effect).__name__):
+                if os.path.exists(self.recording):
+                    self.m.shutil.rmtree(self.recording)
+                sink = io.StringIO()
+                with mock.patch.object(self.m, "scan_for_credentials", side_effect=effect), \
+                        mock.patch.object(self.m.shutil, "rmtree", side_effect=OSError("denied")), contextlib.redirect_stderr(sink):
+                    code = self.m.main(["record", "--into", self.recording, "--", self.quiet_program()])
+                refused = [line for line in sink.getvalue().splitlines() if "REFUSED" in line]
+                self.assertEqual(code, 2)
+                self.assertEqual(len(refused), 1, sink.getvalue())
+                self.assertIn("could NOT be removed", refused[0])
+                self.assertIn(self.recording, refused[0])
+                self.assertNotIn("was removed", refused[0])
+
+    def test_a_clean_answer_is_still_kept_when_the_check_does_not_fail(self):
+        done = self.record_probe("/clean")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(self.recording, "events.jsonl")))
+
+    def test_the_check_command_says_so_when_it_cannot_read_a_recording(self):
+        deep_events(self, "[" * 3000 + "]" * 3000)
+        done = self.run_harness("check", self.recording)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn("Traceback", done.stdout + done.stderr)
+        self.assertIn("could not be checked", done.stdout)
+        self.assertIn("RecursionError", done.stdout)
+
+
+class AnswersTheCheckCannotOpenAreNotKept(Leaky):
+    """N3: a compressed answer is stored as bytes the check never decompresses, so a credential inside it would be
+    kept. The recorder refuses any answer that says it is encoded in some way other than identity, and any answer
+    that starts like gzip even when it does not say so."""
+
+    def test_each_kind_is_refused_with_its_reason_and_exit_2(self):
+        for path in ("/gzip-body", "/gzip-without-saying-so", "/deflate-body", "/brotli-body", "/deflate-listed-after-identity"):
+            with self.subTest(path=path):
+                done = self.record_probe(path)
+                shown = done.stdout + done.stderr
+                self.assertEqual(done.returncode, 2, shown)
+                self.assertFalse(os.path.exists(self.recording))
+                self.assertNotIn(GH, shown)
+                refused = [line for line in done.stderr.splitlines() if "REFUSED" in line]
+                self.assertEqual(len(refused), 1, shown)
+                self.assertIn("cannot open", refused[0])
+                self.assertIn("events.jsonl", refused[0])
+
+    def test_a_plain_answer_that_says_identity_is_kept_in_any_case(self):
+        done = self.record_probe("/identity-coding")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.run_harness("check", self.recording).returncode, 0)
+
+    def test_an_ordinary_answer_with_no_encoding_header_is_kept(self):
+        done = self.record_probe("/clean")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def rewrite_answer(self, body, headers):
+        self.assertEqual(self.record_probe("/clean").returncode, 0)
+        path = os.path.join(self.recording, "events.jsonl")
+        events = self.m.read_events(path)
+        events[0]["resp"].pop("body", None)
+        events[0]["resp"].update(self.m.pack_body(body))
+        events[0]["resp"]["headers"] = headers
+        self.m.write_events(path, events)
+
+    def test_the_check_command_flags_such_an_answer_in_a_recording_made_by_something_else(self):
+        packed = gzip.compress(b"hello " + GH.encode())
+        for name, headers in (("says-gzip", [["Content-Encoding", "gzip"]]), ("says-nothing", []), ("says-br", [["Content-Encoding", "br"]])):
+            with self.subTest(case=name):
+                if os.path.exists(self.recording):
+                    self.m.shutil.rmtree(self.recording)
+                self.rewrite_answer(packed if name != "says-br" else b"plain text", headers)
+                done = self.run_harness("check", self.recording)
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("cannot open", done.stdout)
+                self.assertNotIn(GH, done.stdout + done.stderr)
+
+    def test_the_check_command_accepts_a_plain_answer_that_says_identity(self):
+        self.rewrite_answer(b'{"items": []}', [["Content-Encoding", "identity"]])
+        self.assertEqual(self.run_harness("check", self.recording).returncode, 0)
+
+
+class WhatTheCheckDoesNotOpenIsWrittenDown(unittest.TestCase):
+    """N3: base64 text inside a JSON field (GitHub serves file contents that way) is not opened. Nothing the shipped
+    scripts ask for comes back like that, and the text must say so, so nobody assumes it is."""
+
+    def test_the_limits_are_in_the_text_of_the_tool(self):
+        text = " ".join(load_replay().__doc__.split())
+        self.assertIn("base64 text inside a JSON field is not opened", text)
+        self.assertIn("a compressed answer is refused", text)
+
+    ASKS = re.compile(r"(?i)accept-encoding|/contents/|/readme\b|git/blobs")
+
+    def test_the_pattern_sees_each_way_of_asking(self):
+        for line in ("req.add_header('Accept-Encoding', 'gzip')", "url = f'{API}/repos/{r}/contents/README.md'", "url = f'{API}/repos/{r}/readme'",
+                     "url = f'{API}/repos/{r}/git/blobs/{sha}'"):
+            with self.subTest(line=line):
+                self.assertTrue(self.ASKS.search(line))
+        self.assertIsNone(self.ASKS.search("req.add_header('Accept', 'application/vnd.github+json'); url = f'{API}/search/repositories'"))
+
+    def test_no_shipped_script_asks_for_a_compressed_answer_or_for_file_contents(self):
+        from test_gitradar import ROOT
+
+        scripts = [path for path in sorted((ROOT / "scripts").glob("*.py")) if path.name != "gitradar-replay.py"]
+        self.assertGreaterEqual(len(scripts), 3)
+        for path in scripts:
+            with self.subTest(script=path.name):
+                asks = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if self.ASKS.search(line)]
+                self.assertEqual(asks, [], f"{path.name} now asks for something the recorder's check cannot open; open it first")
 
 
 class ResponseHeadersKept(unittest.TestCase):
