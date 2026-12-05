@@ -147,6 +147,11 @@ def _is_https_base_url(value):
     return parts.scheme == "https" and bool(parts.hostname) and "@" not in parts.netloc
 
 
+def _is_path_list(value):
+    # A list of paths: files, folders or glob patterns. Blanks and non-strings are refused.
+    return isinstance(value, list) and all(isinstance(p, str) and p.strip() != "" for p in value)
+
+
 Setting = collections.namedtuple("Setting", "check default wanted is_path", defaults=(False,))
 
 # dotted key -> Setting(check, default, what the value must be, is_path)
@@ -235,6 +240,13 @@ SETTING_SPECS = {
     "runs.honest_partial": Setting(_is_flag, False, "true or false"),
     # On, as the public tool behaved before Stage 0.
     "runs.stop_after_refusal": Setting(_is_flag, True, "true or false"),
+    # Stage 3: idea check
+    "index.db_path": Setting(_is_text, None, "a file path", True),
+    "index.library_dir": Setting(_is_text, None, "a folder path", True),
+    "index.radar_lists_dir": Setting(_is_text, None, "a folder path", True),
+    "index.radar_state_dir": Setting(_is_text, None, "a folder path", True),
+    "index.catalog_path": Setting(_is_text, None, "a JSON file path", True),
+    "index.note_paths": Setting(_is_path_list, [], "a list of file, folder or glob paths (no blanks)"),
 }
 
 # A value here may be a pasted secret or hold credentials, so it is never echoed back.

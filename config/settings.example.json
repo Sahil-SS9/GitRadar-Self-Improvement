@@ -113,5 +113,16 @@
   "runs": {
     "honest_partial": false,
     "stop_after_refusal": true
+  },
+  "index": {
+    "db_path": "../data/idea-index.sqlite",
+    "library_dir": "../wiki/repos",
+    "radar_lists_dir": "../runbooks/radar",
+    "radar_state_dir": "../data/radar",
+    "catalog_path": "../cache/plugin-catalog.json",
+    "note_paths": [
+      "../notes/ideas/*.md",
+      "../notes/idea-reviews/*.html"
+    ]
   }
 }

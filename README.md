@@ -198,6 +198,12 @@ The file is checked before the run does anything. An unknown key (the message su
 | `search.cache_token` | `false` | When on, the GitHub login is looked up once per run instead of before every search. When off, each search starts its own lookup, as it does today. |
 | `runs.honest_partial` | `false` | When on, a run with any refused search says `partial run` with the counts in its post and exits non-zero, so a scheduler reports it. A complete run exits 0 with no warning. |
 | `runs.stop_after_refusal` | `true` | When on, the first refused search stops further searching and the run finishes with what it has. |
+| `index.db_path` | not set | Where the idea-check index (one SQLite file) is written. The index stays off until this is set. |
+| `index.library_dir` | not set | Folder of library pages, one markdown file per repo, that the index reads. |
+| `index.radar_lists_dir` | not set | Folder of the radar's dated kept-list folders that the index reads. |
+| `index.radar_state_dir` | not set | Folder of the radar's state files (its cache and discoveries results) that the index reads. |
+| `index.catalog_path` | not set | The plugin catalogue JSON file that the index reads. |
+| `index.note_paths` | no paths by default: see `config/settings.example.json` for the shape | Files, folders or glob patterns of idea notes that the index reads. |
 
 Words that describe your own projects belong in this file, not in the script: the defaults for the scoring words are short and generic.
 
