@@ -410,6 +410,15 @@ created: 2026-11-01
 [BETA] A tool that sorts the shed labels.
 """
 
+PAGE_GLUED_HEADER = """---
+title: acme/glued-header-page
+stars: 9
+language: Python
+created: 2026-11-01---
+
+A prose paragraph that follows a glued closing header.
+"""
+
 
 class LibraryIndexTests(IndexScriptCase):
     def build_library(self, pages):
@@ -696,6 +705,15 @@ class LibraryTextRuleTests(IndexScriptCase):
         )
         self.assertIn("sorts the shed labels", self.body(folder, "acme/bracket-page"))
 
+    def test_a_glued_closing_header_feeds_the_description(self):
+        # R4-5: the closing --- glued onto the last field is a known end, so
+        # rule (d) reads the prose paragraph after it as the description.
+        folder, _ = self.build([("a-glued.md", PAGE_GLUED_HEADER)])
+        self.assertEqual(
+            self.row(folder, "acme/glued-header-page")[2],
+            "A prose paragraph that follows a glued closing header.",
+        )
+
 
 class IndexBoundaryTests(IndexScriptCase):
     def test_rebuilding_gives_the_same_records(self):
@@ -774,7 +792,8 @@ class IndexParsingUnitTests(unittest.TestCase):
         fields, closed = self.index.front_matter("---\ntitle: a/b\nupdated: 2026-12-01---\n")
         self.assertEqual(fields["title"], "a/b")
         self.assertEqual(fields["updated"], "2026-12-01")
-        self.assertFalse(closed)
+        # R4-5: the glued closing --- is a known end, so the header is closed.
+        self.assertTrue(closed)
 
     def test_front_matter_without_a_header(self):
         fields, closed = self.index.front_matter("# Just a page\n")

@@ -229,8 +229,10 @@ def front_matter(text):
         if m := FIELD.match(line):
             key, value = m[1], m[2].strip()
             if value.endswith("---"):
+                # R4-5: a glued closing --- is a known end, so the header is
+                # closed and rule (d) may read the first body paragraph.
                 fields[key] = value[:-3].rstrip().strip("\"'")
-                return fields, False
+                return fields, True
             fields[key] = value.strip("\"'")
     return fields, False
 
