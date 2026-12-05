@@ -219,6 +219,112 @@ created: 2026-11-01
 Body paragraph that says nothing searchable.
 """
 
+# r3 rule fixtures. Every page below is invented; none copies a real page.
+
+PAGE_LABEL_ONLY = """---
+title: acme/label-only
+stars: 50
+language: Python
+created: 2026-11-01
+---
+
+# acme/label-only
+
+**Classification:** TOOL | **Score:** 80.0 | **Stars:** 50
+"""
+
+PAGE_BULLET_ONLY = """---
+title: acme/bullet-only
+stars: 12
+language: Go
+created: 2026-11-01
+---
+
+# acme/bullet-only
+
+- **Stars:** 12 · **Language:** Go
+"""
+
+PAGE_WHAT_IT_IS = """---
+title: acme/what-is-page
+stars: 30
+created: 2026-11-01
+---
+
+# acme/what-is-page
+
+**Classification:** TOOL | **Score:** 60.0
+
+## What it is
+
+A classifier that sorts the shed labels.
+"""
+
+PAGE_DESCRIPTION_HEADING = """---
+title: acme/desc-heading-page
+stars: 20
+created: 2026-11-01
+---
+
+# acme/desc-heading-page
+
+- **Stars:** 20 · **Language:** Go
+
+## Description
+
+A ledger kept under a description heading.
+"""
+
+PAGE_DESC_LABEL = """---
+title: acme/desc-label
+stars: 15
+created: 2026-11-01
+---
+
+# acme/desc-label
+
+**Classification:** TOOL | **Score:** 40.0
+
+**Description:** A label that carries its own words.
+"""
+
+PAGE_DESC_LABEL_NEXT_LINE = """---
+title: acme/desc-label-next
+stars: 9
+created: 2026-11-01
+---
+
+# acme/desc-label-next
+
+**Description:**
+
+A label whose words follow on the next line.
+"""
+
+PAGE_UNCLOSED = """---
+title: acme/unclosed-page
+stars: 7
+created: 2026-11-01
+
+# acme/unclosed-page
+
+Prose that follows an unclosed header.
+"""
+
+TEMPLATE_SENTENCE = "Each page repeats the same sentence about widgets."
+TEMPLATE_WHY = "The same why is repeated on every page."
+TEMPLATE_DID = "The same action is recorded on every page."
+
+
+def template_page(index, why="", did=""):
+    """One invented page carrying the shared template sentence, index in the title."""
+    fields = f"title: acme/template-{index:02d}\nstars: {index}\ncreated: 2026-11-01\n"
+    if why:
+        fields += f"why_it_matters: {why}\n"
+    if did:
+        fields += f"what_we_did: {did}\n"
+    return f"---\n{fields}---\n\n# acme/template-{index:02d}\n\n{TEMPLATE_SENTENCE}\n"
+
 
 class LibraryIndexTests(IndexScriptCase):
     def build_library(self, pages):
@@ -282,7 +388,11 @@ class LibraryIndexTests(IndexScriptCase):
         self.assertEqual(description, "Keeps the why of a keeper.")
         self.assertEqual(topics, "keepers shelves")
 
-    def test_without_a_description_field_the_first_body_paragraph_feeds_it(self):
+    def test_plain_prose_first_paragraph_feeds_the_description(self):
+        # replaces test_without_a_description_field_the_first_body_paragraph_feeds_it:
+        # that test pinned "the first body paragraph feeds it" for any shape.
+        # The r3 rule feeds only plain prose; label lines give nothing (see
+        # LibraryTextRuleTests).
         folder = self.build_library([("a-widget-maker.md", PAGE_WIDGET)])
         settings = self.index_settings(folder)
         self.assertEqual(self.run_index("build", "--settings", settings).returncode, 0)
@@ -297,6 +407,133 @@ class LibraryIndexTests(IndexScriptCase):
             proc = self.run_index("search", word, "--settings", settings)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("[repo] acme/why-keeper", proc.stdout)
+
+
+class LibraryTextRuleTests(IndexScriptCase):
+    """The r3 library text rules: real descriptions, no label lines, nothing lost."""
+
+    def build(self, pages, lists=None):
+        folder = self.make_folder("gitradar-index-r3rules-")
+        library = os.path.join(folder, "library")
+        os.makedirs(library)
+        for name, text in pages:
+            self.write(library, name, text)
+        if lists is not None:
+            for rel, text in lists:
+                self.write(folder, os.path.join("lists", rel), text)
+        settings = self.index_settings(folder)
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return folder, settings
+
+    def row(self, folder, key):
+        conn = sqlite3.connect(os.path.join(folder, "index.sqlite"))
+        try:
+            return conn.execute("SELECT * FROM repos WHERE full_name = ?", (key,)).fetchone()
+        finally:
+            conn.close()
+
+    def body(self, folder, key):
+        conn = sqlite3.connect(os.path.join(folder, "index.sqlite"))
+        try:
+            row = conn.execute(
+                "SELECT body FROM items_fts WHERE kind = 'repo' AND key = ?", (key,)
+            ).fetchone()
+            return row[0] if row else ""
+        finally:
+            conn.close()
+
+    def test_a_label_line_first_paragraph_gives_no_description(self):
+        folder, _ = self.build([("a-label-only.md", PAGE_LABEL_ONLY)])
+        self.assertEqual(self.row(folder, "acme/label-only")[2], "")
+
+    def test_a_bullet_line_first_paragraph_gives_no_description(self):
+        folder, _ = self.build([("a-bullet-only.md", PAGE_BULLET_ONLY)])
+        self.assertEqual(self.row(folder, "acme/bullet-only")[2], "")
+
+    def test_what_it_is_heading_feeds_the_description(self):
+        folder, _ = self.build([("a-what-is.md", PAGE_WHAT_IT_IS)])
+        self.assertEqual(self.row(folder, "acme/what-is-page")[2], "A classifier that sorts the shed labels.")
+
+    def test_description_heading_feeds_the_description_in_any_case(self):
+        folder, _ = self.build([("a-desc-heading.md", PAGE_DESCRIPTION_HEADING)])
+        self.assertEqual(self.row(folder, "acme/desc-heading-page")[2], "A ledger kept under a description heading.")
+
+    def test_a_description_label_feeds_the_description(self):
+        folder, _ = self.build([("a-desc-label.md", PAGE_DESC_LABEL)])
+        self.assertEqual(self.row(folder, "acme/desc-label")[2], "A label that carries its own words.")
+
+    def test_a_description_label_with_its_text_on_the_next_line(self):
+        folder, _ = self.build([("a-desc-label-next.md", PAGE_DESC_LABEL_NEXT_LINE)])
+        self.assertEqual(
+            self.row(folder, "acme/desc-label-next")[2], "A label whose words follow on the next line."
+        )
+
+    def test_an_unclosed_header_never_feeds_the_description(self):
+        folder, _ = self.build([("a-unclosed.md", PAGE_UNCLOSED)])
+        self.assertEqual(self.row(folder, "acme/unclosed-page")[2], "")
+
+    def test_a_description_on_twenty_pages_is_a_template_and_is_not_indexed(self):
+        pages = [(f"p{i:02d}.md", template_page(i)) for i in range(20)]
+        folder, settings = self.build(pages)
+        for i in range(20):
+            key = f"acme/template-{i:02d}"
+            self.assertEqual(self.row(folder, key)[2], "")
+            self.assertNotIn("repeats", self.body(folder, key))
+        proc = self.run_index("search", "repeats", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("no matches", proc.stdout)
+
+    def test_a_nineteen_page_description_is_not_a_template(self):
+        pages = [(f"p{i:02d}.md", template_page(i)) for i in range(19)]
+        folder, _ = self.build(pages)
+        self.assertEqual(self.row(folder, "acme/template-00")[2], TEMPLATE_SENTENCE)
+        self.assertIn("repeats", self.body(folder, "acme/template-00"))
+
+    def test_a_why_it_matters_template_is_not_searchable_but_what_we_did_stays(self):
+        pages = [
+            (f"p{i:02d}.md", template_page(i, why=TEMPLATE_WHY, did=TEMPLATE_DID))
+            for i in range(20)
+        ]
+        folder, _ = self.build(pages)
+        body = self.body(folder, "acme/template-00")
+        self.assertNotIn("repeated", body)
+        self.assertIn("recorded", body)
+
+    def test_every_source_description_stays_searchable(self):
+        list_text = (
+            "**GitHub Radar** · 01/12/2026 04:35 (DAILY)\n"
+            "---REPOS---\n"
+            "[REPO] acme/widget-tool | stars:120 | lang:Python | classification:TOOL | score:80.0 | url:https://github.com/acme/widget-tool\n"
+            "  Description: A radar tool for dashboards.\n"
+        )
+        folder, _ = self.build(
+            [("a-widget-maker.md", PAGE_WIDGET.replace("acme/widget-maker", "acme/widget-tool"))],
+            lists=[("2026-12-01/gitradar-repos.txt", list_text)],
+        )
+        row = self.row(folder, "acme/widget-tool")
+        # the library runs first, so its prose description is still the shown one
+        self.assertEqual(row[2], "A widget maker kept in the library.")
+        # but the radar's own description is not lost from search
+        body = self.body(folder, "acme/widget-tool")
+        self.assertIn("library", body)
+        self.assertIn("dashboards", body)
+
+    def test_an_identical_description_from_two_sources_is_indexed_once(self):
+        sentence = "The same twiceover sentence in both sources."
+        list_text = (
+            "**GitHub Radar** · 01/12/2026 04:35 (DAILY)\n"
+            "---REPOS---\n"
+            f"[REPO] acme/widget-tool | stars:120 | lang:Python | classification:TOOL | score:80.0 | url:https://github.com/acme/widget-tool\n"
+            f"  Description: {sentence}\n"
+        )
+        page = PAGE_WIDGET.replace("A widget maker kept in the library.", sentence)
+        folder, _ = self.build(
+            [("a-widget-maker.md", page)],
+            lists=[("2026-12-01/gitradar-repos.txt", list_text)],
+        )
+        self.assertEqual(self.row(folder, "acme/widget-tool")[2], sentence)
+        self.assertEqual(self.body(folder, "acme/widget-tool").count("twiceover"), 1)
 
 
 class IndexBoundaryTests(IndexScriptCase):

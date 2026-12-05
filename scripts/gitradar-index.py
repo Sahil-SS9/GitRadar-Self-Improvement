@@ -130,6 +130,7 @@ def new_repo_record():
     return {
         "display_name": "",
         "description": "",
+        "descriptions": [],
         "topics": "",
         "stars": None,
         "language": "",
@@ -147,7 +148,9 @@ def note_observation(record, source, day="", **fields):
     Sources run in a fixed order, so first-wins for the display fields is
     deterministic. Dates are observations: the earliest becomes first_seen,
     the latest last_seen. An empty value never overwrites one already set, and
-    an unknown star count never overwrites a known one.
+    an unknown star count never overwrites a known one. Every distinct
+    description a source gives is kept for search, in source order, even when
+    another source's description is the one shown.
     """
     record["sources"].add(source)
     if day:
@@ -159,6 +162,12 @@ def note_observation(record, source, day="", **fields):
         if key == "stars":
             if record["stars"] is None and isinstance(value, int):
                 record["stars"] = value
+        elif key == "description":
+            if value:
+                if value not in record["descriptions"]:
+                    record["descriptions"].append(value)
+                if not record[key]:
+                    record[key] = value
         elif value and not record[key]:
             record[key] = value
 
@@ -223,16 +232,21 @@ def parse_tags(value):
     return " ".join(part for part in parts if part)
 
 
+def _body_start(lines):
+    """Index of the first body line: after the header, a glued closing included."""
+    if not lines or lines[0].strip() != "---":
+        return 0
+    for index, line in enumerate(lines[1:], start=1):
+        stripped = line.strip()
+        if stripped == "---" or stripped.endswith("---"):
+            return index + 1
+    return 0
+
+
 def first_paragraph(text):
     """The first body paragraph of a page: after the header, up to a blank line."""
     lines = text.splitlines()
-    start = 0
-    if lines and lines[0].strip() == "---":
-        for index, line in enumerate(lines[1:], start=1):
-            stripped = line.strip()
-            if stripped == "---" or stripped.endswith("---"):
-                start = index + 1
-                break
+    start = _body_start(lines)
     paragraph = []
     for line in lines[start:]:
         stripped = line.strip()
@@ -245,6 +259,90 @@ def first_paragraph(text):
     return " ".join(paragraph)
 
 
+WHAT_IT_IS_HEADING = re.compile(r"^##\s+(what it is|description)\s*$", re.IGNORECASE)
+DESC_LABEL = re.compile(r"\*\*Description:\*\*\s*(.*)$")
+TEMPLATE_PAGE_THRESHOLD = 20
+
+
+def normalize_template_text(text):
+    """Whitespace-collapsed, quote-stripped text, for template comparison."""
+    return " ".join(text.split()).strip().strip("\"'")
+
+
+def _paragraph_after_heading(lines, index):
+    """The first paragraph after lines[index] (a heading), stopping at the next one."""
+    paragraph = []
+    for line in lines[index + 1:]:
+        stripped = line.strip()
+        if not paragraph and not stripped:
+            continue
+        if stripped.startswith("#"):
+            break
+        if paragraph and not stripped:
+            break
+        paragraph.append(stripped)
+    return " ".join(paragraph)
+
+
+def library_description(text, fields, closed):
+    """The description a library page gives, or "" when it gives none.
+
+    The first rule that applies wins:
+    (a) a non-empty description: header field;
+    (b) the first paragraph under a ## What it is or ## Description heading,
+        in any letter case;
+    (c) the text after a **Description:** label, on the line or the next;
+    (d) the first body paragraph, only when it is plain prose: not a heading,
+        not starting with ** or - **, and the page header is properly closed;
+    (e) otherwise nothing: the page gives no description, so the next source's
+        description is shown. A label line is never a description.
+    """
+    value = fields.get("description", "").strip()
+    if value:
+        return value
+    lines = text.splitlines()
+    body = lines[_body_start(lines):]
+    for index, line in enumerate(body):
+        if WHAT_IT_IS_HEADING.match(line.strip()):
+            value = _paragraph_after_heading(body, index)
+            if value:
+                return value
+    for index, line in enumerate(body):
+        if m := DESC_LABEL.search(line):
+            value = m.group(1).strip()
+            if value:
+                return value
+            for follow in body[index + 1:]:
+                stripped = follow.strip()
+                if not stripped:
+                    continue
+                return "" if stripped.startswith("#") else stripped
+    if not closed:
+        return ""
+    value = first_paragraph(text)
+    if value and not value.startswith("**") and not value.startswith("- **"):
+        return value
+    return ""
+
+
+def template_texts(parsed_pages):
+    """The normalized texts one build repeats on TEMPLATE_PAGE_THRESHOLD or more pages.
+
+    A page counts a text once, whether it arrives as a description or as a
+    why_it_matters. The point is template strings shared by the page family,
+    not rare real notes; what_we_did is never filtered.
+    """
+    counts = {}
+    for _key, fields, _page, _days in parsed_pages:
+        seen = set()
+        for value in (fields.get("description", ""), fields.get("why_it_matters", "")):
+            normalized = normalize_template_text(value)
+            if normalized and normalized not in seen:
+                seen.add(normalized)
+                counts[normalized] = counts.get(normalized, 0) + 1
+    return {text for text, count in counts.items() if count >= TEMPLATE_PAGE_THRESHOLD}
+
+
 def library_page(name, text):
     """One library page as (key, fields, page name, days seen), or None.
 
@@ -252,7 +350,7 @@ def library_page(name, text):
     page in the library, but the index is keyed by owner/name and such a page
     has no owner to key on.
     """
-    fields, _closed = front_matter(text)
+    fields, closed = front_matter(text)
     repo = fields.get("title", "").strip()
     if repo.count("/") != 1:
         repo = fields.get("repo_full_name", "").strip()
@@ -265,23 +363,16 @@ def library_page(name, text):
         return None
     stars_raw = fields.get("stars", "")
     days = [parse_day(fields.get(field, "")) for field in ("created", "updated", "upstream_last_checked")]
-    description = fields.get("description", "").strip()
-    if not description:
-        description = first_paragraph(text)
-    page_text = " ".join(
-        part
-        for part in (fields.get("why_it_matters", "").strip(), fields.get("what_we_did", "").strip())
-        if part
-    )
     return (
         key,
         {
             "display_name": repo,
             "stars": int(stars_raw) if stars_raw.isdigit() else None,
             "language": fields.get("language", ""),
-            "description": description,
+            "description": library_description(text, fields, closed),
             "topics": parse_tags(fields.get("tags", "")),
-            "page_text": page_text,
+            "why_it_matters": fields.get("why_it_matters", "").strip(),
+            "what_we_did": fields.get("what_we_did", "").strip(),
         },
         name,
         [day for day in days if day],
@@ -309,25 +400,50 @@ def read_source_files(folder, warning_sink, what):
 
 
 def repo_body(record):
-    """The searchable body of a repo record: description, topics, language, page notes."""
+    """The searchable body of a repo record: every description it got, topics, language, page notes.
+
+    Every source's description is in the body, not just the shown one: a
+    library label line never hides the radar's real description from search.
+    The shown description is always the first one collected, so it needs no
+    separate slot here.
+    """
     return " ".join(
-        part for part in (record["description"], record["topics"], record["language"], record["page_text"]) if part
+        part
+        for part in (
+            " ".join(record.get("descriptions", [])),
+            record["topics"],
+            record["language"],
+            record["page_text"],
+        )
+        if part
     )
 
 
 def build_from_library(repos, library_dir, warnings, stats):
     if not library_dir:
         return
+    parsed_pages = []
     for name, text in read_source_files(library_dir, warnings.append, "index.library_dir"):
         stats["pages_read"] += 1
         parsed = library_page(name, text)
         if parsed is None:
             stats["pages_skipped"] += 1
             continue
-        key, fields, page, days = parsed
+        parsed_pages.append(parsed)
+    # A text repeated across TEMPLATE_PAGE_THRESHOLD or more pages is a page
+    # template, not a description: the family shares it, no repo owns it.
+    templates = template_texts(parsed_pages)
+    for key, fields, page, days in parsed_pages:
         record = repos.setdefault(key, new_repo_record())
         for day in days:
             note_observation(record, SOURCE_LIBRARY, day)
+        if normalize_template_text(fields.get("description", "")) in templates:
+            fields["description"] = ""
+        why = fields.pop("why_it_matters", "")
+        did = fields.pop("what_we_did", "")
+        if normalize_template_text(why) in templates:
+            why = ""
+        fields["page_text"] = " ".join(part for part in (why, did) if part)
         note_observation(record, SOURCE_LIBRARY, **fields)
         record["library_pages"].append(page)
 
