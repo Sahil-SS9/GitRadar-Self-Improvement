@@ -881,6 +881,32 @@ KEPT_LIST = """**GitHub Radar** · 01/12/2026 04:35 (DAILY)
   Description: A thing with a passing widget mention.
 """
 
+# R5-1: the radar marks some kept entries with tags in front of [REPO]. Each
+# list below has one plain entry and then exactly one kind of line after it,
+# so each test checks one rule.
+KEPT_HEAD = "**GitHub Radar** · 02/12/2026 04:35 (WEEKLY)\n---REPOS---\n"
+KEPT_ACME = (
+    "[REPO] acme/widget-tool | stars:120 | lang:Python | classification:TOOL | score:80.0 | url:https://github.com/acme/widget-tool\n"
+    "  Description: A tool for building widget dashboards.\n"
+    "  Why it matters: Widgets everywhere.\n"
+)
+KEPT_TAGGED = (
+    "[NEW FIND] [REPO] delta/gadget-kit | stars:7 | lang:Rust | classification:TOOL | score:60.0 | url:https://github.com/delta/gadget-kit\n"
+    "  Description: A kit for wiring small gadgets together.\n"
+    "  Why it matters: Gadgets need wiring.\n"
+    "[NEW ACTIVITY] [REPO] beta/thing | stars:5 | lang:Go | classification:TOOL | score:40.0 | url:https://github.com/beta/thing\n"
+    "  Description: A thing that woke up again this week.\n"
+)
+KEPT_UNKNOWN_TAG = (
+    "[SOMETHING NEW] delta/gadget-kit | stars:7 | lang:Rust\n"
+    "  Description: Words that belong to no kept entry.\n"
+)
+KEPT_UNREADABLE_NAME = (
+    "[REPO] not-a-repo-name | stars:1 | lang:Go\n"
+    "  Description: Words that belong to no readable repo.\n"
+)
+KEPT_END = "---END REPOS---\n"
+
 DISCOVERIES = {
     "repos": [
         {
@@ -992,6 +1018,41 @@ class RadarIndexTests(IndexScriptCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("warning", proc.stderr)
         self.assertEqual(self.dump_index(os.path.join(folder, "index.sqlite"))[0], [])
+
+    # R5-1: a tagged line starts an entry exactly as a plain one does. A
+    # Description line belongs only to the entry directly above it, so no
+    # description can land on another repo.
+
+    def build_list(self, *parts):
+        text = KEPT_HEAD + "".join(parts) + KEPT_END
+        folder = self.radar_folder(lists=[("2026-12-02/gitradar-repos.txt", text)])
+        proc = self.run_index("build", "--settings", self.index_settings(folder))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return folder
+
+    def test_a_tagged_kept_entry_is_indexed_with_its_own_description(self):
+        folder = self.build_list(KEPT_ACME, KEPT_TAGGED)
+        row = self.row(folder, "delta/gadget-kit")
+        self.assertIsNotNone(row)
+        self.assertEqual(row[2], "A kit for wiring small gadgets together.")
+        self.assertEqual((row[4], row[5]), (7, "Rust"))
+        self.assertEqual(json.loads(row[8]), ["radar_lists"])
+        row = self.row(folder, "beta/thing")
+        self.assertIsNotNone(row)
+        self.assertEqual(row[2], "A thing that woke up again this week.")
+
+    def test_the_plain_entry_above_a_tagged_one_keeps_its_own_description(self):
+        folder = self.build_list(KEPT_ACME, KEPT_TAGGED)
+        self.assertEqual(self.row(folder, "acme/widget-tool")[2], "A tool for building widget dashboards.")
+
+    def test_an_unknown_bracketed_line_never_lends_its_description_to_the_entry_above(self):
+        folder = self.build_list(KEPT_ACME, KEPT_UNKNOWN_TAG)
+        self.assertEqual(self.row(folder, "acme/widget-tool")[2], "A tool for building widget dashboards.")
+        self.assertIsNone(self.row(folder, "delta/gadget-kit"))
+
+    def test_a_kept_line_with_an_unreadable_name_never_lends_its_description(self):
+        folder = self.build_list(KEPT_ACME, KEPT_UNREADABLE_NAME)
+        self.assertEqual(self.row(folder, "acme/widget-tool")[2], "A tool for building widget dashboards.")
 
 
 class IndexWriteTests(IndexScriptCase):

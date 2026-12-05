@@ -522,11 +522,13 @@ def build_from_library(repos, library_dir, warnings, stats):
 # coming from output.file_prefix exactly as the radar script itself names its
 # files. The line shape follows checks/radar_catalog_coverage.py and the kept
 # lists themselves: "[REPO] owner/name | stars:N | lang:X | ...", with
-# indented "Description:" lines under each block. The folder name is the
-# observation day.
+# indented "Description:" lines under each block. The radar may put tags in
+# front of [REPO], as in "[NEW FIND] [REPO] ..." or "[NEW ACTIVITY] [REPO] ...".
+# A tagged line starts an entry exactly as a plain one does. The folder name
+# is the observation day.
 
 
-REPO_LINE = re.compile(r"^\[REPO\] (\S+) \|(.*)$")
+REPO_LINE = re.compile(r"^(?:\[[A-Z][A-Z ]*\] )*\[REPO\] (\S+) \|(.*)$")
 
 
 def parse_kept_line(rest):
@@ -544,19 +546,29 @@ def parse_kept_line(rest):
 
 
 def kept_list_blocks(text):
-    """Split a kept list into (key, fields) blocks, descriptions included."""
+    """Split a kept list into (key, fields) blocks, descriptions included.
+
+    A Description line belongs only to the entry directly above it. Any other
+    line that starts with "[" ends the current entry, and so does a [REPO]
+    line whose name cannot be read. So a line this reader does not know can
+    never move a description onto another repo.
+    """
     blocks = []
+    current = None
     for line in text.splitlines():
         m = REPO_LINE.match(line)
         if m:
             key = repo_key(m.group(1))
-            if key is not None:
-                blocks.append((key, parse_kept_line(m.group(2))))
+            current = (key, parse_kept_line(m.group(2))) if key is not None else None
+            if current is not None:
+                blocks.append(current)
             continue
-        if blocks:
-            stripped = line.strip()
-            if stripped.startswith("Description:"):
-                blocks[-1][1]["description"] = stripped[len("Description:"):].strip()
+        if line.startswith("["):
+            current = None
+            continue
+        stripped = line.strip()
+        if current is not None and stripped.startswith("Description:"):
+            current[1]["description"] = stripped[len("Description:"):].strip()
     return blocks
 
 
