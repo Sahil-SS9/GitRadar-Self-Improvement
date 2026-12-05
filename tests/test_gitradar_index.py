@@ -398,6 +398,13 @@ class IndexParsingUnitTests(unittest.TestCase):
         self.assertIsNone(self.index.repo_key("only-one-part"))
         self.assertIsNone(self.index.repo_key("a/b/c"))
 
+    def test_catalogue_key_drops_sentence_final_dots_but_keeps_leading_ones(self):
+        # a link at the end of a sentence carries its full stop; the dots
+        # are punctuation, not part of the name. A leading dot is part of
+        # the name (owner/.github), so only trailing dots are dropped.
+        self.assertEqual(self.index.catalogue_key("c", "sentence-end."), "c/sentence-end")
+        self.assertEqual(self.index.catalogue_key("owner", ".github"), "owner/.github")
+
     def test_library_page_falls_back_to_repo_full_name_and_slug(self):
         parsed = self.index.library_page(
             "x.md", "---\nrepo_full_name: other/thing\nupstream_url: https://github.com/other/thing\n---\n"
@@ -614,9 +621,12 @@ class CatalogueIndexTests(IndexScriptCase):
         settings = self.index_settings(folder)
         self.assertEqual(self.run_index("build", "--settings", settings).returncode, 0)
         rows = [name for name, *_ in self.dump_index(os.path.join(folder, "index.sqlite"))[0]]
-        # widget-tool twice (.git suffix) folds. The trailing dot stays: the
-        # index has one key rule, repo_key, and it does not strip dots
-        self.assertEqual(sorted(rows), ["acme/dotted", "acme/dotted.", "acme/widget-tool", "beta/thing"])
+        # widget-tool twice (.git suffix) folds. A sentence-final dot in a
+        # catalogue link is punctuation, not name, so acme/dotted. and
+        # acme/dotted fold too (r3 rule: catalogue_key drops trailing dots)
+        self.assertEqual(sorted(rows), ["acme/dotted", "acme/widget-tool", "beta/thing"])
+        # the first entry to carry the key wins the description
+        self.assertEqual(self.row(folder, "acme/dotted")[2], "Trailing dot entry.")
 
     def test_a_name_with_git_in_it_is_not_cut(self):
         # the coverage checker's unescaped-dot rule cut lazygit to laz;

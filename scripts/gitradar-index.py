@@ -551,8 +551,13 @@ CAT_NON_REPO_OWNERS = frozenset({
 
 
 def catalogue_key(owner, name):
-    """One catalogue link as a repo key, under the index's one key rule."""
-    return repo_key(f"{owner}/{name}")
+    """One catalogue link as a repo key, under the index's one key rule.
+
+    A link at the end of a sentence carries its full stop: the trailing
+    dots are punctuation, not part of the name, so they are dropped. A
+    leading dot is part of the name (owner/.github) and is kept.
+    """
+    return repo_key(f"{owner}/{name.rstrip('.')}")
 
 
 def catalogue_links(text):
