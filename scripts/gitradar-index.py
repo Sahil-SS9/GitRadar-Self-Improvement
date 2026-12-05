@@ -40,6 +40,7 @@ import os
 import re
 import sqlite3
 import sys
+import tempfile
 import time
 
 SCRIPT_NAME = os.path.basename(__file__)
@@ -573,7 +574,10 @@ def build_from_catalogue(repos, catalog_path, warnings, stats):
         warnings.append("index.catalog_path does not exist; skipped")
         return
     data = read_json_file(catalog_path, warnings)
+    if data is None:
+        return
     if not isinstance(data, dict):
+        warnings.append(f"{catalog_path} is not a JSON object; skipped")
         return
     entries = data.get("entries")
     if not isinstance(entries, list):
@@ -682,47 +686,58 @@ def build_from_notes(notes, note_paths, warnings):
 
 
 def write_index(db_path, repos, notes):
-    """Write the rebuilt index atomically: a temp file beside, then replace."""
+    """Write the rebuilt index atomically: a unique temp file beside, then replace.
+
+    The temp name is unique per build, so two builds never share or delete
+    each other's file, and a failed write removes its own temp instead of
+    leaving it behind.
+    """
     folder = os.path.dirname(os.path.abspath(db_path))
     os.makedirs(folder, exist_ok=True)
-    tmp_path = db_path + ".rebuild-tmp"
-    if os.path.exists(tmp_path):
-        os.unlink(tmp_path)
-    conn = sqlite3.connect(tmp_path)
+    handle_fd, tmp_path = tempfile.mkstemp(prefix=os.path.basename(db_path) + ".rebuild-tmp.", dir=folder)
+    os.close(handle_fd)
     try:
-        conn.executescript(SCHEMA)
-        for key in sorted(repos):
-            record = repos[key]
-            display = record["display_name"] or key
-            conn.execute(
-                "INSERT INTO repos VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    key,
-                    display,
-                    record["description"],
-                    record["topics"],
-                    record["stars"],
-                    record["language"],
-                    record["first_seen"],
-                    record["last_seen"],
-                    json.dumps(sorted(record["sources"])),
-                    json.dumps(sorted(record["library_pages"])),
-                ),
-            )
-            conn.execute(
-                "INSERT INTO items_fts (kind, key, name, body) VALUES ('repo', ?, ?, ?)",
-                (key, display, repo_body(record)),
-            )
-        for note_id, note in enumerate(notes, start=1):
-            conn.execute("INSERT INTO notes VALUES (?, ?, ?, ?)", (note_id, note["source"], note["title"], note["text"]))
-            conn.execute(
-                "INSERT INTO items_fts (kind, key, name, body) VALUES ('note', ?, ?, ?)",
-                (note["source"], note["title"], note["text"]),
-            )
-        conn.commit()
-    finally:
-        conn.close()
-    os.replace(tmp_path, db_path)
+        conn = sqlite3.connect(tmp_path)
+        try:
+            conn.executescript(SCHEMA)
+            for key in sorted(repos):
+                record = repos[key]
+                display = record["display_name"] or key
+                conn.execute(
+                    "INSERT INTO repos VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        key,
+                        display,
+                        record["description"],
+                        record["topics"],
+                        record["stars"],
+                        record["language"],
+                        record["first_seen"],
+                        record["last_seen"],
+                        json.dumps(sorted(record["sources"])),
+                        json.dumps(sorted(record["library_pages"])),
+                    ),
+                )
+                conn.execute(
+                    "INSERT INTO items_fts (kind, key, name, body) VALUES ('repo', ?, ?, ?)",
+                    (key, display, repo_body(record)),
+                )
+            for note_id, note in enumerate(notes, start=1):
+                conn.execute("INSERT INTO notes VALUES (?, ?, ?, ?)", (note_id, note["source"], note["title"], note["text"]))
+                conn.execute(
+                    "INSERT INTO items_fts (kind, key, name, body) VALUES ('note', ?, ?, ?)",
+                    (note["source"], note["title"], note["text"]),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+        os.replace(tmp_path, db_path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def run_build(settings, settings_dir):

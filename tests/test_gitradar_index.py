@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from test_gitradar import ROOT, load_module
 
@@ -531,6 +532,24 @@ class RadarIndexTests(IndexScriptCase):
         self.assertEqual(self.dump_index(os.path.join(folder, "index.sqlite"))[0], [])
 
 
+class IndexWriteTests(IndexScriptCase):
+    def test_a_failed_write_leaves_the_old_index_unchanged_and_no_temp_file(self):
+        index = load_module("index_write_probe", INDEX, argv=["probe"], testcase=self)
+        folder = self.make_folder("gitradar-index-failed-write-")
+        db_path = os.path.join(folder, "index.sqlite")
+        repos = {"acme/one": index.new_repo_record()}
+        index.write_index(db_path, repos, [])
+        with open(db_path, "rb") as handle:
+            before = handle.read()
+        with mock.patch("os.replace", side_effect=OSError("simulated disk full")):
+            with self.assertRaises(OSError):
+                index.write_index(db_path, repos, [])
+        with open(db_path, "rb") as handle:
+            self.assertEqual(handle.read(), before)
+        leftovers = [name for name in os.listdir(folder) if "rebuild-tmp" in name]
+        self.assertEqual(leftovers, [])
+
+
 CATALOGUE = {
     "entries": [
         {"name": "widget-tool", "repo": "https://github.com/acme/widget-tool", "description": "Catalogue widget tool."},
@@ -579,6 +598,16 @@ class CatalogueIndexTests(IndexScriptCase):
         row = self.row(folder, "beta/thing")
         self.assertIsNotNone(row)
         self.assertEqual(row[2], "")
+
+    def test_a_catalogue_file_that_is_not_an_object_warns_and_is_skipped(self):
+        folder = self.catalogue_folder()
+        with open(os.path.join(folder, "catalog.json"), "w", encoding="utf-8") as handle:
+            handle.write('["not", "an", "object"]')
+        settings = self.index_settings(folder)
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("catalog.json is not a JSON object; skipped", proc.stderr)
+        self.assertEqual(self.dump_index(os.path.join(folder, "index.sqlite"))[0], [])
 
     def test_catalogue_duplicates_fold_into_one_record(self):
         folder = self.catalogue_folder()
