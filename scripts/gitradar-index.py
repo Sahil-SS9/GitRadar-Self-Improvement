@@ -288,6 +288,137 @@ def build_from_library(repos, library_dir, warnings, stats):
         record["library_pages"].append(page)
 
 
+# ── Radar kept lists ──────────────────────────────────────────────────────
+#
+# One dated folder per run, one <prefix>-repos*.txt per folder, the prefix
+# coming from output.file_prefix exactly as the radar script itself names its
+# files. The line shape follows checks/radar_catalog_coverage.py and the kept
+# lists themselves: "[REPO] owner/name | stars:N | lang:X | ...", with
+# indented "Description:" lines under each block. The folder name is the
+# observation day.
+
+
+REPO_LINE = re.compile(r"^\[REPO\] (\S+) \|(.*)$")
+
+
+def parse_kept_line(rest):
+    """The fields of one [REPO] line: stars and language."""
+    fields = {"description": "", "stars": None, "language": ""}
+    for part in rest.split("|"):
+        part = part.strip()
+        if part.startswith("stars:"):
+            digits = part[len("stars:"):].strip()
+            if digits.isdigit():
+                fields["stars"] = int(digits)
+        elif part.startswith("lang:"):
+            fields["language"] = part[len("lang:"):].strip()
+    return fields
+
+
+def kept_list_blocks(text):
+    """Split a kept list into (key, fields) blocks, descriptions included."""
+    blocks = []
+    for line in text.splitlines():
+        m = REPO_LINE.match(line)
+        if m:
+            key = repo_key(m.group(1))
+            if key is not None:
+                blocks.append((key, parse_kept_line(m.group(2))))
+            continue
+        if blocks:
+            stripped = line.strip()
+            if stripped.startswith("Description:"):
+                blocks[-1][1]["description"] = stripped[len("Description:"):].strip()
+    return blocks
+
+
+def build_from_radar_lists(repos, lists_dir, warnings, stats, prefix):
+    if not lists_dir:
+        return
+    if not os.path.isdir(lists_dir):
+        warnings.append("index.radar_lists_dir does not exist; skipped")
+        return
+    pattern = os.path.join(lists_dir, "*", f"{prefix}-repos*.txt")
+    for list_path in sorted(glob.glob(pattern)):
+        day = parse_day(os.path.basename(os.path.dirname(list_path)))
+        try:
+            with open(list_path, encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError as exc:
+            warnings.append(f"cannot read {list_path}: {exc.strerror or exc}")
+            continue
+        stats["lists_read"] += 1
+        for key, fields in kept_list_blocks(text):
+            record = repos.setdefault(key, new_repo_record())
+            note_observation(record, SOURCE_RADAR_LISTS, day, **fields)
+
+
+# ── Radar state ───────────────────────────────────────────────────────────
+#
+# discoveries.json carries the rich fields (description, topics, stars,
+# language, dates); cache.json carries every repo the radar has ever seen,
+# with its first and last dates. Both files are optional; a missing or broken
+# one is a warning, not a failure.
+
+
+def read_json_file(path, warnings):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return json.load(handle)
+    except OSError as exc:
+        warnings.append(f"cannot read {path}: {exc.strerror or exc}")
+        return None
+    except json.JSONDecodeError as exc:
+        warnings.append(f"{path} is not valid JSON: {exc}")
+        return None
+
+
+def build_from_radar_state(repos, state_dir, warnings, stats):
+    if not state_dir:
+        return
+    if not os.path.isdir(state_dir):
+        warnings.append("index.radar_state_dir does not exist; skipped")
+        return
+    discoveries_path = os.path.join(state_dir, "discoveries.json")
+    if os.path.isfile(discoveries_path):
+        data = read_json_file(discoveries_path, warnings) or {}
+        for item in data.get("repos", []):
+            key = repo_key(item.get("full_name", ""))
+            if key is None:
+                continue
+            record = repos.setdefault(key, new_repo_record())
+            for field in ("created_at", "pushed_at"):
+                note_observation(record, SOURCE_RADAR_STATE, parse_day(item.get(field, "")))
+            stars = item.get("stars")
+            topics = item.get("topics") or []
+            note_observation(
+                record,
+                SOURCE_RADAR_STATE,
+                description=item.get("description") or "",
+                stars=stars if isinstance(stars, int) else None,
+                language=item.get("language") or "",
+                topics=" ".join(str(topic) for topic in topics),
+            )
+        stats["state_files_read"] += 1
+    else:
+        warnings.append(f"{discoveries_path} not found; skipped")
+    cache_path = os.path.join(state_dir, "cache.json")
+    if os.path.isfile(cache_path):
+        data = read_json_file(cache_path, warnings) or {}
+        seen = data.get("seen") or {}
+        for name in sorted(seen):
+            key = repo_key(name)
+            if key is None:
+                continue
+            record = repos.setdefault(key, new_repo_record())
+            info = seen[name] or {}
+            for field in ("first_seen", "last_checked", "last_pushed"):
+                note_observation(record, SOURCE_RADAR_STATE, parse_day(info.get(field, "")))
+        stats["state_files_read"] += 1
+    else:
+        warnings.append(f"{cache_path} not found; skipped")
+
+
 def write_index(db_path, repos, notes):
     """Write the rebuilt index atomically: a temp file beside, then replace."""
     folder = os.path.dirname(os.path.abspath(db_path))
@@ -335,11 +466,13 @@ def write_index(db_path, repos, notes):
 def run_build(settings, settings_dir):
     """Rebuild everything. Returns a summary dict; never writes a partial index."""
     warnings = []
-    stats = {"pages_read": 0, "pages_skipped": 0}
+    stats = {"pages_read": 0, "pages_skipped": 0, "lists_read": 0, "state_files_read": 0}
     repos = {}
     notes = []
 
     build_from_library(repos, settings["index.library_dir"], warnings, stats)
+    build_from_radar_lists(repos, settings["index.radar_lists_dir"], warnings, stats, settings["output.file_prefix"])
+    build_from_radar_state(repos, settings["index.radar_state_dir"], warnings, stats)
 
     write_index(settings["index.db_path"], repos, notes)
 
@@ -350,6 +483,8 @@ def run_build(settings, settings_dir):
         "per_source": per_source,
         "pages_read": stats["pages_read"],
         "pages_skipped": stats["pages_skipped"],
+        "lists_read": stats["lists_read"],
+        "state_files_read": stats["state_files_read"],
         "warnings": warnings,
     }
 
@@ -359,10 +494,16 @@ def print_build_summary(summary, db_path, elapsed, settings):
     parts = [f"repos: {summary['repos']}"]
     if settings["index.library_dir"]:
         parts.append(f"{SOURCE_LIBRARY}: {summary['per_source'][SOURCE_LIBRARY]}")
+    if settings["index.radar_lists_dir"]:
+        parts.append(f"{SOURCE_RADAR_LISTS}: {summary['per_source'][SOURCE_RADAR_LISTS]}")
+    if settings["index.radar_state_dir"]:
+        parts.append(f"{SOURCE_RADAR_STATE}: {summary['per_source'][SOURCE_RADAR_STATE]}")
     parts.append(f"notes: {summary['notes']}")
     print(" | ".join(parts))
     if settings["index.library_dir"]:
         print(f"pages read: {summary['pages_read']} | pages without a GitHub repo: {summary['pages_skipped']}")
+    if settings["index.radar_lists_dir"]:
+        print(f"kept lists read: {summary['lists_read']} | state files read: {summary['state_files_read']}")
     for warning in summary["warnings"]:
         print(f"warning: {warning}", file=sys.stderr)
 

@@ -368,5 +368,129 @@ class IndexParsingUnitTests(unittest.TestCase):
         self.assertIsNone(self.index.library_page("z.md", "---\ntitle: unknown/loose\n---\n"))
 
 
+KEPT_LIST = """**GitHub Radar** · 01/12/2026 04:35 (DAILY)
+**Repos:** 2 kept of 40 scanned
+**Cache:** 100 seen
+---REPOS---
+[REPO] acme/widget-tool | stars:120 | lang:Python | classification:TOOL | score:80.0 | url:https://github.com/acme/widget-tool
+  Description: A tool for building widget dashboards.
+  Why it matters: Widgets everywhere.
+[REPO] beta/thing | stars:5 | lang:Go | classification:TOOL | score:40.0 | url:https://github.com/beta/thing
+  Description: A thing with a passing widget mention.
+"""
+
+DISCOVERIES = {
+    "repos": [
+        {
+            "full_name": "gamma/state-repo",
+            "description": "From state.",
+            "stars": 9,
+            "topics": ["alpha", "beta"],
+            "language": "Rust",
+            "created_at": "2026-10-01T00:00:00Z",
+            "pushed_at": "2026-11-15T00:00:00Z",
+        }
+    ]
+}
+
+CACHE = {
+    "seen": {
+        "gamma/state-repo": {"first_seen": "2026-10-01", "last_checked": "2026-12-01", "last_pushed": "2026-11-15"}
+    }
+}
+
+
+class RadarIndexTests(IndexScriptCase):
+    def radar_folder(self, lists=None, state=None):
+        folder = self.make_folder("gitradar-index-radar-")
+        if lists is not None:
+            os.makedirs(os.path.join(folder, "lists"), exist_ok=True)
+            for rel, text in lists:
+                self.write(folder, os.path.join("lists", rel), text)
+        if state is not None:
+            os.makedirs(os.path.join(folder, "state"), exist_ok=True)
+            for rel, text in state:
+                self.write(folder, os.path.join("state", rel), text)
+        return folder
+
+    def row(self, folder, key):
+        conn = sqlite3.connect(os.path.join(folder, "index.sqlite"))
+        try:
+            return conn.execute("SELECT * FROM repos WHERE full_name = ?", (key,)).fetchone()
+        finally:
+            conn.close()
+
+    def test_kept_lists_feed_repos_with_descriptions_stars_and_dates(self):
+        folder = self.radar_folder(lists=[("2026-12-01/gitradar-repos.txt", KEPT_LIST)])
+        settings = self.index_settings(folder)
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        row = self.row(folder, "acme/widget-tool")
+        self.assertIsNotNone(row)
+        _full, display, description, topics, stars, language, first, last, sources, pages = row
+        self.assertEqual(display, "acme/widget-tool")
+        self.assertEqual(description, "A tool for building widget dashboards.")
+        self.assertEqual(topics, "")
+        self.assertEqual(stars, 120)
+        self.assertEqual(language, "Python")
+        self.assertEqual(first, "2026-12-01")
+        self.assertEqual(last, "2026-12-01")
+        self.assertEqual(json.loads(sources), ["radar_lists"])
+        self.assertEqual(json.loads(pages), [])
+
+    def test_a_description_mention_ranks_below_a_name_match(self):
+        folder = self.radar_folder(lists=[("2026-12-01/gitradar-repos.txt", KEPT_LIST)])
+        settings = self.index_settings(folder)
+        self.assertEqual(self.run_index("build", "--settings", settings).returncode, 0)
+        proc = self.run_index("search", "widget", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[repo] acme/widget-tool", proc.stdout)
+        first_line = proc.stdout.strip().splitlines()[0]
+        self.assertIn("acme/widget-tool", first_line)
+
+    def test_state_files_merge_in(self):
+        folder = self.radar_folder(
+            state=[
+                ("discoveries.json", json.dumps(DISCOVERIES)),
+                ("cache.json", json.dumps(CACHE)),
+            ]
+        )
+        settings = self.index_settings(folder)
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        row = self.row(folder, "gamma/state-repo")
+        self.assertIsNotNone(row)
+        _full, _display, description, topics, stars, language, first, last, sources, _pages = row
+        self.assertEqual(description, "From state.")
+        self.assertEqual(topics, "alpha beta")
+        self.assertEqual(stars, 9)
+        self.assertEqual(language, "Rust")
+        self.assertEqual(first, "2026-10-01")
+        self.assertEqual(last, "2026-12-01")
+        self.assertEqual(json.loads(sources), ["radar_state"])
+
+    def test_a_repo_seen_in_two_sources_lists_both(self):
+        list_text = KEPT_LIST.replace("[REPO] acme/widget-tool", "[REPO] gamma/state-repo").replace("stars:120", "stars:1")
+        folder = self.radar_folder(
+            lists=[("2026-12-01/gitradar-repos.txt", list_text)],
+            state=[("discoveries.json", json.dumps(DISCOVERIES))],
+        )
+        settings = self.index_settings(folder)
+        self.assertEqual(self.run_index("build", "--settings", settings).returncode, 0)
+        row = self.row(folder, "gamma/state-repo")
+        self.assertIsNotNone(row)
+        self.assertEqual(json.loads(row[8]), ["radar_lists", "radar_state"])
+        self.assertEqual(row[4], 1)  # the list's star count arrives first and wins
+
+    def test_a_missing_state_file_is_warned_about_and_skipped(self):
+        folder = self.radar_folder(state=[])
+        os.makedirs(os.path.join(folder, "library"), exist_ok=True)  # no library warning may mask the state one
+        settings = self.index_settings(folder)
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("warning", proc.stderr)
+        self.assertEqual(self.dump_index(os.path.join(folder, "index.sqlite"))[0], [])
+
+
 if __name__ == "__main__":
     unittest.main()
