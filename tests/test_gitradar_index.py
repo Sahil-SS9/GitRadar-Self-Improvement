@@ -423,9 +423,10 @@ class LibraryIndexTests(IndexScriptCase):
 
 
 class LibraryTextRuleTests(IndexScriptCase):
-    """The r3 library text rules: real descriptions, no label lines, nothing lost."""
+    """The library text rules (r3, r4): real descriptions, no label lines,
+    GitHub and catalogue text first, the library only filling gaps."""
 
-    def build(self, pages, lists=None):
+    def build(self, pages, lists=None, catalog=None):
         folder = self.make_folder("gitradar-index-r3rules-")
         library = os.path.join(folder, "library")
         os.makedirs(library)
@@ -434,6 +435,8 @@ class LibraryTextRuleTests(IndexScriptCase):
         if lists is not None:
             for rel, text in lists:
                 self.write(folder, os.path.join("lists", rel), text)
+        if catalog is not None:
+            self.write(folder, "catalog.json", json.dumps({"entries": catalog}))
         settings = self.index_settings(folder)
         proc = self.run_index("build", "--settings", settings)
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -517,7 +520,9 @@ class LibraryTextRuleTests(IndexScriptCase):
         self.assertNotIn("repeated", body)
         self.assertIn("recorded", body)
 
-    def test_every_source_description_stays_searchable(self):
+    def test_github_text_is_shown_and_the_library_only_fills_gaps(self):
+        # R4-1/R4-2: the radar's (GitHub's) description is the shown one, and
+        # the library's prose is neither shown nor searchable when the radar gives one.
         list_text = (
             "**GitHub Radar** · 01/12/2026 04:35 (DAILY)\n"
             "---REPOS---\n"
@@ -529,12 +534,31 @@ class LibraryTextRuleTests(IndexScriptCase):
             lists=[("2026-12-01/gitradar-repos.txt", list_text)],
         )
         row = self.row(folder, "acme/widget-tool")
-        # the library runs first, so its prose description is still the shown one
-        self.assertEqual(row[2], "A widget maker kept in the library.")
-        # but the radar's own description is not lost from search
+        # R4-1: GitHub's own text decides what the repo is, not the library's
+        self.assertEqual(row[2], "A radar tool for dashboards.")
+        # R4-2: the library's description is not searchable when another source gives one
         body = self.body(folder, "acme/widget-tool")
-        self.assertIn("library", body)
         self.assertIn("dashboards", body)
+        self.assertNotIn("widget maker kept in the library", body)
+
+    def test_library_description_fills_the_gap_when_no_other_source_gives_one(self):
+        # R4-2 guard: with no radar, state or catalogue text, the library's prose
+        # is the shown description and stays searchable. Holds on the parent too.
+        folder, _ = self.build([("a-widget-maker.md", PAGE_WIDGET)])
+        self.assertEqual(self.row(folder, "acme/widget-maker")[2], "A widget maker kept in the library.")
+        self.assertIn("widget maker kept in the library", self.body(folder, "acme/widget-maker"))
+
+    def test_catalogue_description_comes_before_the_library(self):
+        # R4-1: the catalogue's description is shown over the library's prose,
+        # and the library's is then not searchable either.
+        folder, _ = self.build(
+            [("a-widget-tool.md", PAGE_WIDGET.replace("acme/widget-maker", "acme/widget-tool"))],
+            catalog=[{"name": "widget-tool", "repo": "https://github.com/acme/widget-tool", "description": "Catalogue widget tool."}],
+        )
+        self.assertEqual(self.row(folder, "acme/widget-tool")[2], "Catalogue widget tool.")
+        body = self.body(folder, "acme/widget-tool")
+        self.assertIn("Catalogue widget tool", body)
+        self.assertNotIn("widget maker kept in the library", body)
 
     def test_an_identical_description_from_two_sources_is_indexed_once(self):
         sentence = "The same twiceover sentence in both sources."

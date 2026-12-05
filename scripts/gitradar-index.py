@@ -131,6 +131,7 @@ def new_repo_record():
         "display_name": "",
         "description": "",
         "descriptions": [],
+        "library_descriptions": [],
         "topics": "",
         "stars": None,
         "language": "",
@@ -164,10 +165,18 @@ def note_observation(record, source, day="", **fields):
                 record["stars"] = value
         elif key == "description":
             if value:
-                if value not in record["descriptions"]:
-                    record["descriptions"].append(value)
-                if not record[key]:
-                    record[key] = value
+                if source == SOURCE_LIBRARY:
+                    # R4-1/R4-2: the library's own prose is never the shown
+                    # description and is not searchable while another source
+                    # has one. Routed aside so finalize_descriptions can use it
+                    # only to fill a gap.
+                    if value not in record["library_descriptions"]:
+                        record["library_descriptions"].append(value)
+                else:
+                    if value not in record["descriptions"]:
+                        record["descriptions"].append(value)
+                    if not record[key]:
+                        record[key] = value
         elif value and not record[key]:
             record[key] = value
 
@@ -864,6 +873,24 @@ def write_index(db_path, repos, notes):
         raise
 
 
+def finalize_descriptions(repos):
+    """R4-1/R4-2: the library's description only fills a gap.
+
+    During the build the library's own prose was routed to library_descriptions
+    (note_observation), so a record whose description is already set has a
+    GitHub or catalogue source: the library's is neither shown nor searchable.
+    When no other source gave a description, the first library candidate is
+    shown and made searchable, so a library-only repo keeps its description.
+    """
+    for record in repos.values():
+        if record["description"]:
+            continue
+        for candidate in record["library_descriptions"]:
+            record["description"] = candidate
+            record["descriptions"] = [candidate]
+            break
+
+
 def run_build(settings, settings_dir):
     """Rebuild everything. Returns a summary dict; never writes a partial index."""
     warnings = []
@@ -875,6 +902,7 @@ def run_build(settings, settings_dir):
     build_from_radar_lists(repos, settings["index.radar_lists_dir"], warnings, stats, settings["output.file_prefix"])
     build_from_radar_state(repos, settings["index.radar_state_dir"], warnings, stats)
     build_from_catalogue(repos, settings["index.catalog_path"], warnings, stats)
+    finalize_descriptions(repos)
     note_paths = [resolve_note_path(pattern, settings_dir) for pattern in settings["index.note_paths"]]
     build_from_notes(notes, note_paths, warnings)
 
