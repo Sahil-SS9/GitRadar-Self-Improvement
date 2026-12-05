@@ -301,6 +301,19 @@ created: 2026-11-01
 A label whose words follow on the next line.
 """
 
+PAGE_DESC_LABEL_THEN_LABEL = """---
+title: acme/desc-label-then-label
+stars: 7
+created: 2026-11-01
+---
+
+# acme/desc-label-then-label
+
+**Description:**
+
+**Invented note:** Stand-in text for the second label on the page.
+"""
+
 PAGE_UNCLOSED = """---
 title: acme/unclosed-page
 stars: 7
@@ -468,6 +481,10 @@ class LibraryTextRuleTests(IndexScriptCase):
         self.assertEqual(
             self.row(folder, "acme/desc-label-next")[2], "A label whose words follow on the next line."
         )
+
+    def test_an_empty_description_label_never_adopts_a_following_label_line(self):
+        folder, _ = self.build([("a-desc-label-then-label.md", PAGE_DESC_LABEL_THEN_LABEL)])
+        self.assertEqual(self.row(folder, "acme/desc-label-then-label")[2], "")
 
     def test_an_unclosed_header_never_feeds_the_description(self):
         folder, _ = self.build([("a-unclosed.md", PAGE_UNCLOSED)])

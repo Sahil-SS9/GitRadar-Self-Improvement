@@ -291,7 +291,8 @@ def library_description(text, fields, closed):
     (a) a non-empty description: header field;
     (b) the first paragraph under a ## What it is or ## Description heading,
         in any letter case;
-    (c) the text after a **Description:** label, on the line or the next;
+    (c) the text after a **Description:** label, on the line or the next, when
+        that text is not itself a heading or another label line;
     (d) the first body paragraph, only when it is plain prose: not a heading,
         not starting with ** or - **, and the page header is properly closed;
     (e) otherwise nothing: the page gives no description, so the next source's
@@ -316,7 +317,9 @@ def library_description(text, fields, closed):
                 stripped = follow.strip()
                 if not stripped:
                     continue
-                return "" if stripped.startswith("#") else stripped
+                if stripped.startswith("#") or stripped.startswith("**") or stripped.startswith("- **"):
+                    return ""
+                return stripped
     if not closed:
         return ""
     value = first_paragraph(text)
