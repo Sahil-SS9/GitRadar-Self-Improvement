@@ -226,5 +226,83 @@ class SettingsExampleTests(SettingsCase):
         self.assertEqual(listed, set(module.SETTING_SPECS))
 
 
+class FolderSettingTests(SettingsCase):
+    """Where "paths.data_dir" and "paths.output_dir" end up.
+
+    A deployment puts the settings file in one folder and the data in another ("../data/radar" from a
+    "gitradar" folder), so the rule has to be exact: a relative value is read from the folder the settings
+    file is in. Not from where the command was typed, and not from where the script is.
+    """
+
+    def folders(self, settings_path, cwd=None, home=None):
+        """The (data, output) folders the script settles on for this settings file."""
+        previous = os.getcwd()
+        if cwd:
+            os.chdir(cwd)
+            self.addCleanup(os.chdir, previous)
+        env = {"HOME": home} if home else {}
+        with mock.patch.dict(os.environ, env):
+            module = self.load("--settings", settings_path)
+        real = module._real_state_paths
+        return real["DATA_DIR"], real["OUTPUT_DIR"]
+
+    def make_root(self):
+        root = os.path.realpath(tempfile.mkdtemp(prefix="gitradar-folders-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        return root
+
+    def settings_in(self, folder, data, output):
+        os.makedirs(folder)
+        return self.write_settings({"paths": {"data_dir": data, "output_dir": output}}, folder=folder)
+
+    def test_relative_folders_are_read_from_the_settings_files_own_folder(self):
+        root = self.make_root()
+        elsewhere = os.path.join(root, "somewhere-else")
+        os.makedirs(elsewhere)
+        path = self.settings_in(os.path.join(root, "conf"), "../data/radar", "../reports")
+        data, output = self.folders(path, cwd=elsewhere)
+        self.assertEqual((data, output), (os.path.join(root, "data", "radar"), os.path.join(root, "reports")))
+
+    def test_the_result_is_tidy_with_no_dot_dot_in_it(self):
+        root = self.make_root()
+        path = self.settings_in(os.path.join(root, "a", "b"), "../../data", "../../out/x/..")
+        data, output = self.folders(path)
+        self.assertEqual((data, output), (os.path.join(root, "data"), os.path.join(root, "out")))
+        self.assertNotIn("..", data + output)
+
+    def test_a_settings_path_given_relative_to_the_current_folder_still_anchors_on_the_files_real_folder(self):
+        root = self.make_root()
+        self.settings_in(os.path.join(root, "conf"), "../data/radar", "../reports")
+        data, output = self.folders(os.path.join("conf", "settings.json"), cwd=root)
+        self.assertEqual((data, output), (os.path.join(root, "data", "radar"), os.path.join(root, "reports")))
+
+    def test_the_same_file_gives_the_same_folders_from_any_working_folder(self):
+        root = self.make_root()
+        path = self.settings_in(os.path.join(root, "conf"), "../data/radar", "../reports")
+        other = os.path.join(root, "other")
+        os.makedirs(other)
+        self.assertEqual(self.folders(path, cwd=root), self.folders(path, cwd=other))
+
+    def test_absolute_folders_stay_where_they_are_put(self):
+        root = self.make_root()
+        target = os.path.join(root, "fixed", "place")
+        path = self.settings_in(os.path.join(root, "conf"), target, target + "-out")
+        self.assertEqual(self.folders(path), (target, target + "-out"))
+
+    def test_a_leading_tilde_means_the_home_folder(self):
+        root = self.make_root()
+        home = os.path.join(root, "home")
+        os.makedirs(home)
+        path = self.settings_in(os.path.join(root, "conf"), "~/radar/data", "~/radar/reports")
+        self.assertEqual(self.folders(path, home=home), (os.path.join(home, "radar", "data"), os.path.join(home, "radar", "reports")))
+
+    def test_with_no_folders_set_they_sit_beside_the_scripts_folder(self):
+        root = self.make_root()
+        folder = os.path.join(root, "conf")
+        os.makedirs(folder)
+        data, output = self.folders(self.write_settings({}, folder=folder))
+        self.assertEqual((os.path.normpath(data), os.path.normpath(output)), (str(ROOT / "data"), str(ROOT / "output")))
+
+
 if __name__ == "__main__":
     unittest.main()
