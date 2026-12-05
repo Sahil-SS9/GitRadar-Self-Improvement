@@ -278,6 +278,16 @@ def normalize_template_text(text):
     return " ".join(text.split()).strip().strip("\"'")
 
 
+def cross_repo_norm(text):
+    """Lower-cased, space-collapsed, quote- and full-stop-stripped text.
+
+    The R4-3 comparison: two texts that differ only in case, spacing,
+    surrounding quotes or a full stop are the same text, so a library
+    description equal to one other repo's is provably that repo's.
+    """
+    return " ".join(text.split()).strip().strip("\"'").strip(".").lower()
+
+
 def _paragraph_after_heading(lines, index):
     """The first paragraph after lines[index] (a heading), stopping at the next one."""
     paragraph = []
@@ -874,18 +884,31 @@ def write_index(db_path, repos, notes):
 
 
 def finalize_descriptions(repos):
-    """R4-1/R4-2: the library's description only fills a gap.
+    """R4-1/R4-2/R4-3: the library's description only fills a gap, and a gap
+    the library cannot honestly fill is left empty.
 
     During the build the library's own prose was routed to library_descriptions
     (note_observation), so a record whose description is already set has a
     GitHub or catalogue source: the library's is neither shown nor searchable.
-    When no other source gave a description, the first library candidate is
-    shown and made searchable, so a library-only repo keeps its description.
+    When no other source gave a description, the first library candidate that
+    is not provably another repo's is shown and made searchable. R4-3: a text
+    equal to the non-library description of exactly one other repo belongs to
+    that repo, so it is dropped; a text shared by several repos, as forks are,
+    is kept.
     """
-    for record in repos.values():
+    text_to_repos = {}
+    for key, record in repos.items():
+        for description in record["descriptions"]:
+            normalized = cross_repo_norm(description)
+            if normalized:
+                text_to_repos.setdefault(normalized, set()).add(key)
+    for key, record in repos.items():
         if record["description"]:
             continue
         for candidate in record["library_descriptions"]:
+            owners = {owner for owner in text_to_repos.get(cross_repo_norm(candidate), ()) if owner != key}
+            if len(owners) == 1:
+                continue
             record["description"] = candidate
             record["descriptions"] = [candidate]
             break

@@ -339,6 +339,36 @@ def template_page(index, why="", did=""):
     return f"---\n{fields}---\n\n# acme/template-{index:02d}\n\n{TEMPLATE_SENTENCE}\n"
 
 
+# r4 rule fixtures. Every page below is invented; none copies a real page.
+
+PAGE_SHARED = """---
+title: acme/owner-a
+stars: 3
+language: Python
+description: The shared fork sentence about widgets.
+created: 2026-11-01
+---
+
+Body that says nothing searchable.
+"""
+
+
+def radar_list_with_shared(*owners):
+    """A kept list where each named repo carries the shared fork sentence.
+
+    The radar text carries no trailing full stop, so the R4-3 comparison has
+    to normalise it to meet the library page's punctuated one.
+    """
+    lines = ["**GitHub Radar** · 01/12/2026 04:35 (DAILY)", "---REPOS---"]
+    for position, owner in enumerate(owners):
+        lines.append(
+            f"[REPO] acme/{owner} | stars:{10 + position} | lang:Python | "
+            f"classification:TOOL | score:{50 + position}.0 | url:https://github.com/acme/{owner}"
+        )
+        lines.append("  Description: The shared fork sentence about widgets")
+    return "\n".join(lines) + "\n"
+
+
 class LibraryIndexTests(IndexScriptCase):
     def build_library(self, pages):
         folder = self.make_folder("gitradar-index-lib-")
@@ -575,6 +605,26 @@ class LibraryTextRuleTests(IndexScriptCase):
         )
         self.assertEqual(self.row(folder, "acme/widget-tool")[2], sentence)
         self.assertEqual(self.body(folder, "acme/widget-tool").count("twiceover"), 1)
+
+    def test_a_library_description_that_is_exactly_one_other_repos_is_dropped(self):
+        # R4-3: the library's text normalises to acme/owner-b's radar text, so
+        # it provably belongs to another repo and acme/owner-a shows none.
+        folder, _ = self.build(
+            [("owner-a.md", PAGE_SHARED)],
+            lists=[("2026-12-01/gitradar-repos.txt", radar_list_with_shared("owner-b"))],
+        )
+        self.assertEqual(self.row(folder, "acme/owner-a")[2], "")
+        self.assertNotIn("shared fork sentence", self.body(folder, "acme/owner-a"))
+
+    def test_a_library_description_shared_by_two_other_repos_is_kept(self):
+        # R4-3 guard: forks share one text. Two other repos own it, so
+        # acme/owner-a keeps its library description and it stays searchable.
+        folder, _ = self.build(
+            [("owner-a.md", PAGE_SHARED)],
+            lists=[("2026-12-01/gitradar-repos.txt", radar_list_with_shared("owner-b", "owner-c"))],
+        )
+        self.assertEqual(self.row(folder, "acme/owner-a")[2], "The shared fork sentence about widgets.")
+        self.assertIn("shared fork sentence", self.body(folder, "acme/owner-a"))
 
 
 class IndexBoundaryTests(IndexScriptCase):
