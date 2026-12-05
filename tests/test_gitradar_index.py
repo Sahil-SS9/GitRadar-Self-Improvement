@@ -557,5 +557,84 @@ class CatalogueIndexTests(IndexScriptCase):
         self.assertEqual(self.dump_index(os.path.join(folder, "index.sqlite"))[0], [])
 
 
+NOTE_MD = "# Widget Idea\n\nA short idea about widget dashboards.\n"
+NOTE_HTML = "<html><head><title>Thing Note</title></head><body><p>Notes about widget plumbing.</p></body></html>"
+
+
+class NoteIndexTests(IndexScriptCase):
+    def test_note_files_become_searchable_notes(self):
+        parent = self.make_folder("gitradar-index-notes-")
+        folder = os.path.join(parent, "notes")
+        os.makedirs(folder)
+        self.write(folder, "01-idea.md", NOTE_MD)
+        self.write(folder, "note.html", NOTE_HTML)
+        settings = self.index_settings(parent, note_paths=[folder])
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        db = os.path.join(parent, "index.sqlite")
+        rows = self.dump_index(db)[1]
+        self.assertEqual(len(rows), 2)
+        titles = sorted(row[2] for row in rows)
+        self.assertEqual(titles, ["Thing Note", "Widget Idea"])
+        proc = self.run_index("search", "widget", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len([line for line in proc.stdout.splitlines() if "[note]" in line]), 2)
+
+    def test_note_globs_expand_and_dedupe(self):
+        parent = self.make_folder("gitradar-index-notes-")
+        folder = os.path.join(parent, "notes")
+        os.makedirs(folder)
+        self.write(folder, "01-idea.md", NOTE_MD)
+        self.write(folder, "note.html", NOTE_HTML)
+        # the folder itself and a glob over the same file: the file counts once
+        settings = self.index_settings(parent, note_paths=[folder, os.path.join(folder, "*.md")])
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rows = self.dump_index(os.path.join(parent, "index.sqlite"))[1]
+        self.assertEqual(len(rows), 2)
+
+    def test_a_missing_note_path_is_warned_about_and_skipped(self):
+        parent = self.make_folder("gitradar-index-notes-")
+        # sibling dirs exist and the state files are valid but empty, so no
+        # other source warns and the note path's warning is the only one
+        for name in ("library", "lists", "state"):
+            os.makedirs(os.path.join(parent, name), exist_ok=True)
+        self.write(parent, os.path.join("state", "discoveries.json"), json.dumps({"repos": []}))
+        self.write(parent, os.path.join("state", "cache.json"), json.dumps({"seen": {}}))
+        self.write(parent, "catalog.json", json.dumps({"entries": []}))
+        settings = self.index_settings(parent, note_paths=[os.path.join(parent, "nope-*.md")])
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("warning", proc.stderr)
+        self.assertEqual(self.dump_index(os.path.join(parent, "index.sqlite"))[1], [])
+
+    def test_notes_search_alongside_repos(self):
+        parent = self.make_folder("gitradar-index-notes-")
+        folder = os.path.join(parent, "notes")
+        os.makedirs(folder)
+        # a realistic-length brief that mentions "widget" once in passing;
+        # the repo whose NAME holds the words must still rank above it
+        self.write(
+            folder,
+            "01-idea.md",
+            "# Dashboard Idea\n\n"
+            "A longer idea brief that mentions the word widget exactly once in passing,\n"
+            "among many other words about dashboards, plumbing, telemetry, panels, gauges,\n"
+            "thresholds, alerts, rollups, retention, exporters, scrapers, and on-call\n"
+            "routines for a small operations team that runs several services.\n",
+        )
+        lists = os.path.join(parent, "lists", "2026-12-01")
+        os.makedirs(lists)
+        self.write(parent, os.path.join("lists", "2026-12-01", "gitradar-repos.txt"), KEPT_LIST)
+        settings = self.index_settings(parent, note_paths=[folder])
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        proc = self.run_index("search", "widget", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = proc.stdout.strip().splitlines()
+        self.assertIn("[repo] acme/widget-tool", lines[0])  # the name match ranks first
+        self.assertEqual(len([line for line in lines if "[note]" in line]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

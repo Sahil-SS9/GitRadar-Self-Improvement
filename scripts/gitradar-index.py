@@ -33,6 +33,7 @@ DRY_RUN=1 prints one line and stops, like the rest of the family.
 
 import collections
 import glob
+import html
 import importlib.util
 import json
 import os
@@ -465,6 +466,76 @@ def build_from_catalogue(repos, catalog_path, warnings, stats):
         stats["catalogue_entries"] += 1
 
 
+# ── Notes ─────────────────────────────────────────────────────────────────
+#
+# Idea notes are the free-form half of the index: markdown briefs, review
+# HTML and mashup logs. Each file becomes one note record; the title comes
+# from the first markdown heading or the HTML <title>, else the file name.
+# A configured path may be a file, a folder (expanded to *.md, *.html and
+# *.htm) or a glob; the same file matched twice is indexed once. A path
+# that matches nothing is warned about and skipped, never fatal.
+
+HTML_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+MD_TITLE = re.compile(r"^#\s+(.+)$", re.MULTILINE)
+HTML_BLOCK = re.compile(r"<(script|style)[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
+HTML_TAG = re.compile(r"<[^>]+>")
+NOTE_SUFFIXES = (".md", ".html", ".htm")
+
+
+def note_title(path, text):
+    if path.lower().endswith((".html", ".htm")):
+        match = HTML_TITLE.search(text)
+        if match:
+            return " ".join(match.group(1).split())
+    else:
+        match = MD_TITLE.search(text)
+        if match:
+            return match.group(1).strip()
+    return os.path.splitext(os.path.basename(path))[0]
+
+
+def note_body(path, text):
+    if path.lower().endswith((".html", ".htm")):
+        text = html.unescape(HTML_TAG.sub(" ", HTML_BLOCK.sub(" ", text)))
+    return " ".join(text.split())
+
+
+def expand_note_path(pattern, warnings):
+    """The files one configured path names: a file, a folder or a glob."""
+    if any(ch in pattern for ch in "*?["):
+        matches = sorted(glob.glob(pattern, recursive=True))
+        if not matches:
+            warnings.append(f"no files matched {pattern}; skipped")
+        return matches
+    if os.path.isdir(pattern):
+        found = []
+        for suffix in NOTE_SUFFIXES:
+            found.extend(glob.glob(os.path.join(pattern, f"*{suffix}")))
+        return sorted(found)
+    if os.path.isfile(pattern):
+        return [pattern]
+    warnings.append(f"{pattern} does not exist; skipped")
+    return []
+
+
+def build_from_notes(notes, note_paths, warnings):
+    seen = set()
+    for pattern in note_paths:
+        for path in expand_note_path(pattern, warnings):
+            real = os.path.abspath(path)
+            if real in seen:
+                continue
+            seen.add(real)
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                    text = handle.read()
+            except OSError as exc:
+                warnings.append(f"cannot read {path}: {exc.strerror or exc}")
+                continue
+            notes.append({"source": real, "title": note_title(path, text), "text": note_body(path, text)})
+    notes.sort(key=lambda note: note["source"])
+
+
 def write_index(db_path, repos, notes):
     """Write the rebuilt index atomically: a temp file beside, then replace."""
     folder = os.path.dirname(os.path.abspath(db_path))
@@ -501,7 +572,7 @@ def write_index(db_path, repos, notes):
             conn.execute("INSERT INTO notes VALUES (?, ?, ?, ?)", (note_id, note["source"], note["title"], note["text"]))
             conn.execute(
                 "INSERT INTO items_fts (kind, key, name, body) VALUES ('note', ?, ?, ?)",
-                (str(note_id), note["title"], note["text"]),
+                (note["source"], note["title"], note["text"]),
             )
         conn.commit()
     finally:
@@ -520,6 +591,7 @@ def run_build(settings, settings_dir):
     build_from_radar_lists(repos, settings["index.radar_lists_dir"], warnings, stats, settings["output.file_prefix"])
     build_from_radar_state(repos, settings["index.radar_state_dir"], warnings, stats)
     build_from_catalogue(repos, settings["index.catalog_path"], warnings, stats)
+    build_from_notes(notes, settings["index.note_paths"], warnings)
 
     write_index(settings["index.db_path"], repos, notes)
 
@@ -556,6 +628,8 @@ def print_build_summary(summary, db_path, elapsed, settings):
         print(f"kept lists read: {summary['lists_read']} | state files read: {summary['state_files_read']}")
     if settings["index.catalog_path"]:
         print(f"catalogue entries read: {summary['catalogue_entries']}")
+    if settings["index.note_paths"]:
+        print(f"notes read: {summary['notes']}")
     for warning in summary["warnings"]:
         print(f"warning: {warning}", file=sys.stderr)
 
