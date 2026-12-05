@@ -492,5 +492,70 @@ class RadarIndexTests(IndexScriptCase):
         self.assertEqual(self.dump_index(os.path.join(folder, "index.sqlite"))[0], [])
 
 
+CATALOGUE = {
+    "entries": [
+        {"name": "widget-tool", "repo": "https://github.com/acme/widget-tool", "description": "Catalogue widget tool."},
+        {"name": "thing", "repo": "https://gitlab.com/beta/thing", "description": "Mirrored at https://github.com/beta/thing mirror."},
+        {"name": "dup", "repo": "https://github.com/acme/widget-tool.git", "description": "Duplicate entry."},
+        {"name": "dotted", "repo": "https://github.com/acme/dotted.", "description": "Trailing dot entry."},
+        {"name": "dotted2", "repo": "https://github.com/acme/dotted", "description": "Plain entry."},
+    ]
+}
+
+
+class CatalogueIndexTests(IndexScriptCase):
+    def catalogue_folder(self, entries=None, write_file=True):
+        folder = self.make_folder("gitradar-index-catalogue-")
+        # sibling dirs exist and the state files are valid but empty, so no
+        # other source warns and the catalog's own warning is the only one
+        # under test
+        for name in ("library", "lists", "state"):
+            os.makedirs(os.path.join(folder, name), exist_ok=True)
+        self.write(folder, os.path.join("state", "discoveries.json"), json.dumps({"repos": []}))
+        self.write(folder, os.path.join("state", "cache.json"), json.dumps({"seen": {}}))
+        if write_file:
+            document = {"entries": CATALOGUE["entries"] if entries is None else entries}
+            self.write(folder, "catalog.json", json.dumps(document))
+        return folder
+
+    def row(self, folder, key):
+        conn = sqlite3.connect(os.path.join(folder, "index.sqlite"))
+        try:
+            return conn.execute("SELECT * FROM repos WHERE full_name = ?", (key,)).fetchone()
+        finally:
+            conn.close()
+
+    def test_catalogue_entries_feed_repos_with_descriptions(self):
+        folder = self.catalogue_folder()
+        settings = self.index_settings(folder)
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        row = self.row(folder, "acme/widget-tool")
+        self.assertIsNotNone(row)
+        self.assertEqual(row[2], "Catalogue widget tool.")
+        self.assertEqual(json.loads(row[8]), ["catalog"])
+        # the gitlab repo field is not a key, but the link inside its
+        # description is, so beta/thing is indexed with that description
+        row = self.row(folder, "beta/thing")
+        self.assertIsNotNone(row)
+        self.assertEqual(row[2], "Mirrored at https://github.com/beta/thing mirror.")
+
+    def test_catalogue_duplicates_fold_into_one_record(self):
+        folder = self.catalogue_folder()
+        settings = self.index_settings(folder)
+        self.assertEqual(self.run_index("build", "--settings", settings).returncode, 0)
+        rows = [name for name, *_ in self.dump_index(os.path.join(folder, "index.sqlite"))[0]]
+        # widget-tool twice (.git suffix), dotted twice (trailing dot): both fold
+        self.assertEqual(sorted(rows), ["acme/dotted", "acme/widget-tool", "beta/thing"])
+
+    def test_a_missing_catalog_file_is_warned_about_and_skipped(self):
+        folder = self.catalogue_folder(write_file=False)
+        settings = self.index_settings(folder)
+        proc = self.run_index("build", "--settings", settings)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("warning", proc.stderr)
+        self.assertEqual(self.dump_index(os.path.join(folder, "index.sqlite"))[0], [])
+
+
 if __name__ == "__main__":
     unittest.main()

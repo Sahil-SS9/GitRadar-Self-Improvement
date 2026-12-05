@@ -419,6 +419,52 @@ def build_from_radar_state(repos, state_dir, warnings, stats):
         warnings.append(f"{cache_path} not found; skipped")
 
 
+# ── Catalogue ─────────────────────────────────────────────────────────────
+#
+# The plugin catalogue names its repos in the repo field and, less often,
+# inside docs and description text. The link shape and normalisation are
+# copied from checks/radar_catalog_coverage.py so index keys and the coverage
+# denominator agree by construction: every link anywhere in an entry becomes
+# a record, folded by key, carrying the entry's description.
+
+
+CAT_LINK = re.compile(r"github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
+
+
+def catalogue_key(owner, name):
+    """The coverage checker's own normalisation of one link."""
+    return f"{owner.lower()}/{re.sub(r'.git$', '', name.strip('.')).lower()}"
+
+
+def build_from_catalogue(repos, catalog_path, warnings, stats):
+    if not catalog_path:
+        return
+    if not os.path.isfile(catalog_path):
+        warnings.append("index.catalog_path does not exist; skipped")
+        return
+    data = read_json_file(catalog_path, warnings)
+    if not isinstance(data, dict):
+        return
+    entries = data.get("entries")
+    if not isinstance(entries, list):
+        warnings.append(f"{catalog_path} has no entries list; skipped")
+        return
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        description = entry.get("description")
+        description = description.strip() if isinstance(description, str) else ""
+        keys = set()
+        for value in entry.values():
+            text = value if isinstance(value, str) else json.dumps(value, default=str)
+            for owner, name in CAT_LINK.findall(text):
+                keys.add(catalogue_key(owner, name))
+        for key in sorted(keys):
+            record = repos.setdefault(key, new_repo_record())
+            note_observation(record, SOURCE_CATALOG, description=description)
+        stats["catalogue_entries"] += 1
+
+
 def write_index(db_path, repos, notes):
     """Write the rebuilt index atomically: a temp file beside, then replace."""
     folder = os.path.dirname(os.path.abspath(db_path))
@@ -466,13 +512,14 @@ def write_index(db_path, repos, notes):
 def run_build(settings, settings_dir):
     """Rebuild everything. Returns a summary dict; never writes a partial index."""
     warnings = []
-    stats = {"pages_read": 0, "pages_skipped": 0, "lists_read": 0, "state_files_read": 0}
+    stats = {"pages_read": 0, "pages_skipped": 0, "lists_read": 0, "state_files_read": 0, "catalogue_entries": 0}
     repos = {}
     notes = []
 
     build_from_library(repos, settings["index.library_dir"], warnings, stats)
     build_from_radar_lists(repos, settings["index.radar_lists_dir"], warnings, stats, settings["output.file_prefix"])
     build_from_radar_state(repos, settings["index.radar_state_dir"], warnings, stats)
+    build_from_catalogue(repos, settings["index.catalog_path"], warnings, stats)
 
     write_index(settings["index.db_path"], repos, notes)
 
@@ -485,6 +532,7 @@ def run_build(settings, settings_dir):
         "pages_skipped": stats["pages_skipped"],
         "lists_read": stats["lists_read"],
         "state_files_read": stats["state_files_read"],
+        "catalogue_entries": stats["catalogue_entries"],
         "warnings": warnings,
     }
 
@@ -498,12 +546,16 @@ def print_build_summary(summary, db_path, elapsed, settings):
         parts.append(f"{SOURCE_RADAR_LISTS}: {summary['per_source'][SOURCE_RADAR_LISTS]}")
     if settings["index.radar_state_dir"]:
         parts.append(f"{SOURCE_RADAR_STATE}: {summary['per_source'][SOURCE_RADAR_STATE]}")
+    if settings["index.catalog_path"]:
+        parts.append(f"{SOURCE_CATALOG}: {summary['per_source'][SOURCE_CATALOG]}")
     parts.append(f"notes: {summary['notes']}")
     print(" | ".join(parts))
     if settings["index.library_dir"]:
         print(f"pages read: {summary['pages_read']} | pages without a GitHub repo: {summary['pages_skipped']}")
     if settings["index.radar_lists_dir"]:
         print(f"kept lists read: {summary['lists_read']} | state files read: {summary['state_files_read']}")
+    if settings["index.catalog_path"]:
+        print(f"catalogue entries read: {summary['catalogue_entries']}")
     for warning in summary["warnings"]:
         print(f"warning: {warning}", file=sys.stderr)
 
