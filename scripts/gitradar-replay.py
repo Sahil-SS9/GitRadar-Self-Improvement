@@ -6,19 +6,22 @@
     gitradar-replay.py check FOLDER
 
 A recording holds every HTTP exchange of one run, the GitHub login lookup, and
-every wait, as JSON lines. It never holds a credential, and it fails closed:
+every wait, as JSON lines. A recording is only kept after its safety checks:
 the Authorization header and any token the run was given are masked as it is
 written, only the few response headers a replay can need are kept, and before
 a recording is kept everything in it is scanned again, in the forms a value can
 hide in (JSON strings, JSON inside JSON, percent-encoding, base64 bodies). If
 anything credential-shaped is found, the whole recording is removed, one line
 says so without showing the value, and the command exits 2. The same happens if
-the check itself fails: whatever it could not look at is not kept.
+writing or checking fails, or SIGTERM or SIGHUP arrives during those steps.
+SIGKILL or a power cut cannot be cleaned up from inside the process; do not
+use a recording left behind by such an interruption.
 What the check does not open: base64 text inside a JSON field is not opened
 (GitHub serves file contents that way; nothing the shipped scripts ask for comes
-back like that), and a compressed answer is refused, not decompressed: any
-answer that says it is encoded some way other than identity, or that starts like
-gzip, makes the whole recording be removed.
+back like that). The recorder refuses non-text answers and any answer that
+declares a non-identity encoding; it does not decompress them. An answer must
+be UTF-8 text without ASCII control characters other than tabs and line breaks.
+An absent or empty body is fine.
 Replaying serves the recorded answers with no network, a clock that only moves
 when the run waits, and run ids that repeat, so the same recording gives the
 same output every time. Two programs fed the same recording can then be
@@ -51,10 +54,12 @@ import os
 import re
 import runpy
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import urllib.error
@@ -740,7 +745,54 @@ def _discard(folder):
         shutil.rmtree(folder)
     except OSError:
         pass
-    return "the recording was removed" if not os.path.exists(folder) else f"the recording could NOT be removed: delete {folder} yourself"
+    return "the recording was removed" if not os.path.lexists(folder) else f"the recording could NOT be removed: delete {folder} yourself"
+
+
+class _RecordingStopped(Exception):
+    """A stop signal received while the recording is being written or checked."""
+
+
+def _finish_recording(folder, events, meta, secrets):
+    """Write and check under one cleanup guard; return an error status or None."""
+    previous = {}
+    closing = kept = False
+    phase = "written"
+
+    def stop(signum, _frame):
+        nonlocal closing
+        if not closing and not kept:
+            closing = True  # a second signal must not interrupt disposal
+            raise _RecordingStopped(signal.Signals(signum).name)
+
+    try:
+        try:
+            # Signal handlers are process-wide and only the main thread can set them.
+            if threading.current_thread() is threading.main_thread():
+                for signum in (signal.SIGTERM, signal.SIGHUP):
+                    previous[signum] = signal.signal(signum, stop)
+            write_events(os.path.join(folder, "events.jsonl"), events)
+            with open(os.path.join(folder, "meta.json"), "w", encoding="utf-8") as handle:
+                json.dump(meta, handle, indent=2, sort_keys=True)
+                handle.write("\n")
+            phase = "checked"
+            leaks = scan_for_credentials(folder, sorted(secrets))
+            if not leaks:
+                kept = True
+                return None
+            where = ", ".join(f"{name}: {label} x{count}" for name, label, count in leaks)
+            problem = f"something credential-shaped, or something the check cannot open, was found in the recording ({where})"
+        except _RecordingStopped as stop_error:
+            problem = f"writing or checking was interrupted ({stop_error})"
+        except Exception as error:
+            closing = True
+            problem = f"the recording could not be {phase} ({type(error).__name__})"
+        finally:
+            closing = True
+            disposal = "" if kept else _discard(folder)
+        return _fail(f"RECORD: REFUSED: {problem}; {disposal}")
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
 
 def cmd_record(options, program):
@@ -770,20 +822,9 @@ def cmd_record(options, program):
         "sleeps": {"count": len(sleeps), "seconds": round(sum(sleeps), 3)}, "env_token_present": env_token,
         "masked": redactor.count, "python": sys.version.split()[0],
     }
-    write_events(os.path.join(ns.into, "events.jsonl"), events)
-    with open(os.path.join(ns.into, "meta.json"), "w", encoding="utf-8") as handle:
-        json.dump(meta, handle, indent=2, sort_keys=True)
-        handle.write("\n")
-    try:
-        leaks = scan_for_credentials(ns.into, sorted(redactor.secrets))
-    except Exception as error:  # the check itself broke: what it did not get to look at is not kept; the error's text could hold the value
-        return _fail(f"RECORD: REFUSED: the recording could not be checked ({type(error).__name__}); {_discard(ns.into)}")
-    except BaseException:  # an interrupt part-way through the check
-        _discard(ns.into)
-        raise
-    if leaks:
-        where = ", ".join(f"{name}: {label} x{count}" for name, label, count in leaks)
-        return _fail(f"RECORD: REFUSED: something credential-shaped, or something the check cannot open, was found in the recording ({where}); {_discard(ns.into)}")
+    refusal = _finish_recording(ns.into, events, meta, redactor.secrets)
+    if refusal is not None:
+        return refusal
     calls = meta["calls"]
     print(f"RECORDED: {calls['total']} calls ({calls['search']} search, {calls['core']} core, {calls['trending']} trending, "
           f"{calls['other']} other), {len(sleeps)} waits ({meta['sleeps']['seconds']}s), {redactor.count} values masked, "
@@ -871,8 +912,8 @@ CREDENTIAL_SHAPES = [
     ("a bearer value", re.compile(r"(?i)\bbearer\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{16,}")),
 ]
 GIVEN_LABEL = "a value this run was given"
-UNOPENED_LABEL = "an answer this check cannot open (compressed, or in an encoding other than identity)"
-GZIP_MAGIC = b"\x1f\x8b"
+UNOPENED_LABEL = "an answer this check cannot open (non-text body or a non-identity encoding)"
+NON_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 MAX_NESTING = 12  # JSON inside JSON inside JSON...; deeper than this is still scanned, as plain text
 
 
@@ -940,8 +981,7 @@ def _folder_texts(folder):
 
 
 def _answers_not_opened(folder):
-    """How many recorded answers the check cannot look inside: one that says it is encoded in any way other than
-    identity, or whose bytes start like gzip whatever it says. They are stored as bytes, never decompressed."""
+    """Count answers with a non-identity encoding or a non-text body. Never decompress."""
     path = os.path.join(folder, "events.jsonl")
     if not os.path.isfile(path):
         return 0
@@ -956,11 +996,11 @@ def _answers_not_opened(folder):
             continue
         said = any(isinstance(pair, (list, tuple)) and len(pair) == 2 and str(pair[0]).lower() == "content-encoding"
                    and str(pair[1]).strip().lower() not in ("", "identity") for pair in answer.get("headers") or [])
-        try:
-            starts = (unpack_body(answer) or b"")[:2] == GZIP_MAGIC
-        except (ValueError, TypeError, AttributeError):
-            starts = False
-        count += said or starts
+        body = answer.get("body")
+        # pack_body uses the base64 field when raw bytes are not valid UTF-8.
+        # Some binary payloads still decode as UTF-8; reject their control characters too.
+        non_text = "body_b64" in answer or (body is not None and (not isinstance(body, str) or NON_TEXT.search(body) is not None))
+        count += said or non_text
     return count
 
 

@@ -203,7 +203,7 @@ class RecordFailsClosedWhenItsOwnCheckBreaks(Leaky):
         self.assertEqual(code, 2, shown)
         self.assertFalse(os.path.exists(self.recording), "nothing is left behind, not even events.jsonl")
         self.assertNotIn("Traceback", shown)
-        self.assertNotIn(GH, shown)
+        self.assertFalse(GH in shown, "the refusal exposed the test value")
         refused = [line for line in shown_err.splitlines() if "REFUSED" in line]
         self.assertEqual(len(refused), 1, shown)
         return refused[0]
@@ -331,7 +331,9 @@ class WhatTheCheckDoesNotOpenIsWrittenDown(unittest.TestCase):
     def test_the_limits_are_in_the_text_of_the_tool(self):
         text = " ".join(load_replay().__doc__.split())
         self.assertIn("base64 text inside a JSON field is not opened", text)
-        self.assertIn("a compressed answer is refused", text)
+        self.assertIn("refuses non-text answers", text)
+        self.assertIn("declares a non-identity encoding", text)
+        self.assertIn("SIGKILL or a power cut cannot be cleaned up", text)
 
     ASKS = re.compile(r"(?i)accept-encoding|/contents/|/readme\b|git/blobs")
 
@@ -472,7 +474,10 @@ class ScanTests(unittest.TestCase):
             "a key": {GH: 1},
         }.items():
             with self.subTest(case=name):
-                self.assertEqual(self.labels(dict(event, t="http")), ["a GitHub token"])
+                expected = ["a GitHub token"]
+                if name == "base64 body":
+                    expected.append(self.m.UNOPENED_LABEL)
+                self.assertEqual(self.labels(dict(event, t="http")), expected)
 
     ESCAPED = "\\u0067hp_" + "InventedTokenForTests0123456789abcdef"  # the file holds backslash-u-0067: JSON for "g"
 
