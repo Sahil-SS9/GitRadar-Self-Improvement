@@ -77,6 +77,12 @@ if "--raw" in flags:
         print("raw connection: connected")
     except OSError as e:
         print("raw connection: blocked:", e)
+if "--resolve" in flags:
+    try:
+        socket.getaddrinfo("localhost", 80)
+        print("name lookup: resolved")
+    except OSError as e:
+        print("name lookup: blocked:", e)
 print("end", stamp(), "monotonic moved", round(time.monotonic() - t0, 3))
 sys.exit(3)
 '''
@@ -352,6 +358,16 @@ class ReplayTests(Workspace):
         self.assertEqual(done.returncode, 1)
         self.assertIn("RuntimeError: the sample program failed", done.stderr)
 
+    def test_a_replay_never_resolves_a_name_even_one_the_recording_resolved(self):
+        """Name lookups are blocked in a replay by the guard itself, not only by the offline namespace."""
+        with self.server() as base:
+            live = self.record(base, "--resolve")
+        self.assertIn("name lookup: resolved", live.stdout, "the recorded run must have looked the name up for real")
+        again = self.replay("--resolve")
+        self.assertEqual(again.returncode, 3, again.stderr)
+        self.assertIn("name lookup: blocked: replay: network access is blocked while replaying", again.stdout)
+        self.assertNotIn("name lookup: resolved", again.stdout)
+
     def test_a_replay_leaves_the_environment_it_found_untouched(self):
         self.made()
         before = dict(os.environ)
@@ -435,6 +451,9 @@ class HashSeedTests(Workspace):
 
 
 class NetworkGuardTests(unittest.TestCase):
+    """The guard blocks every way out with one message. The names used here resolve when the guard is
+    absent: an unresolvable name would raise OSError either way and could not tell the guard from DNS."""
+
     def setUp(self):
         self.m = load_replay()
 
@@ -444,14 +463,26 @@ class NetworkGuardTests(unittest.TestCase):
         listener.listen(1)
         self.addCleanup(listener.close)
         port = listener.getsockname()[1]
+        client = socket.socket()
+        self.addCleanup(client.close)
         with self.m.NetworkGuard():
-            with self.assertRaises(OSError) as a:
-                socket.create_connection(("127.0.0.1", port), timeout=1)
-            with self.assertRaises(OSError):
-                socket.getaddrinfo("example.invalid", 443)
-            with self.assertRaises(OSError):
-                socket.socket().connect(("127.0.0.1", port))
-        self.assertIn("replay", str(a.exception))
+            for call in (lambda: socket.create_connection(("127.0.0.1", port), timeout=1),
+                         lambda: socket.getaddrinfo("localhost", 80),
+                         lambda: client.connect(("127.0.0.1", port)),
+                         lambda: client.connect_ex(("127.0.0.1", port))):
+                with self.assertRaises(OSError) as raised:
+                    call()
+                self.assertIn("network access is blocked while replaying", str(raised.exception))
+
+    def test_each_of_the_four_ways_out_is_replaced_while_the_guard_is_on(self):
+        """create_connection calls getaddrinfo itself, so it stays blocked even without its own hook;
+        a behaviour test cannot tell the difference. The guard's rule is stronger than that: each of
+        the four ways out is replaced, so the removal of any one of them is visible here."""
+        saved = (socket.getaddrinfo, socket.create_connection, socket.socket.connect, socket.socket.connect_ex)
+        with self.m.NetworkGuard():
+            current = (socket.getaddrinfo, socket.create_connection, socket.socket.connect, socket.socket.connect_ex)
+            for name, before, now in zip(("getaddrinfo", "create_connection", "connect", "connect_ex"), saved, current):
+                self.assertIsNot(now, before, f"the guard left {name} as it found it")
 
     def test_everything_works_again_afterwards_even_after_an_error(self):
         listener = socket.socket()
