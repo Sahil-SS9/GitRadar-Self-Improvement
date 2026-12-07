@@ -292,6 +292,7 @@ CREATE TABLE IF NOT EXISTS found (
     raw_sha256 TEXT NOT NULL,
     source TEXT NOT NULL,
     phrase TEXT NOT NULL,
+    withdrawn INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (raw_sha256, source, phrase)
 );
 CREATE TABLE IF NOT EXISTS coverage (
@@ -325,6 +326,9 @@ def open_store(path):
     conn.row_factory = sqlite3.Row
     conn.isolation_level = None  # explicit transactions, so a reservation is one step
     conn.executescript(SCHEMA)
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(found)")}
+    if "withdrawn" not in columns:  # a file written before withdrawal existed
+        conn.execute("ALTER TABLE found ADD COLUMN withdrawn INTEGER NOT NULL DEFAULT 0")
     return conn
 
 
@@ -337,7 +341,8 @@ def write_evidence(conn, source, records, now):
         link = {"source": source, "link": record["link"],
                 "author_key": record["author_key"], "published_at": record["published_at"]}
         # Which phrase found it, so one idea's counts never include another's.
-        conn.execute("INSERT OR IGNORE INTO found (raw_sha256, source, phrase) VALUES (?, ?, ?)",
+        conn.execute("INSERT INTO found (raw_sha256, source, phrase) VALUES (?, ?, ?)"
+                     " ON CONFLICT(raw_sha256, source, phrase) DO UPDATE SET withdrawn = 0",
                      (key, source, record.get("phrase", "")))
         row = conn.execute("SELECT links FROM evidence WHERE raw_sha256 = ?", (key,)).fetchone()
         if row is None:
@@ -359,6 +364,25 @@ def write_evidence(conn, source, records, now):
                 (json.dumps(links), stamp, key),
             )
     return written
+
+
+def withdraw_missing(conn, source, phrase, window, present):
+    """Mark what this phrase found inside the window but a complete answer no longer holds.
+
+    ``present`` is the set of hashes the complete answer returned. Returns how
+    many posts were newly withdrawn.
+    """
+    newly = 0
+    rows = conn.execute(
+        "SELECT f.raw_sha256 FROM found f JOIN evidence e ON e.raw_sha256 = f.raw_sha256"
+        " WHERE f.source = ? AND f.phrase = ? AND f.withdrawn = 0 AND substr(e.published_at, 1, 10) >= ?",
+        (source, phrase, window["start"])).fetchall()
+    for row in rows:
+        if row["raw_sha256"] not in present:
+            conn.execute("UPDATE found SET withdrawn = 1 WHERE raw_sha256 = ? AND source = ? AND phrase = ?",
+                         (row["raw_sha256"], source, phrase))
+            newly += 1
+    return newly
 
 
 def people_count(conn):
@@ -647,6 +671,12 @@ def _in_window(record, window):
 
 # ── The check ─────────────────────────────────────────────────────────────
 
+def _complete(fetched):
+    """True when the answer holds every match: nothing cut by the page, nothing unreadable."""
+    return (fetched.matched is not None and not fetched.unreadable and not fetched.note
+            and fetched.matched <= len(fetched.records))
+
+
 def _fetch_one(source, phrase, window, token, per_phrase, spend, throttle=None):
     """Fetch one phrase, trying again once when the answer never arrived.
 
@@ -708,7 +738,7 @@ def run_check(settings, phrases, now, conn, token, throttle=None):
     summary["window"] = window
     for source in enabled:
         info = {"state": STATE_OK, "reason": REASON_NONE, "rows": 0, "people": 0,
-                "requests": 0, "skipped_window": 0, "stale": 0, "capped": 0, "phrases": {}}
+                "requests": 0, "skipped_window": 0, "stale": 0, "capped": 0, "withdrawn": 0, "phrases": {}}
 
         def spend(info=info):
             """Reserve one request for this source, or say which budget is spent."""
@@ -743,6 +773,9 @@ def run_check(settings, phrases, now, conn, token, throttle=None):
                 info["capped"] += max(0, fetched.matched - len(records) - unreadable)
             if state in (STATE_OK, STATE_PARTIAL):
                 write_evidence(conn, source, inside, now)
+            if state == STATE_OK and _complete(fetched):
+                info["withdrawn"] += withdraw_missing(conn, source, phrase, window,
+                                                      {digest(record["raw"]) for record in records})
             info["skipped_window"] += dropped
             row_count, people = _counts(conn, source, window, [phrase])
             stale = 1 if state in (STATE_REFUSED, STATE_FAILED) and row_count else 0
@@ -779,7 +812,7 @@ def _counts(conn, source, window, phrases):
     seen = conn.execute(
         "SELECT DISTINCT e.raw_sha256, e.published_at, e.links FROM evidence e"
         " JOIN found f ON f.raw_sha256 = e.raw_sha256"
-        f" WHERE f.source = ? AND f.phrase IN ({marks})", [source, *phrases])
+        f" WHERE f.source = ? AND f.withdrawn = 0 AND f.phrase IN ({marks})", [source, *phrases])
     for row in seen:
         if row["published_at"][:10] < window["start"]:
             continue
@@ -819,6 +852,8 @@ def print_summary(summary):
             print(f"{name}: failed ({info['reason']}) - nothing was read")
         if info.get("stale"):
             print(f"  showing last good evidence: {info['rows']} posts, {info['people']} people")
+        if info.get("withdrawn"):
+            print(f"  {info['withdrawn']} withdrawn since the last check (gone from a complete answer; not counted)")
         if info.get("capped"):
             print(f"  {info['capped']} more matched and were not read (first page of {PER_PAGE} per phrase)")
         if info.get("skipped_window"):
