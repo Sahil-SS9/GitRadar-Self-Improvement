@@ -35,7 +35,9 @@ DRY_RUN=1 prints one line and stops, like the rest of the family.
 
 import hashlib
 import http.client
+import calendar
 import collections
+import html
 import importlib.util
 import json
 import os
@@ -55,7 +57,9 @@ _INDEX_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-index.py")
 
 SOURCE_ISSUES = "github_issues"
 SOURCE_DISCUSSIONS = "github_discussions"
-SOURCE_ORDER = (SOURCE_ISSUES, SOURCE_DISCUSSIONS)
+SOURCE_HN = "hacker_news"
+SOURCE_ORDER = (SOURCE_ISSUES, SOURCE_DISCUSSIONS, SOURCE_HN)
+POOL_OF = {SOURCE_ISSUES: "github", SOURCE_DISCUSSIONS: "github", SOURCE_HN: "hacker_news"}
 
 STATE_OK = "ok"
 STATE_PARTIAL = "partial"
@@ -80,7 +84,10 @@ REASON_SOME_FAILED = "some_phrases_failed"
 REASON_BUDGET = "budget_spent"
 REASON_SOME_SKIPPED = "some_phrases_skipped"
 
-API_HOSTS = frozenset({"api.github.com"})
+API_HOSTS = frozenset({"api.github.com", "hn.algolia.com"})
+GITHUB_HOST = "api.github.com"
+HN_URL = "https://hn.algolia.com/api/v1/search_by_date"
+HN_ITEM = "https://news.ycombinator.com/item?id="
 SEARCH_URL = "https://api.github.com/search/issues"
 GRAPHQL_URL = "https://api.github.com/graphql"
 
@@ -242,10 +249,12 @@ def settings_from(radar, settings_path=None):
         "per_phrase": settings["demand.requests.per_phrase"],
         "per_check": settings["demand.requests.per_check"],
         "per_day": settings["demand.requests.per_day"],
+        "hn_per_day": settings["demand.requests.hn_per_day"],
         "share_with_radar": settings["demand.radar_shares_budget"],
         "sources": {
             SOURCE_ISSUES: settings["demand.sources.github_issues"],
             SOURCE_DISCUSSIONS: settings["demand.sources.github_discussions"],
+            SOURCE_HN: settings["demand.sources.hacker_news"],
         },
     }
 
@@ -256,7 +265,7 @@ def enabled_sources(settings):
     return [name for name in SOURCE_ORDER if settings["sources"].get(name)]
 
 
-def _record(author, link, published_at, text, phrase):
+def _record(author, link, published_at, text, phrase, prefix="gh"):
     raw = redact(text)
     truncated = len(raw) > MAX_TEXT_CHARS
     if truncated:
@@ -265,7 +274,7 @@ def _record(author, link, published_at, text, phrase):
         "phrase": phrase,
         "link": link,
         "published_at": published_at or "",
-        "author_key": f"gh:{author}" if author else "unknown",
+        "author_key": f"{prefix}:{author}" if author else "unknown",
         "text": normalise(raw),
         "raw": raw,
         "truncated": truncated,
@@ -605,9 +614,13 @@ def _reason_for(error, source):
 def request_body(url, token, payload=None):
     """Fetch one bounded answer. Raises _Refused for a refusal, DemandError otherwise."""
     check_url(url)
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "GitRadar/1.0"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    if urllib.parse.urlsplit(url).hostname == GITHUB_HOST:
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "GitRadar/1.0"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+    else:
+        # Hacker News gets no login, ever: the GitHub token never leaves GitHub.
+        headers = {"Accept": "application/json", "User-Agent": "GitRadar/1.0"}
     data = None
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
@@ -640,6 +653,8 @@ def request_body(url, token, payload=None):
 
 
 def _source_of(url):
+    if urllib.parse.urlsplit(url).hostname != GITHUB_HOST:
+        return SOURCE_HN
     return SOURCE_DISCUSSIONS if url == GRAPHQL_URL else SOURCE_ISSUES
 
 
@@ -713,7 +728,41 @@ def fetch_discussions(phrase, window, token):
     return Fetched(records, unreadable, REASON_NONE, matched if isinstance(matched, int) else None)
 
 
-FETCHERS = {SOURCE_ISSUES: fetch_issues, SOURCE_DISCUSSIONS: fetch_discussions}
+_SCRIPTS = re.compile(r"<(script|style)\b.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+_TAGS = re.compile(r"<[^>]*>")
+
+
+def _plain(markup):
+    """Hacker News sends HTML. Keep the words: no tags, no scripts, entities decoded."""
+    if not isinstance(markup, str):
+        return ""
+    return html.unescape(_TAGS.sub(" ", _SCRIPTS.sub(" ", markup)))
+
+
+def fetch_hn(phrase, window, token):
+    """One Algolia search of Hacker News stories and comments. No login is sent."""
+    start = calendar.timegm(datetime.strptime(window["start"], "%Y-%m-%d").timetuple())
+    url = (HN_URL + "?query=" + urllib.parse.quote(search_terms(phrase), safe="")
+           + "&tags=" + urllib.parse.quote("(story,comment)", safe="")
+           + "&numericFilters=" + urllib.parse.quote(f"created_at_i>{start}", safe="")
+           + f"&hitsPerPage={PER_PAGE}")
+    payload = _decode(request_body(url, None))
+    hits = payload.get("hits") if isinstance(payload, dict) else None
+    if not isinstance(hits, list):
+        raise _Refused(STATE_FAILED, REASON_BAD_PAYLOAD)
+    records, unreadable = [], 0
+    for hit in hits:
+        if not isinstance(hit, dict) or not hit.get("objectID") or not hit.get("created_at"):
+            unreadable += 1
+            continue
+        author = hit.get("author") if isinstance(hit.get("author"), str) else None
+        text = "\n".join(_plain(hit.get(key)) for key in ("title", "story_text", "comment_text"))
+        records.append(_record(author, HN_ITEM + str(hit["objectID"]), hit["created_at"], text, phrase, "hn"))
+    matched = payload.get("nbHits")
+    return Fetched(records, unreadable, REASON_NONE, matched if isinstance(matched, int) else None)
+
+
+FETCHERS = {SOURCE_ISSUES: fetch_issues, SOURCE_DISCUSSIONS: fetch_discussions, SOURCE_HN: fetch_hn}
 
 
 def _in_window(record, window):
@@ -795,7 +844,9 @@ def run_check(settings, phrases, now, conn, token, throttle=None):
             """Reserve one request for this source, or say which budget is spent."""
             if settings["per_check"] and info["requests"] >= settings["per_check"]:
                 return "per_check"
-            if not reserve(conn, day, 1, settings["per_day"], shared=settings.get("share_with_radar", False)):
+            pool = POOL_OF[source]
+            if not reserve(conn, day, 1, settings["hn_per_day"] if source == SOURCE_HN else settings["per_day"],
+                           pool=pool, shared=settings.get("share_with_radar", False) and pool == POOL_GITHUB):
                 return "per_day"
             info["requests"] += 1
             summary["requests"] += 1

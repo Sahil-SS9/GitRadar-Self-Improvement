@@ -260,11 +260,14 @@ SETTING_SPECS = {
     "demand.requests.per_phrase": Setting(_is_count, 2, "a whole number, 0 or more"),
     "demand.requests.per_check": Setting(_is_count, 6, "a whole number, 0 or more"),
     "demand.requests.per_day": Setting(_is_count, 40, "a whole number, 0 or more"),
+    # Hacker News has its own daily pool, so a busy GitHub day cannot use it up.
+    "demand.requests.hn_per_day": Setting(_is_count, 40, "a whole number, 0 or more"),
     # Off: the radar writes nothing to the demand file. On: it notes each search it
     # makes there, and the demand check counts them against the same day's cap.
     "demand.radar_shares_budget": Setting(_is_flag, False, "true or false"),
     "demand.sources.github_issues": Setting(_is_flag, False, "true or false"),
     "demand.sources.github_discussions": Setting(_is_flag, False, "true or false"),
+    "demand.sources.hacker_news": Setting(_is_flag, False, "true or false"),
 }
 
 # A value here may be a pasted secret or hold credentials, so it is never echoed back.

@@ -131,12 +131,14 @@
     "requests": {
       "per_phrase": 2,
       "per_check": 6,
-      "per_day": 40
+      "per_day": 40,
+      "hn_per_day": 40
     },
     "radar_shares_budget": false,
     "sources": {
       "github_issues": false,
-      "github_discussions": false
+      "github_discussions": false,
+      "hacker_news": false
     }
   }
 }

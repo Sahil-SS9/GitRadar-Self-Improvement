@@ -64,6 +64,12 @@ def good_discussions():
         "createdAt": "2026-11-02T10:00:00Z", "author": {"login": "cy"}, "body": "wanted"}]}}})
 
 
+def good_hn(n=1, author="pg", text="Ask HN: anyone built this?", created="2026-11-03T09:30:00.000Z"):
+    return page({"nbHits": n, "hits": [{
+        "objectID": str(1000 + i), "author": author, "created_at": created, "title": text,
+        "story_text": None, "comment_text": None, "_tags": ["story"]} for i in range(n)]})
+
+
 def refusal(code, headers=None, body=b"{}"):
     return urllib.error.HTTPError("https://api.github.com/x", code, "reason",
                                   headers or {}, io.BytesIO(body))
@@ -78,18 +84,21 @@ class CommandCase(unittest.TestCase):
         self.module = load_module("demand_cmd", DEMAND, argv=["probe"], testcase=self)
         self.write_settings(issues=True, discussions=False)
 
-    def write_settings(self, issues, discussions, per_phrase=2, per_day=40):
+    def write_settings(self, issues, discussions, per_phrase=2, per_day=40, hn=False, hn_per_day=40):
         with open(self.settings_path, "w", encoding="utf-8") as handle:
             json.dump({"demand": {
                 "db_path": self.db, "window_days": 365,
-                "requests": {"per_phrase": per_phrase, "per_check": 6, "per_day": per_day},
-                "sources": {"github_issues": issues, "github_discussions": discussions}}}, handle)
+                "requests": {"per_phrase": per_phrase, "per_check": 6, "per_day": per_day, "hn_per_day": hn_per_day},
+                "sources": {"github_issues": issues, "github_discussions": discussions,
+                            "hacker_news": hn}}}, handle)
 
     def command(self, replies, idea="agent memory store", at=None, extra=(), sleeps=None):
         """Run the check command. Returns (exit code, stdout, stderr, requests)."""
         requests = []
+        self.sent_headers = []
 
         def opener(request, timeout=None, context=None):
+            self.sent_headers.append({k.lower(): v for k, v in request.header_items()})
             data = getattr(request, "data", None)
             requests.append((request.full_url, json.loads(data) if data else None))
             reply = replies[min(len(requests), len(replies)) - 1]
