@@ -1460,6 +1460,10 @@ def repo_row(db_path, key):
     conn.row_factory = sqlite3.Row
     try:
         row = conn.execute("SELECT * FROM repos WHERE full_name = ?", (key.lower(),)).fetchone()
+    except sqlite3.OperationalError:
+        # An index file that was never built has no tables. The live half does
+        # not need one, so a missing table means "we hold nothing", not a crash.
+        return None
     finally:
         conn.close()
     if row is None:
