@@ -418,6 +418,34 @@ def reserve(conn, day, count, per_day):
         raise
 
 
+RETENTION_GRACE_DAYS = 30
+
+
+def prune(conn, now, window_days):
+    """Drop what is older than the window plus 30 days, all or nothing.
+
+    Evidence is judged by its post's date (the day it was first seen, when the
+    post carries none), with its found rows; coverage by the day its window
+    ended; budget by its day. Returns how many posts were removed.
+    """
+    cutoff = (now - timedelta(days=window_days + RETENTION_GRACE_DAYS)).strftime("%Y-%m-%d")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        old = "(CASE WHEN published_at = '' THEN first_seen ELSE published_at END)"
+        gone = [row["raw_sha256"] for row in conn.execute(
+            f"SELECT raw_sha256 FROM evidence WHERE substr({old}, 1, 10) < ?", (cutoff,))]
+        for key in gone:
+            conn.execute("DELETE FROM found WHERE raw_sha256 = ?", (key,))
+            conn.execute("DELETE FROM evidence WHERE raw_sha256 = ?", (key,))
+        conn.execute("DELETE FROM coverage WHERE window_end < ?", (cutoff,))
+        conn.execute("DELETE FROM budget WHERE day < ?", (cutoff,))
+        conn.execute("COMMIT")
+        return len(gone)
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+
 # ── Requests ──────────────────────────────────────────────────────────────
 
 def check_url(url):
@@ -723,6 +751,7 @@ def run_check(settings, phrases, now, conn, token, throttle=None):
         info["rows"], info["people"] = _counts(conn, source, window, phrases)
         info["stale"] = 1 if info["state"] in (STATE_REFUSED, STATE_FAILED) and info["rows"] else 0
         summary["sources"][source] = info
+    summary["pruned"] = prune(conn, now, settings["window_days"])
     return summary
 
 
@@ -787,6 +816,9 @@ def print_summary(summary):
             print(f"{skip['source']}: skipped '{skip['phrase']}' - stopped after a rate limit")
         else:
             print(f"{skip['source']}: skipped '{skip['phrase']}' - the {skip['why']} budget is spent")
+    if summary.get("pruned"):
+        print(f"Pruned {summary['pruned']} stored post{'s' if summary['pruned'] != 1 else ''}"
+              " older than the window plus 30 days")
     print(f"Requests made: {summary['requests']}")
 
 
