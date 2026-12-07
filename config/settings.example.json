@@ -133,6 +133,7 @@
       "per_check": 6,
       "per_day": 40
     },
+    "radar_shares_budget": false,
     "sources": {
       "github_issues": false,
       "github_discussions": false

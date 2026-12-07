@@ -242,6 +242,7 @@ def settings_from(radar, settings_path=None):
         "per_phrase": settings["demand.requests.per_phrase"],
         "per_check": settings["demand.requests.per_check"],
         "per_day": settings["demand.requests.per_day"],
+        "share_with_radar": settings["demand.radar_shares_budget"],
         "sources": {
             SOURCE_ISSUES: settings["demand.sources.github_issues"],
             SOURCE_DISCUSSIONS: settings["demand.sources.github_discussions"],
@@ -314,6 +315,7 @@ CREATE TABLE IF NOT EXISTS budget (
     day TEXT NOT NULL,
     pool TEXT NOT NULL DEFAULT 'github',
     used INTEGER NOT NULL DEFAULT 0,
+    radar_used INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, pool)
 );
 """
@@ -354,6 +356,8 @@ def open_store(path):
     _migrate_budget(path)
     conn.executescript(SCHEMA)
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(found)")}
+    if "radar_used" not in {row["name"] for row in conn.execute("PRAGMA table_info(budget)")}:
+        conn.execute("ALTER TABLE budget ADD COLUMN radar_used INTEGER NOT NULL DEFAULT 0")
     if "withdrawn" not in columns:  # a file written before withdrawal existed
         conn.execute("ALTER TABLE found ADD COLUMN withdrawn INTEGER NOT NULL DEFAULT 0")
     return conn
@@ -448,14 +452,18 @@ def record_coverage(conn, source, phrase, window, state, reason, requests, rows,
     )
 
 
-def reserve(conn, day, count, per_day, pool=POOL_GITHUB):
-    """Take ``count`` from the day's budget in ``pool``, or say no. One transaction, no race."""
+def reserve(conn, day, count, per_day, pool=POOL_GITHUB, shared=False):
+    """Take ``count`` from the day's budget in ``pool``, or say no. One transaction, no race.
+
+    With ``shared`` the searches the radar noted for the day count against the
+    same cap (the radar itself is never refused).
+    """
     if per_day <= 0:  # 0 means no cap
         return True
     conn.execute("BEGIN IMMEDIATE")
     try:
-        row = conn.execute("SELECT used FROM budget WHERE day = ? AND pool = ?", (day, pool)).fetchone()
-        used = row["used"] if row else 0
+        row = conn.execute("SELECT used, radar_used FROM budget WHERE day = ? AND pool = ?", (day, pool)).fetchone()
+        used = (row["used"] + (row["radar_used"] if shared else 0)) if row else 0
         if used + count > per_day:
             conn.execute("COMMIT")
             return False
@@ -468,6 +476,22 @@ def reserve(conn, day, count, per_day, pool=POOL_GITHUB):
     except Exception:
         conn.execute("ROLLBACK")
         raise
+
+
+def note_radar_search(path, now=None):
+    """Called by the radar for each search it makes, when sharing is on.
+
+    Counts it in the day's github pool and never refuses: the radar is not
+    held back, the checks are. Any failure is swallowed by the caller.
+    """
+    now = now or datetime.now(timezone.utc)
+    conn = open_store(path)
+    try:
+        conn.execute("INSERT INTO budget (day, pool, used, radar_used) VALUES (?, ?, 0, 1)"
+                     " ON CONFLICT(day, pool) DO UPDATE SET radar_used = radar_used + 1",
+                     (now.strftime("%Y-%m-%d"), POOL_GITHUB))
+    finally:
+        conn.close()
 
 
 RETENTION_GRACE_DAYS = 30
@@ -771,7 +795,7 @@ def run_check(settings, phrases, now, conn, token, throttle=None):
             """Reserve one request for this source, or say which budget is spent."""
             if settings["per_check"] and info["requests"] >= settings["per_check"]:
                 return "per_check"
-            if not reserve(conn, day, 1, settings["per_day"]):
+            if not reserve(conn, day, 1, settings["per_day"], shared=settings.get("share_with_radar", False)):
                 return "per_day"
             info["requests"] += 1
             summary["requests"] += 1

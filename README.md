@@ -209,6 +209,7 @@ The file is checked before the run does anything. An unknown key (the message su
 | `demand.requests.per_phrase` | `2` | The most requests one phrase may spend in one source, counted before each request. Two allows one retry when an answer never arrives. |
 | `demand.requests.per_check` | `6` | The most requests one check may spend per source, counted before each request. |
 | `demand.requests.per_day` | `40` | The most requests a day may spend across every demand check, held in the evidence file so two checks cannot both spend the last one. `0` means no cap. |
+| `demand.radar_shares_budget` | `false` | Off: the radar writes nothing to the demand file. On: the radar notes each GitHub search it makes there, and a demand check counts them against the same `per_day` cap, so a heavy check day cannot starve the scheduled run. The radar itself is never held back. |
 | `demand.sources.github_issues` | `false` | Switches on GitHub issues as a demand source: who opened an issue asking for this, with a dated link. |
 | `demand.sources.github_discussions` | `false` | Switches on GitHub discussions as a demand source. Needs a login that may search discussions; if it may not, the source reports `not permitted` and stays off. |
 

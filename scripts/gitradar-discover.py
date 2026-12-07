@@ -260,6 +260,9 @@ SETTING_SPECS = {
     "demand.requests.per_phrase": Setting(_is_count, 2, "a whole number, 0 or more"),
     "demand.requests.per_check": Setting(_is_count, 6, "a whole number, 0 or more"),
     "demand.requests.per_day": Setting(_is_count, 40, "a whole number, 0 or more"),
+    # Off: the radar writes nothing to the demand file. On: it notes each search it
+    # makes there, and the demand check counts them against the same day's cap.
+    "demand.radar_shares_budget": Setting(_is_flag, False, "true or false"),
     "demand.sources.github_issues": Setting(_is_flag, False, "true or false"),
     "demand.sources.github_discussions": Setting(_is_flag, False, "true or false"),
 }
@@ -1154,6 +1157,26 @@ def _refusal_outcome(error):
     return ACQ_FORBIDDEN
 
 
+_demand_module = None
+
+
+def note_demand_search():
+    """Tell the demand file one radar search was made, when sharing is on. Never raises."""
+    global _demand_module
+    if not (SETTINGS.get("demand.radar_shares_budget") and SETTINGS.get("demand.db_path")):
+        return
+    try:
+        if _demand_module is None:
+            import importlib.util
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gitradar-demand.py")
+            spec = importlib.util.spec_from_file_location("gitradar_demand_for_radar", path)
+            _demand_module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(_demand_module)
+        _demand_module.note_radar_search(SETTINGS["demand.db_path"])
+    except Exception:
+        pass  # a broken demand file must never break or slow a radar run
+
+
 def github_search(query, sort="stars", order="desc", per_page=100, page=1):
     if search_budget_reached():
         print(f"SEARCH BUDGET: cap of {SEARCH_CAP} searches reached; not searching: {query}",
@@ -1171,6 +1194,7 @@ def github_search(query, sort="stars", order="desc", per_page=100, page=1):
         "per_page": per_page, "page": page
     })
     url = f"https://api.github.com/search/repositories?{params}"
+    note_demand_search()
     wait_for_rate_limit()  # throttle to 30 req/min
     req = urllib.request.Request(url)
     req.add_header("Authorization", f"Bearer {token}")
