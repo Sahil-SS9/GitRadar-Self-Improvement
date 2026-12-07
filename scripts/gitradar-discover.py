@@ -97,6 +97,11 @@ def _is_count(value):
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _is_demand_window(value):
+    # Fixed by the approved design, not tuned: the one window is 365 days.
+    return value == 365 and isinstance(value, int) and not isinstance(value, bool)
+
+
 def _is_score(value):
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 100
 
@@ -250,7 +255,7 @@ SETTING_SPECS = {
     # ── Stage 4a: who is asking ──
     # Off, and inert, until demand.db_path is set and a source is switched on.
     "demand.db_path": Setting(_is_text, None, "a file path", True),
-    "demand.window_days": Setting(_is_count, 365, "a whole number, 0 or more"),
+    "demand.window_days": Setting(_is_demand_window, 365, "365 (the window is fixed, not tuned)"),
     # Requests are counted before they are made: per phrase, per check, per day.
     "demand.requests.per_phrase": Setting(_is_count, 2, "a whole number, 0 or more"),
     "demand.requests.per_check": Setting(_is_count, 6, "a whole number, 0 or more"),

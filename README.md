@@ -205,7 +205,7 @@ The file is checked before the run does anything. An unknown key (the message su
 | `index.catalog_path` | not set | The plugin catalogue JSON file that the index reads. |
 | `index.note_paths` | no paths by default: see `config/settings.example.json` for the shape | Files, folders or glob patterns of idea notes that the index reads. Relative paths and `~` resolve from the settings file's folder, like every other path setting. |
 | `demand.db_path` | not set | Where the demand evidence (one SQLite file: what people asked for, its coverage and the day's budget) is written. The demand sources stay off until this is set. |
-| `demand.window_days` | `365` | How far back a demand search looks. A row dated before the window is dropped, and the count of rows dropped is reported. |
+| `demand.window_days` | `365` | How far back a demand search looks. Fixed: any value other than 365 is refused by name. A row dated before the window is dropped, and the count of rows dropped is reported. |
 | `demand.requests.per_phrase` | `2` | The most requests one phrase may spend in one source, counted before each request. Two allows one retry when an answer never arrives. |
 | `demand.requests.per_check` | `6` | The most requests one check may spend per source, counted before each request. |
 | `demand.requests.per_day` | `40` | The most requests a day may spend across every demand check, held in the evidence file so two checks cannot both spend the last one. `0` means no cap. |

@@ -55,9 +55,17 @@ class DemandDefaultsTests(DemandSettingsCase):
         module = self.load("--settings", path)
         self.assertIsNone(module.SETTINGS["demand.db_path"])
 
-    def test_the_window_is_a_whole_number_of_days(self):
-        path = self.write_settings({"demand": {"window_days": 90}})
-        self.assertEqual(self.load("--settings", path).SETTINGS["demand.window_days"], 90)
+    def test_the_window_is_fixed_at_365_days(self):
+        path = self.write_settings({"demand": {"window_days": 365}})
+        self.assertEqual(self.load("--settings", path).SETTINGS["demand.window_days"], 365)
+
+    def test_any_other_window_is_refused_by_name(self):
+        for value in (90, 0, 366, "365", True):
+            with self.subTest(value=value):
+                code, message = self.refused(self.write_settings({"demand": {"window_days": value}}))
+                self.assertEqual(code, 2)
+                self.assertIn("demand.window_days", message)
+                self.assertIn("365", message)
 
 
 class DemandValidationTests(DemandSettingsCase):
