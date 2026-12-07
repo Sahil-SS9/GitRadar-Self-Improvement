@@ -215,6 +215,8 @@ The file is checked before the run does anything. An unknown key (the message su
 | `demand.sources.github_discussions` | `false` | Switches on GitHub discussions as a demand source. Needs a login that may search discussions; if it may not, the source reports `not permitted` and stays off. |
 | `demand.sources.hacker_news` | `false` | Switches on Hacker News (stories and comments, through Algolia) as a demand source: one search per phrase, first page of 20, inside the 365-day window. No login is sent to it. |
 
+With `demand.db_path` set and at least one demand source on, `idea-check` ends with a **Who's asking** section (and a `whos_asking` key in `--json`): per source its honest state (ok, partial, refused, failed), the dated, linked posts it holds for the idea's phrases (ten shown, the rest counted), and the distinct people across sources. A name on two sources counts as two people. Inside a radar quiet window the section says it was skipped; a demand failure is shown in the answer and never changes what the idea check found. With everything off the answer is byte for byte what it was.
+
 Words that describe your own projects belong in this file, not in the script: the defaults for the scoring words are short and generic.
 
 ## Output Format

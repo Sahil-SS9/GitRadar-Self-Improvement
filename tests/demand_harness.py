@@ -66,7 +66,7 @@ def good_discussions():
 
 def good_hn(n=1, author="pg", text="Ask HN: anyone built this?", created="2026-11-03T09:30:00.000Z"):
     return page({"nbHits": n, "hits": [{
-        "objectID": str(1000 + i), "author": author, "created_at": created, "title": text,
+        "objectID": str(1000 + i), "author": author, "created_at": created, "title": f"{text} {i}" if n > 1 else text,
         "story_text": None, "comment_text": None, "_tags": ["story"]} for i in range(n)]})
 
 

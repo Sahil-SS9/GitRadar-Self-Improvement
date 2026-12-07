@@ -930,6 +930,45 @@ def _counts(conn, source, window, phrases):
 
 # ── Printing ──────────────────────────────────────────────────────────────
 
+def source_lines(name, info):
+    """The lines that say what one source found, or why it did not. One wording, two printers."""
+    lines = []
+    state = info["state"]
+    if state == STATE_OK and info["rows"] == 0:
+        lines.append(f"{name}: ok - no matches in the window")
+    elif state == STATE_OK:
+        lines.append(f"{name}: ok - {info['rows']} posts, {info['people']} people")
+    elif state == STATE_PARTIAL:
+        lines.append(f"{name}: partial ({info['reason']}) - {info['rows']} posts, {info['people']} people")
+        for item in info.get("bad", []):
+            lines.append(f"  '{item['phrase']}': {item['state']} ({item['reason']})")
+    elif info["reason"] == REASON_NOT_PERMITTED:
+        lines.append(f"{name}: not permitted - this login cannot search discussions; nothing was read")
+    elif state == STATE_REFUSED:
+        lines.append(f"{name}: refused ({info['reason']}) - nothing was read")
+    else:
+        lines.append(f"{name}: failed ({info['reason']}) - nothing was read")
+    if info.get("stale"):
+        lines.append(f"  showing last good evidence: {info['rows']} posts, {info['people']} people")
+    if info.get("withdrawn"):
+        lines.append(f"  {info['withdrawn']} withdrawn since the last check (gone from a complete answer; not counted)")
+    if info.get("capped"):
+        lines.append(f"  {info['capped']} more matched and were not read (first page of {PER_PAGE} per phrase)")
+    if info.get("skipped_window"):
+        lines.append(f"  {info['skipped_window']} posts were outside the window and not counted")
+    return lines
+
+
+def skip_lines(summary):
+    lines = []
+    for skip in summary["skipped"]:
+        if skip["why"] == REASON_NO_QUOTA:
+            lines.append(f"{skip['source']}: skipped '{skip['phrase']}' - stopped after a rate limit")
+        else:
+            lines.append(f"{skip['source']}: skipped '{skip['phrase']}' - the {skip['why']} budget is spent")
+    return lines
+
+
 def print_summary(summary):
     window = summary.get("window") or {}
     if window:
@@ -937,38 +976,114 @@ def print_summary(summary):
     if not summary["sources"]:
         print("No source is switched on.")
     for name, info in summary["sources"].items():
-        state = info["state"]
-        if state == STATE_OK and info["rows"] == 0:
-            print(f"{name}: ok - no matches in the window")
-        elif state == STATE_OK:
-            print(f"{name}: ok - {info['rows']} posts, {info['people']} people")
-        elif state == STATE_PARTIAL:
-            print(f"{name}: partial ({info['reason']}) - {info['rows']} posts, {info['people']} people")
-            for item in info.get("bad", []):
-                print(f"  '{item['phrase']}': {item['state']} ({item['reason']})")
-        elif info["reason"] == REASON_NOT_PERMITTED:
-            print(f"{name}: not permitted - this login cannot search discussions; nothing was read")
-        elif state == STATE_REFUSED:
-            print(f"{name}: refused ({info['reason']}) - nothing was read")
-        else:
-            print(f"{name}: failed ({info['reason']}) - nothing was read")
-        if info.get("stale"):
-            print(f"  showing last good evidence: {info['rows']} posts, {info['people']} people")
-        if info.get("withdrawn"):
-            print(f"  {info['withdrawn']} withdrawn since the last check (gone from a complete answer; not counted)")
-        if info.get("capped"):
-            print(f"  {info['capped']} more matched and were not read (first page of {PER_PAGE} per phrase)")
-        if info.get("skipped_window"):
-            print(f"  {info['skipped_window']} posts were outside the window and not counted")
-    for skip in summary["skipped"]:
-        if skip["why"] == REASON_NO_QUOTA:
-            print(f"{skip['source']}: skipped '{skip['phrase']}' - stopped after a rate limit")
-        else:
-            print(f"{skip['source']}: skipped '{skip['phrase']}' - the {skip['why']} budget is spent")
+        for line in source_lines(name, info):
+            print(line)
+    for line in skip_lines(summary):
+        print(line)
     if summary.get("pruned"):
         print(f"Pruned {summary['pruned']} stored post{'s' if summary['pruned'] != 1 else ''}"
               " older than the window plus 30 days")
     print(f"Requests made: {summary['requests']}")
+
+
+# ── Who's asking, inside the idea check ───────────────────────────────────
+
+SHOWN_ROWS = 10
+SNIPPET_CHARS = 160
+
+
+def _evidence(conn, source, window, phrases):
+    """What this source holds for ``phrases`` inside the window, newest first. Withdrawn posts are not here."""
+    phrases = list(phrases)
+    if not phrases:
+        return []
+    marks = ",".join("?" for _ in phrases)
+    rows = conn.execute(
+        "SELECT DISTINCT e.raw_sha256, e.published_at, e.text, e.links FROM evidence e"
+        " JOIN found f ON f.raw_sha256 = e.raw_sha256"
+        f" WHERE f.source = ? AND f.withdrawn = 0 AND f.phrase IN ({marks})", [source, *phrases])
+    found = []
+    for row in rows:
+        if row["published_at"][:10] < window["start"]:
+            continue
+        for link in json.loads(row["links"]):
+            if link.get("source") == source:
+                found.append({"link": link["link"], "published_at": link.get("published_at") or row["published_at"],
+                              "author_key": link.get("author_key") or "unknown",
+                              "snippet": row["text"][:SNIPPET_CHARS]})
+    found.sort(key=lambda item: (item["published_at"], item["link"]), reverse=True)
+    return found
+
+
+def whos_asking(radar, idea, now, wait=False, sleeper=None):
+    """The idea check's one call into this script. None when no source is switched on.
+
+    Asks every switched-on source for the idea's phrases inside the budgets,
+    then reports, per source, its honest state and the dated, linked posts it
+    holds, plus the distinct people across sources (source-qualified, so the
+    same name on two sources is two people). A failure here is reported in the
+    answer and never raised: it cannot change what the idea check found.
+    """
+    settings = settings_from(radar)
+    phrases = phrases_from_idea(idea)
+    if not settings["db_path"] or not enabled_sources(settings) or not phrases:
+        return None
+    quiet = busy_window(now)
+    if quiet is not None:
+        ends = quiet[1].strftime("%H:%M")
+        if not wait:
+            return {"state": "skipped",
+                    "reason": f"busy window until {ends} UTC; the radar is running and nothing was asked"}
+        (sleeper or time.sleep)(max(1, int((quiet[1] - now).total_seconds())))
+        now = quiet[1]
+    try:
+        token = radar.gh_auth_token() if hasattr(radar, "gh_auth_token") else os.environ.get("GITHUB_TOKEN", "")
+        conn = open_store(settings["db_path"])
+        try:
+            summary = run_check(settings, phrases, now, conn, token, getattr(radar, "wait_for_rate_limit", None))
+            window = summary["window"]
+            people = set()
+            sources = {}
+            for name, info in summary["sources"].items():
+                items = _evidence(conn, name, window, phrases)
+                people.update(item["author_key"] for item in items if item["author_key"] != "unknown")
+                info["items"] = items[:SHOWN_ROWS]
+                info["hidden"] = max(0, len(items) - SHOWN_ROWS)
+                sources[name] = info
+        finally:
+            conn.close()
+    except (DemandError, sqlite3.Error, OSError) as exc:
+        return {"state": "unavailable", "reason": f"{type(exc).__name__}: {exc}"}
+    return {"state": "answered", "window": window, "people": len(people), "requests": summary["requests"],
+            "sources": sources, "skipped": summary["skipped"], "pruned": summary.get("pruned", 0)}
+
+
+def _quoted(text):
+    """Source text as one quoted line: nothing in it can open a link, a tag, a heading or code."""
+    cleaned = "".join(" " if ch in "[]<>`|\\" else ch for ch in text).replace('"', "'")
+    return '"' + _WHITESPACE.sub(" ", cleaned).strip() + '"'
+
+
+def render_whos_asking(asking):
+    """Markdown lines for the idea check's answer. Quoted text is data and stays one line."""
+    lines = ["", "## Who's asking"]
+    if asking["state"] == "skipped":
+        lines.append(f"- skipped: {asking['reason']}")
+        return lines
+    if asking["state"] == "unavailable":
+        lines.append(f"- who's asking is unavailable: {asking['reason']}")
+        return lines
+    window = asking["window"]
+    lines.append(f"Window {window['start']} to {window['end']} UTC; {asking['people']} distinct people across sources.")
+    for name, info in asking["sources"].items():
+        lines.extend(f"- {line}" if not line.startswith("  ") else line for line in source_lines(name, info))
+        for item in info["items"]:
+            lines.append(f"  - {item['published_at'][:10]} {item['author_key']} [{item['link']}] {_quoted(item['snippet'])}")
+        if info["hidden"]:
+            lines.append(f"  - {info['hidden']} more not shown")
+    for line in skip_lines({"skipped": asking["skipped"]}):
+        lines.append(f"- {line}")
+    return lines
 
 
 def _idea_from(argv):

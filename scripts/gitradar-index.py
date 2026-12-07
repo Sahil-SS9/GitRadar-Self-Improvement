@@ -1476,6 +1476,26 @@ def repo_row(db_path, key):
             "sources": row["sources"], "stars": row["stars"]}
 
 
+_DEMAND_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-demand.py")
+
+
+def whos_asking_hook(radar, idea, now, wait):
+    """The idea check's one call into the demand script, and its markdown.
+
+    Returns (answer part or None, markdown lines). With no demand source on the
+    script is never loaded and both are empty, so the answer is what it was.
+    """
+    settings = radar.SETTINGS
+    if not settings.get("demand.db_path") or not any(
+            value for key, value in settings.items() if key.startswith("demand.sources.")):
+        return None, []
+    spec = importlib.util.spec_from_file_location("gitradar_demand_for_index", _DEMAND_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    asking = module.whos_asking(radar, idea, now, wait)
+    return asking, (module.render_whos_asking(asking) if asking is not None else [])
+
+
 def run_mark(radar, name, mark, note):
     """Record one mark through the existing outcome recorder."""
     event = radar.record_outcome(name, MARK_TO_STATE[mark], note=note, source="idea-check")
@@ -1567,7 +1587,11 @@ def main(argv):
                                 lambda name, at: label_one(name, at, token),
                                 lookup=lambda key: repo_row(db_path, key),
                                 clock=lambda: datetime.now(timezone.utc))
-        print(render_json(answer) if options["json"] else render_markdown(answer))
+        asking, asking_lines = whos_asking_hook(radar, options["idea"], datetime.now(timezone.utc), options["wait"])
+        if asking is not None:
+            answer["whos_asking"] = asking
+        print(render_json(answer) if options["json"] else "\n".join([render_markdown(answer), *asking_lines]).rstrip("\n")
+              if asking_lines else render_markdown(answer))
         return 0
     try:
         rows = run_search(db_path, options["query"], options["limit"])
