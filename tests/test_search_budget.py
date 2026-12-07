@@ -116,6 +116,32 @@ class CollectorBudgetTests(SettingsCase):
         self.assertEqual(opener.calls, 1)
 
 
+class LaneOrderTests(SettingsCase):
+    def test_a_budget_spent_on_the_original_lanes_leaves_the_new_lanes_nothing(self):
+        """The original lanes come first, so a small budget cannot starve them."""
+        settings = self.write_settings({
+            "search": {"cap_per_run": 1},
+            "lanes": {"match": {"enabled": True, "terms": ["acme"], "star_floor": 5}},
+        })
+        module = self.load("--settings", settings, name="budget_order")
+        opener = one_page()
+        # The real search runs: the cap lives inside it, so stubbing it would
+        # remove the very thing this test is about.
+        with mock.patch.object(module, "gh_auth_token", return_value="tok"), \
+             mock.patch.object(module, "wait_for_rate_limit"), \
+             mock.patch.object(module.urllib.request, "urlopen", side_effect=opener), \
+             mock.patch.object(module, "scrape_all_trending", return_value=[]), \
+             mock.patch.object(module, "enrich_trending_metadata", side_effect=lambda repos: list(repos)), \
+             contextlib.redirect_stderr(io.StringIO()):
+            repos, extra = module.collect_daily([
+                {"q": "stars:>100", "sort": "stars", "order": "desc"},
+                {"q": "language:go stars:>50", "sort": "stars", "order": "desc"},
+            ])
+
+        self.assertEqual(opener.calls, 1, "more than one search reached the network")
+        self.assertEqual(extra["match"]["searches"], 0, "the new lane searched after the budget was spent")
+
+
 class CappedRunReportTests(SettingsCase):
     def test_a_capped_run_says_so_in_its_stats_its_record_and_its_post(self):
         settings = self.write_settings({"search": {"cap_per_run": 1}, "output": {"stdout_format": "text"}})

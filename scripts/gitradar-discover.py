@@ -2250,6 +2250,52 @@ def collect_matching(seen, discovered):
     return rows, info
 
 
+# ── Small new repo lane ─────────────────────────────────────────────
+#
+# Recent repositories on configured topics, below the normal star floor. The
+# lane is capped by search count, not by result count, because a search is the
+# scarce thing: the wider lanes must never be crowded out by this one.
+
+def collect_small_new(seen, discovered):
+    """Run the small new repo lane. Returns (rows to list, what happened)."""
+    if not SMALL_NEW_ENABLED:
+        return [], {"enabled": False}
+    info = {"enabled": True, "topics": len(SMALL_NEW_TOPICS), "searches": 0,
+            "found": 0, "listed": 0, "skipped": 0, "duplicates": 0}
+    cutoff = (datetime.now(timezone.utc)
+              - timedelta(days=SMALL_NEW_CREATED_DAYS)).strftime("%Y-%m-%d")
+    info["cutoff"] = cutoff
+    rows = []
+    for topic in SMALL_NEW_TOPICS:
+        if info["searches"] >= SMALL_NEW_MAX_SEARCHES or search_budget_reached():
+            break
+        query = f"topic:{topic} created:>{cutoff} stars:>{SMALL_NEW_STAR_FLOOR}"
+        info["searches"] += 1
+        items, _total = github_search(query)
+        for item in items:
+            name = item.get("full_name", "")
+            if not name:
+                continue
+            info["found"] += 1
+            created = (item.get("created_at") or "")[:10]
+            if not created or created < cutoff:
+                # The search engine will answer a stale row; the lane will not
+                # list one. A repo with no creation date cannot be shown to be new.
+                info["skipped"] += 1
+                continue
+            if name in discovered:
+                info["duplicates"] += 1
+                continue
+            row = extract_repo(item)
+            row["source"] = "small_new"
+            row["matched_topic"] = topic
+            discovered.add(name)
+            seen.add(name)
+            rows.append(row)
+    info["listed"] = len(rows)
+    return rows, info
+
+
 def collect_daily(queries):
     """
     Daily mode: dedup against cache. Trending is a primary source.
@@ -2315,6 +2361,8 @@ def collect_daily(queries):
     # lanes, so a search budget spent on those can never starve them.
     match_rows, match_info = collect_matching(seen, discovered)
     all_repos.extend(match_rows)
+    small_new_rows, small_new_info = collect_small_new(seen, discovered)
+    all_repos.extend(small_new_rows)
     catalogue_rows, catalogue_info = collect_catalogue(seen)
     all_repos.extend(catalogue_rows)
 
@@ -2328,13 +2376,16 @@ def collect_daily(queries):
 
     cache_stats = {
         "total": len(seen),
-        "new_api": len(all_repos) - trending_new - len(match_rows) - len(catalogue_rows),
+        "new_api": (len(all_repos) - trending_new - len(match_rows)
+                    - len(small_new_rows) - len(catalogue_rows)),
         "new_trending": trending_new,
         "refreshed": trending_new,
         "new_catalogue": len(catalogue_rows),
         "catalogue": catalogue_info,
         "new_match": len(match_rows),
         "match": match_info,
+        "new_small_new": len(small_new_rows),
+        "small_new": small_new_info,
     }
     print(f"DAILY: {len(all_repos)} total ({len(all_repos)-trending_new-len(match_rows)-len(catalogue_rows)} API, "
           f"{trending_new} trending, {len(match_rows)} matched, {len(catalogue_rows)} catalogue), "
@@ -2427,6 +2478,8 @@ def collect_weekly(queries):
     # budget spent on those can never starve them.
     match_rows, match_info = collect_matching(seen, discovered)
     all_repos.extend(match_rows)
+    small_new_rows, small_new_info = collect_small_new(seen, discovered)
+    all_repos.extend(small_new_rows)
     catalogue_rows, catalogue_info = collect_catalogue(seen)
     all_repos.extend(catalogue_rows)
 
@@ -2463,6 +2516,8 @@ def collect_weekly(queries):
         "catalogue": catalogue_info,
         "new_match": len(match_rows),
         "match": match_info,
+        "new_small_new": len(small_new_rows),
+        "small_new": small_new_info,
         "deferred": recheck.get("deferred", 0) if recheck.get("enabled") else 0,
         "recheck": {
             "enabled": bool(recheck.get("enabled")),
@@ -2802,6 +2857,7 @@ def build_text_summary(repos, stats, extra_stats, filter_reasons=None):
             f"    From trending: {extra_stats.get('new_trending', 0)}",
             f"    From catalogue: {extra_stats.get('new_catalogue', 0)}",
             f"    From matching: {extra_stats.get('new_match', 0)}",
+            f"    From small new repos: {extra_stats.get('new_small_new', 0)}",
             f"  Tracked in cache: {cache_stats()['total']} (TTL={CACHE_TTL_DAYS}d)",
             "",
         ])
