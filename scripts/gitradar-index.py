@@ -42,6 +42,10 @@ import sqlite3
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
 
 SCRIPT_NAME = os.path.basename(__file__)
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1053,6 +1057,200 @@ def print_search_results(rows):
         print(f"{number}. [{kind}] {key}: {snippet}")
 
 
+# ── Idea check ────────────────────────────────────────────────────────────
+
+# The radar's own quiet windows, in UTC minutes: a live search would compete
+# with a scheduled run, so it is skipped inside them and the answer says so.
+BUSY_WINDOWS = ((4 * 60 + 25, 5 * 60 + 45), (6 * 60 + 10, 6 * 60 + 45), (9 * 60 + 35, 9 * 60 + 50))
+LIVE_SEARCH_CAP = 5
+QUIET_DAYS = 90
+NOTE_KIND = "note"
+REPO_KIND = "repo"
+
+
+def busy_window(now):
+    """(start, end) of the quiet window ``now`` falls in, or None."""
+    minutes = now.hour * 60 + now.minute
+    for start, end in BUSY_WINDOWS:
+        if start <= minutes < end:
+            day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            return (day + timedelta(minutes=start), day + timedelta(minutes=end))
+    return None
+
+
+def live_queries(idea, cap=LIVE_SEARCH_CAP):
+    """The searches a check may make: quoted parts, else comma parts, else the idea."""
+    raw = (idea or "").strip()
+    quoted = re.findall(r"\"([^\"]+)\"|\u201c([^\u201d]+)\u201d", raw)
+    if quoted:
+        parts = [a or b for a, b in quoted]
+    elif "," in raw:
+        parts = raw.split(",")
+    else:
+        parts = [raw]
+    queries = []
+    for part in parts:
+        query = " ".join(part.split())
+        if query and query not in queries:
+            queries.append(query)
+    return queries[:cap]
+
+
+def _parse_instant(text):
+    try:
+        moment = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def label_one(full_name, now, token, fetch=None):
+    """One core call: what this repo is doing now. Never guesses 'active'."""
+    fetch = fetch or _fetch_repo
+    answer = fetch(full_name, token)
+    if answer.get("state") in ("gone", "unchecked"):
+        return answer
+    if answer.get("archived"):
+        return {"state": "archived", "detail": "archived on GitHub"}
+    moved = answer.get("full_name") or ""
+    if moved and moved.lower() != full_name.lower():
+        return {"state": f"renamed to {moved}", "detail": "the old name redirects"}
+    pushed = _parse_instant(answer.get("pushed_at"))
+    if pushed is None:
+        return {"state": "unchecked", "detail": "no push date in the answer"}
+    days = (now - pushed).days
+    if days >= QUIET_DAYS:
+        return {"state": f"quiet {days} days", "detail": f"last push {pushed.date().isoformat()}"}
+    return {"state": "active", "detail": f"last push {pushed.date().isoformat()}"}
+
+
+def _fetch_repo(full_name, token):
+    url = f"https://api.github.com/repos/{full_name}"
+    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
+                                                   "User-Agent": "GitRadar/1.0"})
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            payload = json.loads(answer.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        if error.code in (404, 451):
+            return {"state": "gone", "detail": f"GitHub says {error.code}"}
+        return {"state": "unchecked", "detail": f"GitHub says {error.code}"}
+    except Exception as error:  # a lookup that did not happen is not a live repo
+        return {"state": "unchecked", "detail": type(error).__name__}
+    if not isinstance(payload, dict):
+        return {"state": "unchecked", "detail": "the answer was not an object"}
+    payload["state"] = "ok"
+    return payload
+
+
+def assemble(idea, repos, notes, labels, searched, live_state, live_detail=""):
+    """The four parts, every row linked to its source."""
+    exists, dead, ours = [], [], []
+    for repo in repos:
+        name = repo["full_name"]
+        label = labels.get(name) or {"state": "unchecked", "detail": "not looked up"}
+        row = {
+            "full_name": name,
+            "link": f"https://github.com/{name}",
+            "description": repo.get("description") or "",
+            "sources": repo.get("sources") or "",
+            "stars": repo.get("stars"),
+            "state": label["state"],
+            "detail": label.get("detail", ""),
+        }
+        if label["state"] == "active":
+            exists.append(row)
+        else:
+            dead.append(row)
+        if "library" in row["sources"]:
+            ours.append({"full_name": name, "link": row["link"], "sources": row["sources"]})
+    note_rows = [{"kind": note.get("kind", "note"), "key": note.get("key", ""),
+                  "name": note.get("name", "")} for note in notes]
+    return {
+        "idea": idea,
+        "live": {"state": live_state, "detail": live_detail},
+        "parts": {
+            "exists": exists,
+            "dead": dead,
+            "already_ours": {"repos": ours, "notes": note_rows},
+            "gap": {"searched": searched, "live_search": live_state,
+                    "detail": live_detail,
+                    "found": {"exists": len(exists), "dead": len(dead)}},
+        },
+    }
+
+
+def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, sleeper=None):
+    """Search the index and, when the clock allows, GitHub; label every row."""
+    sleeper = sleeper or time.sleep
+    live_state, live_detail, live_rows = "ok", "", []
+    window = busy_window(now)
+    queries = live_queries(idea)
+    if window is not None:
+        if not wait:
+            live_state = "skipped"
+            live_detail = (f"busy window {window[0].strftime('%H:%M')}-{window[1].strftime('%H:%M')} UTC;"
+                           " no live search was made")
+        else:
+            sleeper(max(1, int((window[1] - now).total_seconds())))
+    if live_state == "ok":
+        for query in queries:
+            for found in searcher(query) or []:
+                live_rows.append(found)
+    known = {row["full_name"] for row in index_rows}
+    merged = list(index_rows)
+    for row in live_rows:
+        if row["full_name"] not in known:
+            known.add(row["full_name"])
+            merged.append(row)
+    labels = {row["full_name"]: labeller(row["full_name"]) for row in merged}
+    return assemble(idea, merged, note_rows, labels,
+                    {"index": len(index_rows), "live": len(live_rows)}, live_state, live_detail)
+
+
+def render_json(answer):
+    return json.dumps(answer, indent=2, sort_keys=True)
+
+
+def _row_line(row):
+    text = f"- [{row['full_name']}]({row['link']}) - {row['state']}"
+    if row.get("description"):
+        text += f" - {row['description']}"
+    return text
+
+
+def render_markdown(answer):
+    parts = answer["parts"]
+    lines = [f"# Idea check: {answer['idea']}", ""]
+
+    def section(title, rows, empty="nothing"):
+        lines.append(f"## {title}")
+        lines.extend([_row_line(row) for row in rows] or [f"- {empty}"])
+        lines.append("")
+
+    section("Exists", parts["exists"], "no live repo already does this")
+    section("Dead", parts["dead"], "no dead repo found")
+    ours = parts["already_ours"]
+    lines.append("## Already ours")
+    lines.extend([f"- [{row['full_name']}]({row['link']}) - library page" for row in ours["repos"]]
+                 or ["- no library page covers this"])
+    lines.extend([f"- note: {note['name'] or note['key']}" for note in ours["notes"]]
+                 or ["- no idea note covers this"])
+    lines.append("")
+    gap = parts["gap"]
+    lines.append("## Evidence for the gap")
+    lines.append(f"- index rows searched: {gap['searched']['index']}")
+    lines.append(f"- live search: {gap['live_search']}")
+    if gap.get("detail"):
+        lines.append(f"  - {gap['detail']}")
+    lines.append(f"- live rows found: {gap['searched']['live']}")
+    lines.append(f"- found: exists {gap['found']['exists']}, dead {gap['found']['dead']}")
+    lines.append("")
+    return "\n".join(lines)
+
+
 # ── Command line ──────────────────────────────────────────────────────────
 
 
@@ -1119,7 +1317,35 @@ def parse_args(args):
         if state is not None and state not in MARK_STATES:
             raise IndexToolError(f"unknown state {state!r}; expected one of {', '.join(MARK_STATES)}")
         return "marks", {"state": state, "json": as_json}, settings_path
+    if command == "idea-check":
+        if not rest:
+            raise IndexToolError("idea-check needs the idea, in words")
+        return "idea-check", {"idea": " ".join(rest), "limit": limit, "json": as_json,
+                              "wait": "--wait" in args}, settings_path
     raise IndexToolError(f"unknown command {command!r}; run with --help")
+
+
+def idea_rows(db_path, query, limit):
+    """The index rows for an idea: repos with what they hold, and notes."""
+    if not os.path.exists(db_path):
+        raise IndexToolError(f"no index at {db_path}; run the build command first")
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        hits = conn.execute(RANK_SQL, (fts_escape(query), limit)).fetchall()
+        repos, notes = [], []
+        for kind, key, name, _snippet, _rank in hits:
+            if kind == REPO_KIND:
+                row = conn.execute("SELECT * FROM repos WHERE full_name = ?", (key,)).fetchone()
+                if row is None:
+                    continue
+                repos.append({"full_name": row["full_name"], "description": row["description"],
+                              "sources": row["sources"], "stars": row["stars"]})
+            else:
+                notes.append({"kind": kind, "key": key, "name": name})
+        return repos, notes
+    finally:
+        conn.close()
 
 
 def run_mark(radar, name, mark, note):
@@ -1188,6 +1414,29 @@ def main(argv):
         started = time.monotonic()
         summary = run_build(settings, settings_dir)
         print_build_summary(summary, db_path, time.monotonic() - started, settings)
+        return 0
+    if command == "idea-check":
+        try:
+            repos, notes = idea_rows(db_path, options["idea"], options["limit"])
+        except IndexToolError as exc:
+            print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
+            return 2
+        now = datetime.now(timezone.utc)
+        token = radar.gh_auth_token() if hasattr(radar, "gh_auth_token") else ""
+
+        def searcher(query):
+            found, _total = radar.github_search(query, sort="stars", per_page=10)
+            rows = []
+            for item in found or []:
+                name = item.get("full_name") or item.get("fullName") or ""
+                if name:
+                    rows.append({"full_name": name, "description": item.get("description") or "",
+                                 "sources": "live search", "stars": item.get("stars")})
+            return rows
+
+        answer = run_idea_check(options["idea"], now, options["wait"], repos, notes, searcher,
+                                lambda name: label_one(name, now, token))
+        print(render_json(answer) if options["json"] else render_markdown(answer))
         return 0
     try:
         rows = run_search(db_path, options["query"], options["limit"])

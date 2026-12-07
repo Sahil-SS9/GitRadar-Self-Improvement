@@ -337,10 +337,16 @@ Default threshold: 75. Range: 25-500.
 ```bash
 python3 scripts/gitradar-index.py build --settings config/settings.example.json
 python3 scripts/gitradar-index.py search "session replay" --settings config/settings.example.json
+python3 scripts/gitradar-index.py idea-check "a local memory store for agents" --settings config/settings.example.json
+python3 scripts/gitradar-index.py mark acme/tool useful --note "the proxy we wanted" --settings config/settings.example.json
+python3 scripts/gitradar-index.py marks --settings config/settings.example.json
 ```
 
 - **build** rebuilds the whole index from the configured sources. The same inputs always give the same file, and the new file replaces the old one atomically. A source that is missing or unreadable is reported as a warning and skipped; the build still finishes.
 - **search** ranks matches with SQLite FTS5. A repo whose name holds the words ranks above one that only mentions them, and notes are returned alongside repos. `-n N` limits the results (10).
+- **idea-check** answers four parts for one idea, every item linked: what exists and is live, what is dead (gone, archived, renamed, or quiet 90+ days), what we already hold, and the evidence for the gap. The live search is capped at five searches per check; inside the radar's busy windows it is skipped and the answer says so, and `--wait` waits for the window to end instead. Every repo shown costs one core call, so a dead repo is never shown as live. `--json` gives the same answer as JSON.
+- **mark** records what a repo was worth: `useful`, `not-useful` (recorded as irrelevant) or `tried`, through the radar's outcome recorder, so marks and its other outcomes live in one file. `--note` keeps a line of why. Marking needs no index.
+- **marks** lists the marks newest first with the recorder's summary; `--state` filters and `--json` gives the same data machine-readable.
 
 One record per repo, keyed by the lower-cased owner/name: description, topics, stars, language, first and last seen, the sources that know it, and its library pages. Duplicate pages fold into one record listing every page. Each idea note is one record, searchable side by side. The index is built from local files only: no network calls and no model calls.
 
