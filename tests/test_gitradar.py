@@ -39,6 +39,9 @@ STATE_PATH_NAMES = (
     "ATTEMPT_FILE",
     # Added with the dated-folder layout and the mode-owned files.
     "CACHE_STATS_FILE",
+    # Added with Stage 1's catalogue lane.
+    "CATALOGUE_CACHE_FILE",
+    "CATALOGUE_KNOWN_FILE",
     "OUTPUT_DIR",
     "OUTPUT_TODAY",
     "HTML_FILE",

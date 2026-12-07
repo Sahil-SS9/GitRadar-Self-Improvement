@@ -111,6 +111,11 @@ def _is_word_list(value):
     )
 
 
+def _is_flag(value):
+    """A switch is true or false, never the string "true" or the number 1."""
+    return isinstance(value, bool)
+
+
 SCORING_ENGINES = ("stack", "keywords")
 
 
@@ -193,6 +198,38 @@ SETTING_SPECS = {
     "scoring.reasons.tool": Setting(
         _is_text, "High-score repo: evaluate for adoption before installing.", "a non-empty string"
     ),
+    # ── Stage 1: the four lanes, the search cap and the two run rules ──
+    # Every switch here is neutral by default: a Stage 0 settings file says
+    # nothing about them and therefore keeps its exact behaviour.
+    "lanes.catalogue.enabled": Setting(_is_flag, False, "true or false"),
+    "lanes.catalogue.url": Setting(
+        _is_https_base_url,
+        "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json",
+        "an https URL without credentials",
+    ),
+    # An operator that already caches the catalogue can point at the file
+    # instead; it is read like a download and never written.
+    "lanes.catalogue.file": Setting(_is_text, None, "a file path", True),
+    "lanes.catalogue.max_bytes": Setting(_is_count, 8_000_000, "a whole number, 0 or more"),
+    "lanes.catalogue.timeout": Setting(_is_count, 20, "a whole number, 0 or more"),
+    "lanes.match.enabled": Setting(_is_flag, False, "true or false"),
+    "lanes.match.terms": Setting(
+        _is_word_list, [], "a list of distinct lowercase words (no blanks)"
+    ),
+    "lanes.match.star_floor": Setting(_is_count, 5, "a whole number, 0 or more"),
+    "lanes.small_new.enabled": Setting(_is_flag, False, "true or false"),
+    "lanes.small_new.topics": Setting(
+        _is_word_list, [], "a list of distinct lowercase words (no blanks)"
+    ),
+    "lanes.small_new.star_floor": Setting(_is_count, 5, "a whole number, 0 or more"),
+    "lanes.small_new.max_searches": Setting(_is_count, 2, "a whole number, 0 or more"),
+    "lanes.small_new.created_days": Setting(_is_count, 30, "a whole number, 0 or more"),
+    # 0 means no cap. A number is the most searches one run may spend.
+    "search.cap_per_run": Setting(_is_count, 0, "a whole number, 0 or more"),
+    # Off: a refused search still leaves an ordinary-looking post and exit 0.
+    "runs.honest_partial": Setting(_is_flag, False, "true or false"),
+    # On, as the public tool behaved before Stage 0.
+    "runs.stop_after_refusal": Setting(_is_flag, True, "true or false"),
 }
 
 # A value here may be a pasted secret or hold credentials, so it is never echoed back.
@@ -321,6 +358,24 @@ CLASSIFY_REASON_TOOLING = SETTINGS["scoring.reasons.tooling"]
 CLASSIFY_REASON_PRODUCT = SETTINGS["scoring.reasons.product"]
 CLASSIFY_REASON_TOOL = SETTINGS["scoring.reasons.tool"]
 
+# Stage 1 lanes and run rules. Nothing here acts unless its switch is on.
+SEARCH_CAP = SETTINGS["search.cap_per_run"]
+CATALOGUE_ENABLED = SETTINGS["lanes.catalogue.enabled"]
+CATALOGUE_URL = SETTINGS["lanes.catalogue.url"]
+CATALOGUE_FILE = SETTINGS["lanes.catalogue.file"]
+CATALOGUE_MAX_BYTES = SETTINGS["lanes.catalogue.max_bytes"]
+CATALOGUE_TIMEOUT = SETTINGS["lanes.catalogue.timeout"]
+MATCH_ENABLED = SETTINGS["lanes.match.enabled"]
+MATCH_TERMS = list(SETTINGS["lanes.match.terms"])
+MATCH_STAR_FLOOR = SETTINGS["lanes.match.star_floor"]
+SMALL_NEW_ENABLED = SETTINGS["lanes.small_new.enabled"]
+SMALL_NEW_TOPICS = list(SETTINGS["lanes.small_new.topics"])
+SMALL_NEW_STAR_FLOOR = SETTINGS["lanes.small_new.star_floor"]
+SMALL_NEW_MAX_SEARCHES = SETTINGS["lanes.small_new.max_searches"]
+SMALL_NEW_CREATED_DAYS = SETTINGS["lanes.small_new.created_days"]
+HONEST_PARTIAL = SETTINGS["runs.honest_partial"]
+STOP_AFTER_REFUSAL = SETTINGS["runs.stop_after_refusal"]
+
 # ── Data Paths ──────────────────────────────────────────────────────
 
 # State lives in DATA_DIR; each day's reports, manifests and commit pointers
@@ -333,6 +388,11 @@ OUTPUT_FILE = os.path.join(DATA_DIR, "discoveries.json")
 METRICS_FILE = os.path.join(DATA_DIR, "metrics.json")
 THRESHOLDS_FILE = os.path.join(DATA_DIR, "thresholds.json")
 CACHE_STATS_FILE = os.path.join(DATA_DIR, "cache-stats.json")
+# Stage 1's catalogue lane keeps two small files of its own: the last good
+# copy of the catalogue (so a failed download is not a lost lane), and the
+# names it has already recorded as known (so a run lists only new entries).
+CATALOGUE_CACHE_FILE = os.path.join(DATA_DIR, "catalogue-cache.json")
+CATALOGUE_KNOWN_FILE = os.path.join(DATA_DIR, "catalogue-known.json")
 
 DATE_STR = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 TIME_STR = datetime.now(timezone.utc).strftime("%H%M")

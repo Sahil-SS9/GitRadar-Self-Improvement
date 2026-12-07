@@ -83,5 +83,33 @@
       "product": "Could become a standalone product or fork.",
       "tool": "High-score repo: evaluate for adoption before installing."
     }
+  },
+  "lanes": {
+    "catalogue": {
+      "enabled": false,
+      "url": "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json",
+      "file": "catalog.json",
+      "max_bytes": 8000000,
+      "timeout": 20
+    },
+    "match": {
+      "enabled": false,
+      "terms": [],
+      "star_floor": 5
+    },
+    "small_new": {
+      "enabled": false,
+      "topics": [],
+      "star_floor": 5,
+      "max_searches": 2,
+      "created_days": 30
+    }
+  },
+  "search": {
+    "cap_per_run": 0
+  },
+  "runs": {
+    "honest_partial": false,
+    "stop_after_refusal": true
   }
 }

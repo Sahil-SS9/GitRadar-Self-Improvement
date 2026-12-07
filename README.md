@@ -180,6 +180,22 @@ The file is checked before the run does anything. An unknown key (the message su
 | `scoring.reasons.tooling` | `"Useful tooling or extension point worth trialling."` | The reason text shown for a PLUGIN/SKILL repo. |
 | `scoring.reasons.product` | `"Could become a standalone product or fork."` | The reason text shown for a FORK/PRODUCT repo. |
 | `scoring.reasons.tool` | `"High-score repo: evaluate for adoption before installing."` | The reason text shown for an ADOPT repo. |
+| `lanes.catalogue.enabled` | `false` | Switches on the catalogue source: a published JSON list of repos, each named once. The first run with it on records every entry as known without listing it; later runs list only entries new since the previous run. It never adds the whole catalogue to the daily list. |
+| `lanes.catalogue.url` | `"https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json"` | The https address the catalogue is downloaded from when `lanes.catalogue.file` is not set. The download is bounded by `lanes.catalogue.max_bytes` and `lanes.catalogue.timeout`, and the last good copy is kept for a failed one. |
+| `lanes.catalogue.file` | not set | A local copy of the catalogue to read instead of downloading it. Read only; it is never written. |
+| `lanes.catalogue.max_bytes` | `8000000` | The largest catalogue download accepted, in bytes. A larger answer is refused and the last good copy is used. |
+| `lanes.catalogue.timeout` | `20` | How long, in seconds, a catalogue download may take. |
+| `lanes.match.enabled` | `false` | Switches on matching plugin and skill repos by name, description and topics, not only by one topic tag. |
+| `lanes.match.terms` | an empty list: see `config/settings.example.json` | Words a repo's name or description may carry for the matching lane. Distinct, lowercase words; empty means the lane matches nothing. |
+| `lanes.match.star_floor` | `5` | The lowest star count the matching lane searches for. Lower than the star threshold, so small ecosystem repos are not missed. |
+| `lanes.small_new.enabled` | `false` | Switches on the small new repo lane: recently created repos on your topics, below the normal star floor. |
+| `lanes.small_new.topics` | an empty list: see `config/settings.example.json` | GitHub topics the small new repo lane searches. Distinct, lowercase words; empty means it searches nothing. |
+| `lanes.small_new.star_floor` | `5` | The lowest star count the small new repo lane searches for. |
+| `lanes.small_new.max_searches` | `2` | The most searches one run may spend on the small new repo lane. |
+| `lanes.small_new.created_days` | `30` | How recently a repo must have been created to count as new. |
+| `search.cap_per_run` | `0` | The most searches one run may make. `0` means no cap. At the cap the run stops searching, finishes with what it has, and says so in its stats, its run record and its post. |
+| `runs.honest_partial` | `false` | When on, a run with any refused search says `partial run` with the counts in its post and exits non-zero, so a scheduler reports it. A complete run exits 0 with no warning. |
+| `runs.stop_after_refusal` | `true` | When on, the first refused search stops further searching and the run finishes with what it has. |
 
 Words that describe your own projects belong in this file, not in the script: the defaults for the scoring words are short and generic.
 
