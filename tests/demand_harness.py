@@ -27,10 +27,20 @@ NOW = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
 WINDOW_START = "2025-12-07"  # 365 days before NOW
 
 
-class _Clock(datetime):
-    @classmethod
-    def now(cls, tz=None):
-        return NOW if tz is None else NOW.astimezone(tz)
+def clock_at(*instants):
+    """A datetime class whose now() walks through ``instants``, then repeats the last."""
+    queue = list(instants)
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            at = queue.pop(0) if len(queue) > 1 else queue[0]
+            return at if tz is None else at.astimezone(tz)
+
+    return _Clock
+
+
+_Clock = clock_at(NOW)
 
 
 def page(payload):
@@ -75,7 +85,7 @@ class CommandCase(unittest.TestCase):
                 "requests": {"per_phrase": per_phrase, "per_check": 6, "per_day": per_day},
                 "sources": {"github_issues": issues, "github_discussions": discussions}}}, handle)
 
-    def command(self, replies, idea="agent memory store"):
+    def command(self, replies, idea="agent memory store", at=None, extra=(), sleeps=None):
         """Run the check command. Returns (exit code, stdout, stderr, requests)."""
         requests = []
 
@@ -90,11 +100,11 @@ class CommandCase(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         env = {"GITHUB_TOKEN": "test-token", "DRY_RUN": ""}
         with mock.patch.dict(os.environ, env), \
-                mock.patch.object(self.module, "datetime", _Clock), \
+                mock.patch.object(self.module, "datetime", clock_at(*at) if at else _Clock), \
                 mock.patch.object(self.module, "_open", opener), \
-                mock.patch("time.sleep", lambda _s: None), \
+                mock.patch("time.sleep", (sleeps.append if sleeps is not None else (lambda _s: None))), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = self.module.main(["check", "--idea", idea, "--settings", self.settings_path])
+            code = self.module.main(["check", "--idea", idea, "--settings", self.settings_path, *extra])
         return code, out.getvalue(), err.getvalue(), requests
 
     def query_text(self, request):

@@ -41,6 +41,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -49,6 +50,7 @@ from datetime import datetime, timedelta, timezone
 SCRIPT_NAME = os.path.basename(__file__)
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _RADAR_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-discover.py")
+_INDEX_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-index.py")
 
 SOURCE_ISSUES = "github_issues"
 SOURCE_DISCUSSIONS = "github_discussions"
@@ -107,9 +109,12 @@ Options:
   --idea TEXT       The idea, as one line.
   --idea-file PATH  A file holding the idea.
   --settings PATH   The settings file; the same one the radar script takes.
+  --wait            Inside a radar quiet window, sleep until it ends, then search.
   -h, --help        This text.
 
 Off until demand.db_path is set and a source is switched on.
+Inside the radar's quiet windows (04:25-05:45, 06:10-06:45, 09:35-09:50 UTC)
+nothing is searched and the exit code is 4, unless --wait is given.
 DRY_RUN=1 prints one line and stops, like the rest of the family.
 """
 
@@ -205,6 +210,26 @@ def load_radar_module(settings_path=None):
     finally:
         sys.argv = real_argv
     return module
+
+
+_index_module = None
+
+
+def busy_window(now):
+    """The radar's quiet window ``now`` falls in, as (start, end), or None.
+
+    The windows are the idea check's own: one definition, read from the index
+    script, so the two commands can never disagree about when to keep out.
+    """
+    global _index_module
+    if _index_module is None:
+        spec = importlib.util.spec_from_file_location("gitradar_index_for_demand", _INDEX_SCRIPT)
+        if spec is None or spec.loader is None:
+            raise DemandError(f"cannot load the index script at {_INDEX_SCRIPT}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _index_module = module
+    return _index_module.busy_window(now)
 
 
 def settings_from(radar, settings_path=None):
@@ -799,8 +824,17 @@ def main(argv):
     if not enabled_sources(settings):
         print(f"{SCRIPT_NAME}: no demand source is switched on", file=sys.stderr)
         return 2
-    token = radar.gh_auth_token() if hasattr(radar, "gh_auth_token") else os.environ.get("GITHUB_TOKEN", "")
     now = datetime.now(timezone.utc)
+    quiet = busy_window(now)
+    if quiet is not None:
+        ends = quiet[1].strftime("%H:%M")
+        if "--wait" not in argv:
+            print(f"Skipped: inside the radar's quiet window until {ends} UTC; no search was made."
+                  " Run again later, or with --wait to sleep until it ends.")
+            return 4
+        time.sleep(max(1, int((quiet[1] - now).total_seconds())))
+        now = datetime.now(timezone.utc)
+    token = radar.gh_auth_token() if hasattr(radar, "gh_auth_token") else os.environ.get("GITHUB_TOKEN", "")
     conn = open_store(settings["db_path"])
     try:
         summary = run_check(settings, phrases, now, conn, token)
