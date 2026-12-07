@@ -137,5 +137,12 @@
     "endpoint": "http://127.0.0.1:8091/v1/chat/completions",
     "model": "auto",
     "timeout": 20
+  },
+  "rerank": {
+    "enabled": true,
+    "socket": "/run/severian/embed.sock",
+    "timeout": 3,
+    "max_texts": 100,
+    "candidates": 100
   }
 }

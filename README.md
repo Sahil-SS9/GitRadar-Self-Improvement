@@ -212,6 +212,11 @@ The file is checked before the run does anything. An unknown key (the message su
 | `phrases.enabled` | `false` | When on, the idea is first turned into up to five short search phrases for the live GitHub search instead of sending GitHub the whole description. |
 | `phrases.endpoint` | `"http://127.0.0.1:8091/v1/chat/completions"` | The local chat endpoint that makes the phrases, OpenAI-style, at temperature 0. When it cannot answer, the idea check uses its own words and says which it used. |
 | `phrases.model` | `"auto"` | The model name sent to that endpoint. `"auto"` lets the local server pick its own. |
+| `rerank.enabled` | `true` | When on, the fused candidates are reranked by the same local service's cross-encoder before the answer is written, and the best twenty are shown. When the service cannot rerank, the answer says "rerank unavailable" and keeps the fused order. |
+| `rerank.socket` | `"/run/severian/embed.sock"` | The Unix socket the reranker is reached on. The same service offers both meaning and rerank. |
+| `rerank.timeout` | `3` | Seconds allowed for one rerank batch. |
+| `rerank.max_texts` | `100` | The most texts one rerank request may carry; more candidates are sent in batches. |
+| `rerank.candidates` | `100` | How many fused rows are considered for reranking. |
 | `phrases.timeout` | `20` | Seconds allowed for one phrase call before the idea check falls back to its own words. It stays well inside the 55-second answer budget: a slow model must never be able to spend the whole answer. |
 
 Words that describe your own projects belong in this file, not in the script: the defaults for the scoring words are short and generic.

@@ -70,6 +70,7 @@ MeaningUnavailable = MEANING.MeaningUnavailable
 MeaningStale = MEANING.MeaningStale
 Embedder = MEANING.Embedder
 Phrases = MEANING.Phrases
+Reranker = MEANING.Reranker
 pack_vector = MEANING.pack_vector
 unpack_vector = MEANING.unpack_vector
 cosine = MEANING.cosine
@@ -935,6 +936,14 @@ def open_embedder(settings):
                     timeout=settings["meaning.timeout"])
 
 
+def open_reranker(settings):
+    """The rerank adapter from the settings, or None when reranking is off."""
+    if not settings["rerank.enabled"]:
+        return None
+    return Reranker(settings["rerank.socket"], timeout=settings["rerank.timeout"],
+                    max_texts=settings["rerank.max_texts"])
+
+
 def open_phrases(settings):
     """The phrase maker from the settings, or None when it is off."""
     if not settings["phrases.enabled"]:
@@ -1335,7 +1344,7 @@ def summarise_live(outcomes):
 
 
 def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
-             meaning=None, phrases=None, phrase_method="sentence", budget=None):
+             meaning=None, phrases=None, phrase_method="sentence", budget=None, rerank=None):
     """The four parts, every row linked to its source."""
     exists, dead, unchecked, ours = [], [], [], []
     for repo in repos:
@@ -1369,6 +1378,7 @@ def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
         "meaning": dict(meaning or {"state": "off", "detail": ""}),
         "budget": dict(budget or {"seconds": int(ANSWER_SECONDS), "elapsed": 0.0,
                                   "searches_cut_short": 0, "rows_left_unchecked": 0}),
+        "rerank": dict(rerank or {"state": "off", "detail": "", "candidates": 0, "shown": 0}),
         "parts": {
             "exists": exists,
             "dead": dead,
@@ -1431,7 +1441,7 @@ def _elapsed(started, clock):
 
 def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, sleeper=None,
                    lookup=None, clock=None, meaning=None, phrases=None, queries=None,
-                   phrase_method="sentence", limit=None):
+                   phrase_method="sentence", limit=None, reranker=None, candidates=100):
     """Search the index and, when the clock allows, GitHub; label every row."""
     sleeper = sleeper or time.sleep
     live_state, live_detail, live_rows = "ok", "", []
@@ -1469,6 +1479,26 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
             if live_state == "ok":
                 live_state = "partial"
     merged = merge_live(index_rows, live_rows, lookup)
+    if reranker is not None and merged:
+        candidates = merged[:candidates]
+        texts = [f"{row['full_name']}: {row.get('description') or ''}" for row in candidates]
+        try:
+            scores = reranker.rerank(idea, texts)
+        except MeaningUnavailable as error:
+            rerank = {"state": "unavailable", "detail": f"rerank unavailable: {error}",
+                      "candidates": len(candidates), "shown": 0}
+        except MeaningStale as error:
+            rerank = {"state": "stale", "detail": f"{error}; rebuild the index",
+                      "candidates": len(candidates), "shown": 0}
+        else:
+            order = sorted(range(len(candidates)), key=lambda index: (-scores[index], index))
+            merged = [candidates[index] for index in order] + merged[len(candidates):]
+            rerank = {"state": "ok", "detail": "", "candidates": len(candidates),
+                      "shown": 0, "top_score": round(max(scores), 3) if scores else None}
+    elif reranker is not None:
+        rerank = {"state": "ok", "detail": "nothing to rerank", "candidates": 0, "shown": 0}
+    else:
+        rerank = {"state": "off", "detail": "", "candidates": 0, "shown": 0}
     if limit:
         # The answer is -n rows, and only those rows are worth a core call: a
         # check that looks up fifty repos to show ten is both slower than the
@@ -1488,7 +1518,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     return assemble(idea, merged, note_rows, labels,
                     {"index": len(index_rows), "live": len(live_rows)}, live_state, live_detail,
                     meaning=meaning, phrases=queries, phrase_method=phrase_method,
-                    budget=budget)
+                    budget=budget, rerank=rerank)
 
 
 def render_json(answer):
@@ -1530,6 +1560,11 @@ def render_markdown(answer):
         lines.append(f"- meaning search needs a rebuild: {meaning.get('detail', '')}")
     else:
         lines.append(f"- meaning search: {meaning['state']}")
+    rerank = answer.get("rerank") or {"state": "off", "detail": "", "candidates": 0}
+    if rerank["state"] == "unavailable":
+        lines.append(f"- rerank unavailable: {rerank.get('detail', '')}")
+    else:
+        lines.append(f"- rerank: {rerank['state']} ({rerank.get('candidates', 0)} candidates)")
     lines.append(f"- index rows searched: {gap['searched']['index']}")
     live = answer.get("live") or {}
     if live.get("phrase_method") in ("model", "words"):
@@ -1575,7 +1610,9 @@ def parse_args(args):
     as_json = "--json" in args
     if as_json:
         args = [arg for arg in args if arg != "--json"]
-    limit = 10
+    # Twenty rows by default: the rerank pass can only earn its keep if the
+    # rows it puts first are actually shown.
+    limit = 20
     if raw_limit is not None:
         try:
             limit = int(raw_limit)
@@ -1767,15 +1804,19 @@ def main(argv):
         if settings["meaning.enabled"]:
             embedder = open_embedder(settings)
             meaning = {"state": "ok", "detail": "", "model": settings["meaning.model"]}
+        # The rerank pass can only reorder what it is given, so the index search
+        # fetches the candidate pool, not just the rows that will be shown.
+        pool = max(options["limit"], settings["rerank.candidates"]) if settings["rerank.enabled"] \
+            else options["limit"]
         try:
-            repos, notes = idea_rows(db_path, options["idea"], options["limit"], embedder)
+            repos, notes = idea_rows(db_path, options["idea"], pool, embedder)
         except MeaningUnavailable as error:
             meaning = {"state": "unavailable",
                        "detail": f"meaning search unavailable: {error}"}
-            repos, notes = idea_rows(db_path, options["idea"], options["limit"])
+            repos, notes = idea_rows(db_path, options["idea"], pool)
         except MeaningStale as error:
             meaning = {"state": "stale", "detail": f"{error}; rebuild the index"}
-            repos, notes = idea_rows(db_path, options["idea"], options["limit"])
+            repos, notes = idea_rows(db_path, options["idea"], pool)
         except IndexToolError as exc:
             print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
             return 2
@@ -1806,12 +1847,14 @@ def main(argv):
                                  "stars": item.get("stargazers_count")})
             return rows, outcome
 
+        reranker = open_reranker(settings)
         answer = run_idea_check(options["idea"], now, options["wait"], repos, notes, searcher,
                                 lambda name, at: label_one(name, at, token),
                                 lookup=lambda key: repo_row(db_path, key),
                                 clock=lambda: datetime.now(timezone.utc),
                                 meaning=meaning, queries=queries, phrase_method=phrase_method,
-                                limit=options["limit"])
+                                limit=options["limit"], reranker=reranker,
+                                candidates=settings["rerank.candidates"])
         print(render_json(answer) if options["json"] else render_markdown(answer))
         return 0
     try:
