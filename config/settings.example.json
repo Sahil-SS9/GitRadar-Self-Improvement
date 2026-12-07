@@ -148,7 +148,7 @@
   "web": {
     "enabled": false,
     "url": "http://127.0.0.1:8088/mcp",
-    "token_env": "SLOPSEARX_MCP_TOKEN",
+    "token_env": "GITRADAR_WEB_TOKEN",
     "timeout": 15,
     "max_searches": 5,
     "limit": 10
