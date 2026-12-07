@@ -588,17 +588,55 @@ def undo_plan(plan_id, wiki_dir, backup_root, now, dry_run=True):
     return {"plan_id": plan_id, "restore": restore, "diverged": diverged, "dry_run": False}
 
 
+# ── Reading a day's kept list ─────────────────────────────────────────────
+
+def kept_entries(text):
+    """The kept list's entries as dicts, read the tag-safe way.
+
+    Names, stars, language and each description come from the index script's
+    ``kept_list_blocks``: a description belongs only to the entry directly above
+    it, and a tag such as [NEW FIND] can never move one onto another repo. The
+    rest of each entry line (name as written, classification, score, url) is
+    read here from the same lines, in the same order.
+    """
+    index = _index_module()
+    blocks = index.kept_list_blocks(text)
+    lines = []
+    for line in text.splitlines():
+        match = index.REPO_LINE.match(line)
+        if match and index.repo_key(match.group(1)) is not None:
+            lines.append(match)
+    if len(lines) != len(blocks):
+        raise LibraryToolError("the kept list reader and the entry reader disagree", "reader_mismatch")
+    out = []
+    for match, (key, fields) in zip(lines, blocks):
+        extra = {}
+        for part in match.group(2).split("|"):
+            name, _, value = part.strip().partition(":")
+            extra[name.strip()] = value.strip()
+        try:
+            score = float(extra.get("score", ""))
+        except ValueError:
+            score = None
+        out.append({"name": match.group(1).strip(), "key": key, "stars": fields["stars"],
+                    "language": fields["language"], "classification": extra.get("classification", ""),
+                    "score": score, "url": extra.get("url", ""), "description": fields["description"]})
+    return out
+
+
 # ── Command line ──────────────────────────────────────────────────────────
 
 USAGE = f"""Usage: {SCRIPT_NAME} plan --wiki DIR --out PLANDIR --transforms NAME[,NAME] [--limit N]
        {SCRIPT_NAME} approve PLANDIR --by NAME [--note TEXT]
        {SCRIPT_NAME} apply PLANDIR --wiki DIR --backups DIR
+       {SCRIPT_NAME} entries LISTFILE
        {SCRIPT_NAME} undo PLAN_ID --wiki DIR --backups DIR [--yes]
 
 Commands:
   plan      Work out the changes and write a plan folder. Changes nothing else.
   approve   Record who said yes to exactly that plan.
   apply     Write an approved plan into the library, under its lock.
+  entries   Print a day's kept list as JSON, descriptions on the right repos.
   undo      Put a plan's pages back. A dry run unless --yes is given.
 
 Transforms: {", ".join(sorted(TRANSFORMS))}.
@@ -623,6 +661,8 @@ def _parse(args):
     apply_.add_argument("plan_dir")
     apply_.add_argument("--wiki", required=True)
     apply_.add_argument("--backups", required=True)
+    entries = sub.add_parser("entries", add_help=False)
+    entries.add_argument("list_file")
     undo = sub.add_parser("undo", add_help=False)
     undo.add_argument("plan_id")
     undo.add_argument("--wiki", required=True)
@@ -645,6 +685,18 @@ def main(argv=None, now=None):
     if parsed.command is None:
         print(USAGE, file=sys.stderr)
         return 2
+    if parsed.command == "entries":
+        try:
+            with open(parsed.list_file, encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+            print(json.dumps(kept_entries(text), indent=2, ensure_ascii=False))
+        except OSError as err:
+            print(f"cannot read {parsed.list_file}: {err.strerror or err}", file=sys.stderr)
+            return 2
+        except LibraryToolError as err:
+            print(f"refused ({err.reason}): {err}", file=sys.stderr)
+            return 3
+        return 0
     if os.environ.get("DRY_RUN") == "1":
         print(f"{SCRIPT_NAME}: DRY_RUN=1, nothing done")
         return 0
