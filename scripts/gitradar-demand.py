@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""GitRadar demand sources (Stage 4a): the store, the budget and the bounds.
+"""GitRadar demand sources (Stage 4a): who is asking for this.
 
 The radar answers "what exists". This answers "who is asking": for an idea, it
-searches a source inside a window and records what people said with a dated
-link, who said it, and how many distinct people there are. This half is the
-part every source shares - the evidence store, the coverage record, the budget
-and the bound on one answer; the connectors and the command line follow in the
-next commit.
+searches GitHub issues and GitHub discussions inside a window, and records what
+people said with a dated link, who said it, and how many distinct people there
+are.
 
 Every answer is typed. A source is ``ok`` when it answered and its rows were
 read, ``partial`` when some rows could not be read, ``refused`` when the login
@@ -28,8 +26,11 @@ Rules this file keeps, from the design and the proposal's S01-S06:
 
 Everything is off until ``demand.db_path`` is set and a source is switched on.
 
-Nothing here makes a request on its own: every fetch goes through
-``request_body``, which checks the URL, the size and the clock first.
+Usage:
+  gitradar-demand.py check --idea TEXT [--settings PATH]
+  gitradar-demand.py check --idea-file PATH [--settings PATH]
+
+DRY_RUN=1 prints one line and stops, like the rest of the family.
 """
 
 import hashlib
@@ -86,6 +87,23 @@ DISCUSSION_QUERY = """query($q: String!, $n: Int!) {
     }
   }
 }"""
+
+USAGE = f"""Usage: {SCRIPT_NAME} check --idea TEXT [--settings PATH]
+       {SCRIPT_NAME} check --idea-file PATH [--settings PATH]
+
+Commands:
+  check          Search the enabled sources for an idea and print who is asking.
+
+Options:
+  --idea TEXT       The idea, as one line.
+  --idea-file PATH  A file holding the idea.
+  --settings PATH   The settings file; the same one the radar script takes.
+  -h, --help        This text.
+
+Off until demand.db_path is set and a source is switched on.
+DRY_RUN=1 prints one line and stops, like the rest of the family.
+"""
+
 
 class DemandError(Exception):
     """A bad command line, a URL that may not be fetched, or a bound broken."""
@@ -426,3 +444,236 @@ def _decode(body):
         return json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise _Refused(STATE_FAILED, REASON_BAD_PAYLOAD) from error
+
+
+# ── Sources ───────────────────────────────────────────────────────────────
+
+def fetch_issues(phrase, window, token):
+    """One search of GitHub issues. Returns (records, unreadable_rows)."""
+    query = f"{phrase} in:title,body -is:pr created:>{window['start']}"
+    url = (SEARCH_URL + "?q=" + urllib.parse.quote(query, safe="")
+           + f"&per_page={PER_PAGE}&sort=created&order=desc")
+    payload = _decode(request_body(url, token))
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        raise _Refused(STATE_FAILED, REASON_BAD_PAYLOAD)
+    records, unreadable = [], 0
+    for item in items:
+        if not isinstance(item, dict) or not item.get("html_url") or not item.get("created_at"):
+            unreadable += 1
+            continue
+        author = (item.get("user") or {}).get("login") if isinstance(item.get("user"), dict) else None
+        records.append(_record(author, item["html_url"], item["created_at"],
+                               f"{item.get('title') or ''}\n{item.get('body') or ''}", phrase))
+    return records, unreadable
+
+
+def fetch_discussions(phrase, window, token):
+    """One GraphQL search of GitHub discussions. Returns (records, unreadable_rows)."""
+    query = f"{phrase} created:>{window['start']} type:discussion"
+    payload = _decode(request_body(GRAPHQL_URL, token, {"query": DISCUSSION_QUERY, "variables": {"q": query, "n": PER_PAGE}}))
+    if isinstance(payload, dict) and payload.get("errors") and not payload.get("data"):
+        raise _Refused(STATE_FAILED, REASON_BAD_PAYLOAD)
+    search = (payload.get("data") or {}).get("search") if isinstance(payload, dict) else None
+    nodes = search.get("nodes") if isinstance(search, dict) else None
+    if nodes is None:
+        raise _Refused(STATE_FAILED, REASON_BAD_PAYLOAD)
+    records, unreadable = [], 0
+    for node in nodes:
+        if not isinstance(node, dict) or not node.get("url") or not node.get("createdAt"):
+            unreadable += 1
+            continue
+        author = (node.get("author") or {}).get("login") if isinstance(node.get("author"), dict) else None
+        records.append(_record(author, node["url"], node["createdAt"],
+                               f"{node.get('title') or ''}\n{node.get('body') or ''}", phrase))
+    return records, unreadable
+
+
+FETCHERS = {SOURCE_ISSUES: fetch_issues, SOURCE_DISCUSSIONS: fetch_discussions}
+
+
+def _in_window(record, window):
+    return record["published_at"][:10] >= window["start"]
+
+
+# ── The check ─────────────────────────────────────────────────────────────
+
+def _fetch_one(source, phrase, window, token, per_phrase):
+    """Fetch one phrase, trying again once when the answer never arrived."""
+    attempts = 0
+    while True:
+        attempts += 1
+        try:
+            records, unreadable = FETCHERS[source](phrase, window, token)
+            state = STATE_PARTIAL if unreadable else STATE_OK
+            reason = "some_rows_unreadable" if unreadable else REASON_NONE
+            return records, unreadable, state, reason, attempts
+        except DemandError as broken:
+            # A bound was broken (too big, wrong host): a failure, never a crash.
+            return [], 0, STATE_FAILED, str(broken), attempts
+        except _Refused as refusal:
+            retryable = refusal.state == STATE_FAILED and refusal.reason in (REASON_UNREACHABLE, REASON_TOO_SLOW)
+            if retryable and attempts < per_phrase:
+                continue
+            return [], 0, refusal.state, refusal.reason, attempts
+
+
+def run_check(settings, phrases, now, conn, token):
+    """Search every enabled source for every phrase, inside the budgets."""
+    summary = {"sources": {}, "skipped": [], "requests": 0, "window": {}}
+    enabled = enabled_sources(settings)
+    if not enabled:
+        return summary
+    day = now.strftime("%Y-%m-%d")
+    window = {"start": (now - timedelta(days=settings["window_days"])).strftime("%Y-%m-%d"), "end": day}
+    summary["window"] = window
+    for source in enabled:
+        info = {"state": STATE_OK, "reason": REASON_NONE, "rows": 0, "people": 0,
+                "requests": 0, "skipped_window": 0, "stale": 0, "phrases": {}}
+        spent_here = 0
+        for phrase in phrases:
+            if settings["per_check"] and spent_here >= settings["per_check"]:
+                summary["skipped"].append({"source": source, "phrase": phrase, "why": "per_check"})
+                continue
+            if not reserve(conn, day, 1, settings["per_day"]):
+                summary["skipped"].append({"source": source, "phrase": phrase, "why": "per_day"})
+                continue
+            spent_here += 1
+            info["requests"] += 1
+            summary["requests"] += 1
+            records, unreadable, state, reason, attempts = _fetch_one(
+                source, phrase, window, token, max(1, settings["per_phrase"])
+            )
+            info["requests"] += attempts - 1
+            summary["requests"] += attempts - 1
+            inside = [record for record in records if _in_window(record, window)]
+            dropped = len(records) - len(inside)
+            if state in (STATE_OK, STATE_PARTIAL):
+                write_evidence(conn, source, inside, now)
+            info["skipped_window"] += dropped
+            row_count, people = _counts(conn, source, window, now)
+            stale = 1 if state in (STATE_REFUSED, STATE_FAILED) and row_count else 0
+            record_coverage(conn, source, phrase, window, state, reason, info["requests"],
+                            row_count, people, now, stale)
+            info["phrases"][phrase] = {"state": state, "reason": reason, "rows": len(inside),
+                                       "unreadable": unreadable, "dropped": dropped}
+            if state == STATE_REFUSED or state == STATE_FAILED:
+                info["state"] = state
+                info["reason"] = reason
+            elif state == STATE_PARTIAL and info["state"] == STATE_OK:
+                info["state"] = STATE_PARTIAL
+                info["reason"] = reason
+        info["rows"], info["people"] = _counts(conn, source, window, now)
+        info["stale"] = 1 if info["state"] in (STATE_REFUSED, STATE_FAILED) and info["rows"] else 0
+        summary["sources"][source] = info
+    return summary
+
+
+def _counts(conn, source, window, now):
+    """Rows and distinct people this source holds inside the window."""
+    rows, people = 0, set()
+    for row in conn.execute("SELECT published_at, links FROM evidence"):
+        if row["published_at"][:10] < window["start"]:
+            continue
+        links = [link for link in json.loads(row["links"]) if link.get("source") == source]
+        if not links:
+            continue
+        rows += 1
+        for link in links:
+            if link.get("author_key") and link["author_key"] != "unknown":
+                people.add(link["author_key"])
+    return rows, len(people)
+
+
+# ── Printing ──────────────────────────────────────────────────────────────
+
+def print_summary(summary):
+    window = summary.get("window") or {}
+    if window:
+        print(f"Window: {window['start']} to {window['end']}")
+    if not summary["sources"]:
+        print("No source is switched on.")
+    for name, info in summary["sources"].items():
+        state = info["state"]
+        if state == STATE_OK and info["rows"] == 0:
+            print(f"{name}: ok - no matches in the window")
+        elif state == STATE_OK:
+            print(f"{name}: ok - {info['rows']} posts, {info['people']} people")
+        elif state == STATE_PARTIAL:
+            print(f"{name}: partial ({info['reason']}) - {info['rows']} posts, {info['people']} people")
+        elif info["reason"] == REASON_NOT_PERMITTED:
+            print(f"{name}: not permitted - this login cannot search discussions; nothing was read")
+        elif state == STATE_REFUSED:
+            print(f"{name}: refused ({info['reason']}) - nothing was read")
+        else:
+            print(f"{name}: failed ({info['reason']}) - nothing was read")
+        if info.get("stale"):
+            print(f"  showing last good evidence: {info['rows']} posts, {info['people']} people")
+        if info.get("skipped_window"):
+            print(f"  {info['skipped_window']} posts were outside the window and not counted")
+    for skip in summary["skipped"]:
+        print(f"{skip['source']}: skipped '{skip['phrase']}' - the {skip['why']} budget is spent")
+    print(f"Requests made: {summary['requests']}")
+
+
+def _idea_from(argv):
+    if "--idea-file" in argv:
+        index = argv.index("--idea-file")
+        if index + 1 >= len(argv):
+            raise DemandError("--idea-file needs a path")
+        with open(argv[index + 1], encoding="utf-8") as handle:
+            return handle.read()
+    if "--idea" in argv:
+        index = argv.index("--idea")
+        if index + 1 >= len(argv):
+            raise DemandError("--idea needs the idea")
+        return argv[index + 1]
+    raise DemandError("check needs --idea or --idea-file")
+
+
+def main(argv):
+    if os.environ.get("DRY_RUN") == "1":
+        print(f"[DRY_RUN] {SCRIPT_NAME}")
+        return 0
+    if "--help" in argv or "-h" in argv:
+        print(USAGE)
+        return 0
+    try:
+        if not argv or argv[0] != "check":
+            raise DemandError("the only command is 'check'")
+        idea = _idea_from(argv)
+        phrases = phrases_from_idea(idea)
+        if not phrases:
+            raise DemandError("the idea is empty")
+    except DemandError as exc:
+        print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
+        return 2
+    try:
+        settings_path = settings_path_from(argv)
+        radar = load_radar_module(settings_path)
+    except DemandError as exc:
+        print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
+        return 2
+    settings = settings_from(radar)
+    if not settings["db_path"]:
+        print(f"{SCRIPT_NAME}: demand.db_path is not set; the sources are off until the settings file sets it",
+              file=sys.stderr)
+        return 2
+    if not enabled_sources(settings):
+        print(f"{SCRIPT_NAME}: no demand source is switched on", file=sys.stderr)
+        return 2
+    token = radar.gh_auth_token() if hasattr(radar, "gh_auth_token") else os.environ.get("GITHUB_TOKEN", "")
+    now = datetime.now(timezone.utc)
+    conn = open_store(settings["db_path"])
+    try:
+        summary = run_check(settings, phrases, now, conn, token)
+    finally:
+        conn.close()
+    print_summary(summary)
+    if any(info["state"] in (STATE_REFUSED, STATE_FAILED) for info in summary["sources"].values()):
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

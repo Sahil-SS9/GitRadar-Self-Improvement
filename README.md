@@ -355,6 +355,19 @@ python3 scripts/gitradar-index.py marks --settings config/settings.example.json
 - **mark** records what a repo was worth: `useful`, `not-useful` (recorded as irrelevant) or `tried`, through the radar's outcome recorder, so marks and its other outcomes live in one file. `--note` keeps a line of why. Marking needs no index.
 - **marks** lists the marks newest first with the recorder's summary; `--state` filters and `--json` gives the same data machine-readable.
 
+## Who Is Asking
+
+`scripts/gitradar-demand.py` answers the other question: not what exists, but who has recently asked for it. For an idea it searches the demand sources inside a window, and records each answer with a dated link, the person and a count of distinct people. It is off until `demand.db_path` is set and a source is switched on.
+
+```bash
+python3 scripts/gitradar-demand.py check --idea "a local memory store for agents" --settings config/settings.example.json
+```
+
+- **check** searches every enabled source once per phrase, inside the per-phrase, per-check and per-day budgets, and prints one line per source.
+- Every answer is typed: `ok`, `partial` (some rows were unreadable), `refused` (the login may not, or the quota is spent) or `failed` (no answer, or not the answer it claimed to be). A refused or failed source never reads as "nobody is asking": the last good evidence stays, marked stale, with the time it was fetched and the time of the failed attempt.
+- A discussion search needs a login that may search discussions. When it may not, the source says `not permitted` and stays off; nothing is worked around.
+- The evidence keeps one record per text: the same words from two sources are one record with both links, and people are counted once.
+
 One record per repo, keyed by the lower-cased owner/name: description, topics, stars, language, first and last seen, the sources that know it, and its library pages. Duplicate pages fold into one record listing every page. Each idea note is one record, searchable side by side. The index is built from local files only: no network calls and no model calls.
 
 ## Requirements
