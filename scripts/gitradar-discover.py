@@ -2197,6 +2197,59 @@ def collect_catalogue(seen):
     return rows, info
 
 
+# ── Matching lane ───────────────────────────────────────────────────
+#
+# Plugin and skill repositories are found by what their name, description and
+# topics say, not only by one topic tag. Every configured word costs one
+# search at the lane's own low floor. A search engine's idea of a match is
+# wider than ours, so each result is checked against the word before it is
+# listed.
+
+def _carries_word(item, term):
+    """True when the name, description or a topic carries ``term`` as a word."""
+    pattern = re.compile(r"\b" + re.escape(term) + r"\b")
+    haystacks = [
+        item.get("full_name", "") or "",
+        item.get("description", "") or "",
+        " ".join(item.get("topics") or []),
+    ]
+    return any(pattern.search(text.lower()) for text in haystacks)
+
+
+def collect_matching(seen, discovered):
+    """Run the matching lane. Returns (rows to list, what happened)."""
+    if not MATCH_ENABLED:
+        return [], {"enabled": False}
+    info = {"enabled": True, "terms": len(MATCH_TERMS), "searches": 0,
+            "found": 0, "listed": 0, "dropped": 0, "duplicates": 0}
+    rows = []
+    for term in MATCH_TERMS:
+        if search_budget_reached():
+            break
+        query = f"{term} in:name,description stars:>{MATCH_STAR_FLOOR}"
+        info["searches"] += 1
+        items, _total = github_search(query)
+        for item in items:
+            name = item.get("full_name", "")
+            if not name:
+                continue
+            info["found"] += 1
+            if not _carries_word(item, term):
+                info["dropped"] += 1
+                continue
+            if name in discovered:
+                info["duplicates"] += 1
+                continue
+            row = extract_repo(item)
+            row["source"] = "match"
+            row["matched_term"] = term
+            discovered.add(name)
+            seen.add(name)
+            rows.append(row)
+    info["listed"] = len(rows)
+    return rows, info
+
+
 def collect_daily(queries):
     """
     Daily mode: dedup against cache. Trending is a primary source.
@@ -2258,8 +2311,10 @@ def collect_daily(queries):
             })
             trending_new += 1
 
-    # Phase 3: the catalogue lane runs after the searches, so a search budget
-    # spent on the original lanes can never starve them.
+    # Phase 3: the lanes that search or read a list run after the original
+    # lanes, so a search budget spent on those can never starve them.
+    match_rows, match_info = collect_matching(seen, discovered)
+    all_repos.extend(match_rows)
     catalogue_rows, catalogue_info = collect_catalogue(seen)
     all_repos.extend(catalogue_rows)
 
@@ -2273,13 +2328,17 @@ def collect_daily(queries):
 
     cache_stats = {
         "total": len(seen),
-        "new_api": len(all_repos) - trending_new - len(catalogue_rows),
+        "new_api": len(all_repos) - trending_new - len(match_rows) - len(catalogue_rows),
         "new_trending": trending_new,
         "refreshed": trending_new,
         "new_catalogue": len(catalogue_rows),
         "catalogue": catalogue_info,
+        "new_match": len(match_rows),
+        "match": match_info,
     }
-    print(f"DAILY: {len(all_repos)} total ({len(all_repos)-trending_new-len(catalogue_rows)} API, {trending_new} trending, {len(catalogue_rows)} catalogue), {len(active_cache)} cached", file=sys.stderr)
+    print(f"DAILY: {len(all_repos)} total ({len(all_repos)-trending_new-len(match_rows)-len(catalogue_rows)} API, "
+          f"{trending_new} trending, {len(match_rows)} matched, {len(catalogue_rows)} catalogue), "
+          f"{len(active_cache)} cached", file=sys.stderr)
     return all_repos, cache_stats
 
 
@@ -2364,8 +2423,10 @@ def collect_weekly(queries):
             new_finds += 1
             repo["new_find"] = True
 
-    # The catalogue lane runs after the searches, so a budget spent on the
-    # original lanes can never starve it.
+    # The lanes that search or read a list run after the original lanes, so a
+    # budget spent on those can never starve them.
+    match_rows, match_info = collect_matching(seen, discovered)
+    all_repos.extend(match_rows)
     catalogue_rows, catalogue_info = collect_catalogue(seen)
     all_repos.extend(catalogue_rows)
 
@@ -2400,6 +2461,8 @@ def collect_weekly(queries):
         "recheck_unavailable": recheck.get("unavailable", 0) if recheck.get("enabled") else 0,
         "new_catalogue": len(catalogue_rows),
         "catalogue": catalogue_info,
+        "new_match": len(match_rows),
+        "match": match_info,
         "deferred": recheck.get("deferred", 0) if recheck.get("enabled") else 0,
         "recheck": {
             "enabled": bool(recheck.get("enabled")),
@@ -2738,6 +2801,7 @@ def build_text_summary(repos, stats, extra_stats, filter_reasons=None):
             f"    From API: {extra_stats.get('new_api', 0)}",
             f"    From trending: {extra_stats.get('new_trending', 0)}",
             f"    From catalogue: {extra_stats.get('new_catalogue', 0)}",
+            f"    From matching: {extra_stats.get('new_match', 0)}",
             f"  Tracked in cache: {cache_stats()['total']} (TTL={CACHE_TTL_DAYS}d)",
             "",
         ])
