@@ -247,6 +247,16 @@ SETTING_SPECS = {
     "index.radar_state_dir": Setting(_is_text, None, "a folder path", True),
     "index.catalog_path": Setting(_is_text, None, "a JSON file path", True),
     "index.note_paths": Setting(_is_path_list, [], "a list of file, folder or glob paths (no blanks)"),
+    # ── Stage 4a: who is asking ──
+    # Off, and inert, until demand.db_path is set and a source is switched on.
+    "demand.db_path": Setting(_is_text, None, "a file path", True),
+    "demand.window_days": Setting(_is_count, 365, "a whole number, 0 or more"),
+    # Requests are counted before they are made: per phrase, per check, per day.
+    "demand.requests.per_phrase": Setting(_is_count, 2, "a whole number, 0 or more"),
+    "demand.requests.per_check": Setting(_is_count, 6, "a whole number, 0 or more"),
+    "demand.requests.per_day": Setting(_is_count, 40, "a whole number, 0 or more"),
+    "demand.sources.github_issues": Setting(_is_flag, False, "true or false"),
+    "demand.sources.github_discussions": Setting(_is_flag, False, "true or false"),
 }
 
 # A value here may be a pasted secret or hold credentials, so it is never echoed back.

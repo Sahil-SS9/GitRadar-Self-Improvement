@@ -204,6 +204,13 @@ The file is checked before the run does anything. An unknown key (the message su
 | `index.radar_state_dir` | not set | Folder of the radar's state files (its cache and discoveries results) that the index reads. |
 | `index.catalog_path` | not set | The plugin catalogue JSON file that the index reads. |
 | `index.note_paths` | no paths by default: see `config/settings.example.json` for the shape | Files, folders or glob patterns of idea notes that the index reads. Relative paths and `~` resolve from the settings file's folder, like every other path setting. |
+| `demand.db_path` | not set | Where the demand evidence (one SQLite file: what people asked for, its coverage and the day's budget) is written. The demand sources stay off until this is set. |
+| `demand.window_days` | `365` | How far back a demand search looks. A row dated before the window is dropped, and the count of rows dropped is reported. |
+| `demand.requests.per_phrase` | `2` | The most requests one phrase may spend in one source, counted before each request. Two allows one retry when an answer never arrives. |
+| `demand.requests.per_check` | `6` | The most requests one check may spend per source, counted before each request. |
+| `demand.requests.per_day` | `40` | The most requests a day may spend across every demand check, held in the evidence file so two checks cannot both spend the last one. `0` means no cap. |
+| `demand.sources.github_issues` | `false` | Switches on GitHub issues as a demand source: who opened an issue asking for this, with a dated link. |
+| `demand.sources.github_discussions` | `false` | Switches on GitHub discussions as a demand source. Needs a login that may search discussions; if it may not, the source reports `not permitted` and stays off. |
 
 Words that describe your own projects belong in this file, not in the script: the defaults for the scoring words are short and generic.
 
