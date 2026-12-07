@@ -85,5 +85,41 @@ class HeaderRepairCase(unittest.TestCase):
         self.assertEqual(self.lib.repair_header(text), text)
 
 
+class NewHeaderFieldsCase(unittest.TestCase):
+    """The fields Stage 2 adds must not upset the reader or the repair.
+
+    These are guard tests: they pass on the current reader and say so, so a
+    future change that makes the reader strict fails here first.
+    """
+
+    PAGE = (
+        "---\n"
+        "title: acme/widget\n"
+        "created: 2026-08-16\n"
+        "stars: 12\n"
+        "upstream_state: renamed\n"
+        "renamed_to: acme/widget-next\n"
+        "merged_from: [acme-widget.md, widget.md]\n"
+        "what_we_did: ---\n"
+        "# acme/widget\n"
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lib = load_module("library_fields_under_test", LIBRARY)
+        cls.index = load_module("index_for_fields_test", INDEX)
+
+    def test_the_index_reads_a_page_that_carries_the_new_fields(self):
+        fixed = self.lib.repair_header(self.PAGE)
+        key, fields, name, days = self.index.library_page("acme-widget.md", fixed)
+        self.assertEqual(key, "acme/widget")
+        self.assertEqual(fields["stars"], 12)
+
+    def test_repairing_keeps_the_new_fields_where_they_were(self):
+        fixed = self.lib.repair_header(self.PAGE)
+        self.assertIn("renamed_to: acme/widget-next\n", fixed)
+        self.assertIn("merged_from: [acme-widget.md, widget.md]\n", fixed)
+
+
 if __name__ == "__main__":
     unittest.main()

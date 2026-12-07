@@ -15,17 +15,21 @@ library is empty. Nothing here makes a network call or a model call, and
 nothing runs unless an operator runs it: the radar script is not changed.
 """
 
+import argparse
+import contextlib
 import difflib
 import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 SCRIPT_NAME = os.path.basename(__file__)
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -34,6 +38,11 @@ PLAN_SCHEMA = 1
 # The librarian files new pages every morning. A page this young is never
 # touched, so the tool and the librarian cannot meet on the same file.
 MIN_AGE_DAYS = 2
+# No plan holds more pages than this, whatever the operator asks for.
+HARD_CEILING = 5000
+# (clean pages needed to leave this step, batch size allowed in it): until 20 pages
+# have gone in clean a batch holds at most 20; until 200 have, at most 200; then the rest.
+RAMP_STEPS = ((20, 20), (200, 200))
 
 
 class LibraryToolError(Exception):
@@ -148,6 +157,9 @@ def plan_changes(wiki_dir, transforms, now, limit=None, min_age_days=MIN_AGE_DAY
     if unknown or not transforms:
         raise LibraryToolError(
             f"unknown transform {unknown or '(none given)'}; known: {sorted(TRANSFORMS)}")
+    if limit is not None and limit > HARD_CEILING:
+        raise LibraryToolError(f"a plan may not hold more than {HARD_CEILING} pages")
+    limit = HARD_CEILING if limit is None else min(limit, HARD_CEILING)
     index = _index_module()
     youngest = (now - timedelta(days=min_age_days)).date()
     entries, after, skipped = [], {}, {"too_new": 0, "over_limit": 0}
@@ -172,7 +184,7 @@ def plan_changes(wiki_dir, transforms, now, limit=None, min_age_days=MIN_AGE_DAY
                         "before_sha256": _sha256(before_bytes),
                         "after_sha256": _sha256(after_bytes)})
         after[name] = after_bytes
-    if limit is not None and len(entries) > limit:
+    if len(entries) > limit:
         skipped["over_limit"] = len(entries) - limit
         entries = entries[:limit]
         after = {entry["name"]: after[entry["name"]] for entry in entries}
@@ -400,6 +412,7 @@ def apply_plan(plan_dir, wiki_dir, backup_root, now):
     run_dir = os.path.join(backup_root, plan_id)
     if os.path.exists(os.path.join(run_dir, "apply.json")):
         raise LibraryToolError("this plan was already applied", "already_applied")
+    _check_ramp(backup_root, plan)
     if not in_write_window(now):
         raise LibraryToolError(
             f"{_stamp(now)} is outside the quiet windows for writing the library", "outside_window")
@@ -444,7 +457,10 @@ def apply_plan(plan_dir, wiki_dir, backup_root, now):
         commit = _git_head(wiki_dir)
         with open(os.path.join(run_dir, "apply.json"), "w", encoding="utf-8") as handle:
             json.dump({"plan_id": plan_id, "commit": commit, "at": _stamp(now),
-                       "pages": names, "transforms": plan["transforms"]}, handle, indent=2)
+                       "pages": names, "transforms": plan["transforms"],
+                       "after": {e["name"]: e["after_sha256"] for e in plan["entries"]}},
+                      handle, indent=2, sort_keys=True)
+        _ramp_record(backup_root, plan, len(names))
     return {"plan_id": plan_id, "commit": commit, "pages": len(names)}
 
 
@@ -460,3 +476,211 @@ def _validate(wiki_dir, plan, originals, pages_before):
                     f"{name} failed the {transform} check after writing", "validation_failed")
     if len(library_pages(wiki_dir)) != pages_before:
         raise LibraryToolError("the number of pages changed", "validation_failed")
+
+
+# ── The 20 / 200 / all ramp ───────────────────────────────────────────────
+
+def _ramp_path(backup_root):
+    return os.path.join(backup_root, "ramp.json")
+
+
+def _ramp_load(backup_root):
+    try:
+        with open(_ramp_path(backup_root), encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _ramp_save(backup_root, data):
+    os.makedirs(backup_root, exist_ok=True)
+    with open(_ramp_path(backup_root), "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2, sort_keys=True)
+
+
+def _ramp_key(plan):
+    return ",".join(plan["transforms"])
+
+
+def _check_ramp(backup_root, plan):
+    """A batch may only be as big as the clean batches before it have earned."""
+    proven = max(_ramp_load(backup_root).get(_ramp_key(plan), {}).values(), default=0)
+    allowed = HARD_CEILING
+    for needed, size in RAMP_STEPS:
+        if proven < needed:
+            allowed = size
+            break
+    count = len(plan["entries"])
+    if count > allowed:
+        raise LibraryToolError(
+            f"this batch has {count} pages but only {allowed} are allowed until a clean "
+            f"batch of {allowed} has gone in (proven so far: {proven})", "over_ramp")
+
+
+def _ramp_record(backup_root, plan, count):
+    data = _ramp_load(backup_root)
+    data.setdefault(_ramp_key(plan), {})[plan["plan_id"]] = count
+    _ramp_save(backup_root, data)
+
+
+def _ramp_forget(backup_root, transforms, plan_id):
+    data = _ramp_load(backup_root)
+    data.get(",".join(transforms), {}).pop(plan_id, None)
+    _ramp_save(backup_root, data)
+
+
+# ── Undo ──────────────────────────────────────────────────────────────────
+
+def _undo_sets(wiki_dir, apply_record, manifest):
+    restore, diverged = [], []
+    for name in apply_record["pages"]:
+        try:
+            current = _sha256(_read_bytes(os.path.join(wiki_dir, "repos", name)))
+        except OSError:
+            current = None
+        (restore if current == apply_record["after"][name] else diverged).append(name)
+    return sorted(restore), sorted(diverged)
+
+
+def undo_plan(plan_id, wiki_dir, backup_root, now, dry_run=True):
+    """Put the backed-up pages back. A page changed since is listed, not touched."""
+    run_dir = os.path.join(backup_root, plan_id)
+    try:
+        with open(os.path.join(run_dir, "apply.json"), encoding="utf-8") as handle:
+            record = json.load(handle)
+        with open(os.path.join(run_dir, "manifest.json"), encoding="utf-8") as handle:
+            manifest = json.load(handle)
+    except (OSError, ValueError) as err:
+        raise LibraryToolError(f"plan {plan_id[:12]} was never applied here: {err}",
+                               "not_applied") from err
+    if os.path.exists(os.path.join(run_dir, "undo.json")):
+        raise LibraryToolError("this plan was already undone", "already_undone")
+    restore, diverged = _undo_sets(wiki_dir, record, manifest)
+    if dry_run:
+        return {"plan_id": plan_id, "restore": restore, "diverged": diverged, "dry_run": True}
+    if not in_write_window(now):
+        raise LibraryToolError(
+            f"{_stamp(now)} is outside the quiet windows for writing the library", "outside_window")
+    with _LibraryLock(wiki_dir):
+        restore, diverged = _undo_sets(wiki_dir, record, manifest)
+        if not restore:
+            raise LibraryToolError("no page can be put back: all have changed since", "nothing_to_undo")
+        backup_dir = os.path.join(run_dir, "backup")
+        current = {name: _read_bytes(os.path.join(wiki_dir, "repos", name)) for name in restore}
+        _restore(wiki_dir, backup_dir, restore)
+        paths = [f"repos/{name}" for name in restore]
+        bad = [n for n in restore
+               if _sha256(_read_bytes(os.path.join(wiki_dir, "repos", n))) != manifest["pages"][n]]
+        added = _git_run(wiki_dir, "add", "--", *paths)
+        done = _git_run(wiki_dir, "commit", "-q", "-m", f"library undo {plan_id[:12]}", "--", *paths) \
+            if added.returncode == 0 and not bad else added
+        if bad or done.returncode != 0:
+            _git_run(wiki_dir, "reset", "-q", "HEAD", "--", *paths)
+            for name, data in current.items():
+                _write_atomic(wiki_dir, os.path.join(wiki_dir, "repos", name), data)
+            raise LibraryToolError("the undo could not be completed and was rolled back",
+                                   "commit_failed")
+        with open(os.path.join(run_dir, "undo.json"), "w", encoding="utf-8") as handle:
+            json.dump({"plan_id": plan_id, "commit": _git_head(wiki_dir), "at": _stamp(now),
+                       "restored": restore, "diverged": diverged}, handle, indent=2)
+        _ramp_forget(backup_root, record["transforms"], plan_id)
+    return {"plan_id": plan_id, "restore": restore, "diverged": diverged, "dry_run": False}
+
+
+# ── Command line ──────────────────────────────────────────────────────────
+
+USAGE = f"""Usage: {SCRIPT_NAME} plan --wiki DIR --out PLANDIR --transforms NAME[,NAME] [--limit N]
+       {SCRIPT_NAME} approve PLANDIR --by NAME [--note TEXT]
+       {SCRIPT_NAME} apply PLANDIR --wiki DIR --backups DIR
+       {SCRIPT_NAME} undo PLAN_ID --wiki DIR --backups DIR [--yes]
+
+Commands:
+  plan      Work out the changes and write a plan folder. Changes nothing else.
+  approve   Record who said yes to exactly that plan.
+  apply     Write an approved plan into the library, under its lock.
+  undo      Put a plan's pages back. A dry run unless --yes is given.
+
+Transforms: {", ".join(sorted(TRANSFORMS))}.
+Writing happens only in the quiet windows, one batch at a time: 20 pages,
+then up to 200, then the rest. DRY_RUN=1 prints one line and stops.
+"""
+
+
+def _parse(args):
+    parser = argparse.ArgumentParser(prog=SCRIPT_NAME, add_help=False)
+    sub = parser.add_subparsers(dest="command")
+    plan = sub.add_parser("plan", add_help=False)
+    plan.add_argument("--wiki", required=True)
+    plan.add_argument("--out", required=True)
+    plan.add_argument("--transforms", required=True)
+    plan.add_argument("--limit", type=int)
+    approve = sub.add_parser("approve", add_help=False)
+    approve.add_argument("plan_dir")
+    approve.add_argument("--by", required=True)
+    approve.add_argument("--note", default="")
+    apply_ = sub.add_parser("apply", add_help=False)
+    apply_.add_argument("plan_dir")
+    apply_.add_argument("--wiki", required=True)
+    apply_.add_argument("--backups", required=True)
+    undo = sub.add_parser("undo", add_help=False)
+    undo.add_argument("plan_id")
+    undo.add_argument("--wiki", required=True)
+    undo.add_argument("--backups", required=True)
+    undo.add_argument("--yes", action="store_true")
+    return parser.parse_args(args)
+
+
+def main(argv=None, now=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(USAGE)
+        return 0
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            parsed = _parse(args)
+    except SystemExit:
+        print(USAGE, file=sys.stderr)
+        return 2
+    if parsed.command is None:
+        print(USAGE, file=sys.stderr)
+        return 2
+    if os.environ.get("DRY_RUN") == "1":
+        print(f"{SCRIPT_NAME}: DRY_RUN=1, nothing done")
+        return 0
+    now = now or datetime.now(timezone.utc)
+    try:
+        if parsed.command == "plan":
+            names = [n.strip() for n in parsed.transforms.split(",") if n.strip()]
+            plan = plan_changes(parsed.wiki, names, now=now, limit=parsed.limit)
+            write_plan(parsed.out, parsed.wiki, plan)
+            print(_summary_text(plan), end="")
+            print(f"plan folder: {parsed.out}")
+        elif parsed.command == "approve":
+            plan_id = approve_plan(parsed.plan_dir, parsed.by, now=now, note=parsed.note)
+            print(f"approved plan {plan_id[:12]} by {parsed.by}")
+        elif parsed.command == "apply":
+            result = apply_plan(parsed.plan_dir, parsed.wiki, parsed.backups, now=now)
+            print(f"applied {result['pages']} pages as commit {result['commit'][:12]} "
+                  f"(undo: {SCRIPT_NAME} undo {result['plan_id']} ...)")
+        else:
+            report = undo_plan(parsed.plan_id, parsed.wiki, parsed.backups, now=now,
+                               dry_run=not parsed.yes)
+            if report["dry_run"]:
+                print(f"dry run: would restore {len(report['restore'])} pages, "
+                      f"{len(report['diverged'])} changed since and left alone; add --yes")
+            else:
+                print(f"restored {len(report['restore'])} pages, "
+                      f"{len(report['diverged'])} left alone")
+            for name in report["restore"]:
+                print(f"  restore {name}")
+            for name in report["diverged"]:
+                print(f"  changed since, left alone: {name}")
+    except LibraryToolError as err:
+        print(f"refused ({err.reason or 'error'}): {err}", file=sys.stderr)
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
