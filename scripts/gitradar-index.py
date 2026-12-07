@@ -32,12 +32,16 @@ DRY_RUN=1 prints one line and stops, like the rest of the family.
 """
 
 import collections
+import contextlib
+import fcntl
 import glob
+import hashlib
 import html
 import importlib.util
 import json
 import os
 import re
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -165,6 +169,10 @@ CREATE VIRTUAL TABLE items_fts USING fts5(kind UNINDEXED, key UNINDEXED, name, b
 CREATE TABLE repo_vectors (
     key TEXT PRIMARY KEY,
     vector BLOB NOT NULL
+);
+CREATE TABLE repo_hashes (
+    key TEXT PRIMARY KEY,
+    hash TEXT NOT NULL
 );
 CREATE TABLE meta (
     name TEXT PRIMARY KEY,
@@ -1043,6 +1051,8 @@ def write_index(db_path, repos, notes, embedder=None):
                     "INSERT INTO items_fts (kind, key, name, body) VALUES ('repo', ?, ?, ?)",
                     (key, display, repo_body(record)),
                 )
+                conn.execute("INSERT INTO repo_hashes (key, hash) VALUES (?, ?)",
+                             (key, repo_hash(record, key)))
             if embedder is not None:
                 vectors = {}
                 for key in sorted(repos):
@@ -1071,6 +1081,61 @@ def write_index(db_path, repos, notes, embedder=None):
         except OSError:
             pass
         raise
+
+
+class IndexLocked(IndexToolError):
+    """Another build or refresh holds the index lock."""
+
+
+@contextlib.contextmanager
+def index_lock(db_path):
+    """One writer at a time: a build and a refresh never run together."""
+    lock_path = os.path.abspath(db_path) + ".lock"
+    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+    handle = open(lock_path, "a+")
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise IndexLocked(f"another build or refresh is running ({lock_path})") from error
+        yield
+    finally:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        finally:
+            handle.close()
+
+
+def repo_hash(record, key):
+    """What a row is made of, so an unchanged row can be left alone."""
+    stars = record.get("stars")
+    material = "\x1f".join([
+        repo_text(record, key),
+        str(record.get("topics") or ""),
+        "" if stars is None else str(stars),
+        ",".join(sorted(record.get("sources") or [])),
+        ",".join(sorted(record.get("library_pages") or [])),
+        str(record.get("description") or ""),
+    ])
+    return hashlib.sha1(material.encode("utf-8")).hexdigest()
+
+
+def _insert_repo(conn, key, record):
+    display = record["display_name"] or key
+    conn.execute(
+        "INSERT INTO repos VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (key, display, record["description"], record["topics"], record["stars"], record["language"],
+         record["first_seen"], record["last_seen"], json.dumps(sorted(record["sources"])),
+         json.dumps(sorted(record["library_pages"]))))
+    conn.execute("INSERT INTO items_fts (kind, key, name, body) VALUES ('repo', ?, ?, ?)",
+                 (key, display, repo_body(record)))
+
+
+def _drop_repo(conn, key):
+    conn.execute("DELETE FROM repos WHERE full_name = ?", (key,))
+    conn.execute("DELETE FROM items_fts WHERE kind = 'repo' AND key = ?", (key,))
+    conn.execute("DELETE FROM repo_vectors WHERE key = ?", (key,))
+    conn.execute("DELETE FROM repo_hashes WHERE key = ?", (key,))
 
 
 def finalize_descriptions(repos):
@@ -1104,13 +1169,12 @@ def finalize_descriptions(repos):
             break
 
 
-def run_build(settings, settings_dir):
-    """Rebuild everything. Returns a summary dict; never writes a partial index."""
+def collect_sources(settings, settings_dir):
+    """Every source, read into records and notes. Used by build and by refresh."""
     warnings = []
     stats = {"pages_read": 0, "pages_skipped": 0, "lists_read": 0, "state_files_read": 0, "catalogue_entries": 0}
     repos = {}
     notes = []
-
     build_from_library(repos, settings["index.library_dir"], warnings, stats)
     build_from_radar_lists(repos, settings["index.radar_lists_dir"], warnings, stats, settings["output.file_prefix"])
     build_from_radar_state(repos, settings["index.radar_state_dir"], warnings, stats)
@@ -1118,6 +1182,122 @@ def run_build(settings, settings_dir):
     finalize_descriptions(repos)
     note_paths = [resolve_note_path(pattern, settings_dir) for pattern in settings["index.note_paths"]]
     build_from_notes(notes, note_paths, warnings)
+    return repos, notes, stats, warnings
+
+
+def run_refresh(settings, settings_dir):
+    """Bring an existing index up to date, atomically, without re-embedding what did not change.
+
+    The build is always a full rebuild; this is the cheap daily step. It reads
+    every source as the build does, compares each row's fingerprint with the one
+    stored in the index, and touches only the rows that differ. The work happens
+    in a copy beside the index, which replaces it only when everything has
+    succeeded, so a failure leaves the last good index exactly as it was.
+    """
+    db_path = settings["index.db_path"]
+    if not os.path.exists(db_path):
+        raise IndexToolError(f"no index at {db_path}; run the build command first")
+    with index_lock(db_path):
+        repos, notes, stats, warnings = collect_sources(settings, settings_dir)
+        embedder = None
+        if settings["meaning.enabled"]:
+            embedder = open_embedder(settings)
+
+        conn = sqlite3.connect(db_path)
+        try:
+            stored = dict(conn.execute("SELECT key, hash FROM repo_hashes").fetchall()) \
+                if _has_table(conn, "repo_hashes") else {}
+            meta = dict(conn.execute("SELECT name, value FROM meta").fetchall())
+            known = {row[0] for row in conn.execute("SELECT full_name FROM repos")}
+        finally:
+            conn.close()
+
+        model_changed = False
+        if embedder is not None:
+            # No warm-up call: the model is named by the settings, and the
+            # recorded name is compared with that name. The dimension follows
+            # the vectors themselves, and write_vectors refuses a mixed set.
+            describe = embedder.describe()
+            recorded_model = meta.get("embed_model", "")
+            recorded_revision = meta.get("embed_revision", "")
+            if (recorded_model and describe.get("model") and recorded_model != describe["model"]) or \
+                    (recorded_revision and describe.get("revision") and
+                     recorded_revision != describe["revision"]):
+                model_changed = True
+
+        current = {key: repo_hash(record, key) for key, record in repos.items()}
+        added = sorted(key for key in repos if key not in known)
+        changed = sorted(key for key in repos if key in known and stored.get(key) != current[key])
+        removed = sorted(key for key in known if key not in repos)
+        kept = len(repos) - len(added) - len(changed)
+        to_embed = sorted(repos) if model_changed else sorted(set(added) | set(changed))
+
+        folder = os.path.dirname(os.path.abspath(db_path))
+        handle_fd, tmp_path = tempfile.mkstemp(prefix=os.path.basename(db_path) + ".refresh-tmp.", dir=folder)
+        os.close(handle_fd)
+        try:
+            shutil.copy2(db_path, tmp_path)
+            work = sqlite3.connect(tmp_path)
+            try:
+                # An index built before fingerprints existed has no such table.
+                work.execute("CREATE TABLE IF NOT EXISTS repo_hashes (key TEXT PRIMARY KEY, hash TEXT NOT NULL)")
+                for key in removed:
+                    _drop_repo(work, key)
+                for key in sorted(set(added) | set(changed)):
+                    _drop_repo(work, key)
+                    _insert_repo(work, key, repos[key])
+                    work.execute("INSERT OR REPLACE INTO repo_hashes (key, hash) VALUES (?, ?)",
+                                 (key, current[key]))
+                if embedder is not None:
+                    vectors = {}
+                    for key in to_embed:
+                        vectors[key] = embedder.encode(repo_text(repos[key], key))
+                    if model_changed:
+                        work.execute("DELETE FROM repo_vectors")
+                    write_vectors(work, vectors, embedder.describe())
+                else:
+                    for key in removed + sorted(set(added) | set(changed)):
+                        work.execute("DELETE FROM repo_vectors WHERE key = ?", (key,))
+                work.execute("DELETE FROM notes")
+                work.execute("DELETE FROM items_fts WHERE kind = 'note'")
+                for note_id, note in enumerate(notes, start=1):
+                    work.execute("INSERT INTO notes VALUES (?, ?, ?, ?)",
+                                 (note_id, note["source"], note["title"], note["text"]))
+                    work.execute("INSERT INTO items_fts (kind, key, name, body) VALUES ('note', ?, ?, ?)",
+                                 (note["source"], note["title"], note["text"]))
+                work.execute("INSERT OR REPLACE INTO meta (name, value) VALUES ('refreshed_at', ?)",
+                             (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),))
+                work.execute("INSERT OR REPLACE INTO meta (name, value) VALUES ('repo_count', ?)",
+                             (str(len(repos)),))
+                broken = work.execute("PRAGMA integrity_check").fetchone()[0]
+                if broken != "ok":
+                    raise IndexToolError(f"the refreshed index did not pass its own check: {broken}")
+                work.commit()
+            finally:
+                work.close()
+            os.replace(tmp_path, db_path)
+        except BaseException as error:
+            try:
+                os.unlink(tmp_path)
+            finally:
+                if isinstance(error, (IndexToolError, MeaningUnavailable, MeaningStale)):
+                    raise
+                raise IndexToolError(f"refresh failed, last good index kept: {error}") from error
+    return {
+        "added": len(added), "changed": len(changed), "removed": len(removed), "kept": kept,
+        "embedded": len(to_embed), "model_changed": model_changed, "repos": len(repos),
+        "notes": len(notes), "warnings": warnings, "pages_read": stats["pages_read"],
+        "catalogue_entries": stats["catalogue_entries"],
+    }
+
+
+def _has_table(conn, name):
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def run_build(settings, settings_dir):
+    """Rebuild everything. Returns a summary dict; never writes a partial index."""
+    repos, notes, stats, warnings = collect_sources(settings, settings_dir)
 
     embedder = None
     if settings["meaning.enabled"]:
@@ -1706,6 +1886,10 @@ def parse_args(args):
         if rest:
             raise IndexToolError(f"build takes no arguments, got {rest[0]!r}")
         return "build", {}, settings_path
+    if command == "refresh":
+        if rest:
+            raise IndexToolError(f"refresh takes no arguments, got {rest[0]!r}")
+        return "refresh", {}, settings_path
     if command == "search":
         if not rest:
             raise IndexToolError("search needs text to look for")
@@ -1870,6 +2054,25 @@ def main(argv):
         return 2
     settings_dir = os.path.dirname(os.path.abspath(settings_path)) if settings_path else os.getcwd()
 
+    if command == "refresh":
+        started = time.monotonic()
+        try:
+            summary = run_refresh(settings, settings_dir)
+        except IndexLocked as error:
+            print(f"gitradar-index.py: {error}", file=sys.stderr)
+            return 3
+        except (IndexToolError, MeaningUnavailable, MeaningStale) as error:
+            print(f"gitradar-index.py: {error}", file=sys.stderr)
+            return 2
+        seconds = time.monotonic() - started
+        print(f"refresh: {summary['added']} new, {summary['changed']} changed, "
+              f"{summary['removed']} gone, {summary['kept']} kept, {summary['embedded']} embedded"
+              + (", model changed so everything was re-embedded" if summary["model_changed"] else ""))
+        for warning in summary["warnings"]:
+            print(f"  warning: {warning}", file=sys.stderr)
+        print(f"index: {db_path} ({summary['repos']} repos, {summary['notes']} notes, "
+              f"{seconds:.1f}s)")
+        return 0
     if command == "build":
         started = time.monotonic()
         summary = run_build(settings, settings_dir)

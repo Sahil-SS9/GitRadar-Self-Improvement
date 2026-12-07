@@ -1,0 +1,188 @@
+"""The refresh command: incremental, atomic, locked.
+
+Sources are small temp folders written by the test, so what is asserted is the
+bookkeeping: what was added, changed, removed, kept, and - the point of it -
+that unchanged rows are not embedded again.
+"""
+
+import io
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
+
+from test_gitradar import ROOT, load_module
+
+INDEX = "scripts/gitradar-index.py"
+
+
+class CountingEmbedder:
+    def __init__(self, model="fake-embed", revision="rev-1", fail_on=None):
+        self.model, self.revision = model, revision
+        self.texts = []
+        self.fail_on = fail_on
+
+    def encode(self, text):
+        self.texts.append(text)
+        if self.fail_on and self.fail_on in text:
+            raise RuntimeError("the model fell over")
+        return [float(len(text) % 7), 1.0, 0.5]
+
+    encode_query = encode
+
+    def describe(self):
+        return {"model": self.model, "revision": self.revision, "dim": 3}
+
+
+class RefreshCase(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="gitradar-refresh-")
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.library = os.path.join(self.folder, "library")
+        self.lists = os.path.join(self.folder, "lists")
+        self.state = os.path.join(self.folder, "state")
+        self.catalog = os.path.join(self.folder, "catalog.json")
+        for folder in (self.library, self.lists, self.state):
+            os.makedirs(folder)
+        with open(self.catalog, "w", encoding="utf-8") as handle:
+            json.dump({"plugins": []}, handle)
+        self.settings = os.path.join(self.folder, "settings.json")
+        with open(ROOT / "config" / "settings.example.json", encoding="utf-8") as handle:
+            settings = json.load(handle)
+        settings["paths"] = {"data_dir": os.path.join(self.folder, "data"),
+                             "output_dir": os.path.join(self.folder, "out")}
+        settings["index"] = {"db_path": os.path.join(self.folder, "index.sqlite"),
+                             "library_dir": self.library,
+                             "radar_lists_dir": self.lists,
+                             "radar_state_dir": self.state,
+                             "catalog_path": self.catalog,
+                             "note_paths": []}
+        settings["meaning"] = {"enabled": True, "socket": "/nonexistent.sock",
+                               "model": "fake-embed", "revision": "rev-1", "timeout": 1}
+        json.dump(settings, open(self.settings, "w", encoding="utf-8"))
+        os.makedirs(os.path.join(self.folder, "data"), exist_ok=True)
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "invented-test-value"}):
+            self.module = load_module("refresh_probe", INDEX,
+                                      argv=["probe", "--settings", self.settings])
+        self.embedder = CountingEmbedder()
+
+    def write_page(self, name, description):
+        path = os.path.join(self.library, f"{name.replace('/', '-')}.md")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("---\n"
+                         f"title: {name}\n"
+                         f"upstream_url: https://github.com/{name}\n"
+                         "---\n\n"
+                         f"{description}\n")
+
+    def remove_page(self, name):
+        os.remove(os.path.join(self.library, f"{name.replace('/', '-')}.md"))
+
+    def run_command(self, command, embedder=None):
+        embedder = embedder or self.embedder
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(self.module, "open_embedder", return_value=embedder), \
+             mock.patch.object(sys, "argv", [str(ROOT / INDEX), "--settings", self.settings]), \
+             redirect_stdout(out), redirect_stderr(err):
+            code = self.module.main([str(ROOT / INDEX), command, "--settings", self.settings])
+        return code, out.getvalue(), err.getvalue()
+
+    def rows(self):
+        conn = sqlite3.connect(os.path.join(self.folder, "index.sqlite"))
+        try:
+            return dict(conn.execute("SELECT full_name, description FROM repos").fetchall())
+        finally:
+            conn.close()
+
+    def vectors(self):
+        conn = sqlite3.connect(os.path.join(self.folder, "index.sqlite"))
+        try:
+            return dict(conn.execute("SELECT key, vector FROM repo_vectors").fetchall())
+        finally:
+            conn.close()
+
+
+class RefreshTests(RefreshCase):
+    def setUp(self):
+        super().setUp()
+        self.write_page("acme/one", "a local file helper")
+        self.write_page("acme/two", "a note indexer")
+        code, out, err = self.run_command("build")
+        self.assertEqual(code, 0, err)
+        self.embedder.texts.clear()
+
+    def test_a_new_page_is_added_and_only_it_is_embedded(self):
+        self.write_page("acme/three", "a clipboard daemon")
+        code, out, err = self.run_command("refresh")
+        self.assertEqual(code, 0, err)
+        self.assertIn("acme/three", self.rows())
+        self.assertEqual(len(self.embedder.texts), 1, self.embedder.texts)
+        self.assertIn("clipboard", self.embedder.texts[0])
+        self.assertIn("1 new", out)
+
+    def test_a_changed_description_is_re_embedded_and_re_searchable(self):
+        before = self.vectors()["acme/one"]
+        self.write_page("acme/one", "a semantic filesystem bridge")
+        code, out, err = self.run_command("refresh")
+        self.assertEqual(code, 0, err)
+        self.assertNotEqual(self.vectors()["acme/one"], before)
+        self.assertEqual(len(self.embedder.texts), 1)
+        self.assertIn("semantic", self.rows()["acme/one"])
+
+    def test_an_unchanged_index_is_not_touched(self):
+        before = dict(self.vectors())
+        code, out, err = self.run_command("refresh")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.embedder.texts, [])
+        self.assertEqual(self.vectors(), before)
+        self.assertIn("0 new", out)
+
+    def test_a_removed_page_leaves_the_index(self):
+        self.remove_page("acme/two")
+        code, out, err = self.run_command("refresh")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("acme/two", self.rows())
+        self.assertNotIn("acme/two", self.vectors())
+        self.assertIn("1 gone", out)
+
+    def test_a_model_change_re_embeds_everything(self):
+        # A model change is a change of the name in the settings, which is what
+        # the index records; the adapter reports the name it is configured with.
+        settings = json.load(open(self.settings, encoding="utf-8"))
+        settings["meaning"]["model"] = "other-embed"
+        settings["meaning"]["revision"] = "rev-2"
+        json.dump(settings, open(self.settings, "w", encoding="utf-8"))
+        changed = CountingEmbedder(model="other-embed", revision="rev-2")
+        code, out, err = self.run_command("refresh", embedder=changed)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(changed.texts), 2, changed.texts)
+        self.assertIn("model changed", out)
+
+    def test_a_failure_leaves_the_last_good_index_and_says_so(self):
+        self.write_page("acme/one", "a semantic filesystem bridge")
+        before = self.rows()
+        broken = CountingEmbedder(fail_on="semantic")
+        code, out, err = self.run_command("refresh", embedder=broken)
+        self.assertNotEqual(code, 0)
+        self.assertIn("last good index", err + out)
+        self.assertEqual(self.rows(), before)
+
+    def test_a_second_refresh_is_refused_while_the_lock_is_held(self):
+        import fcntl
+        lock_path = os.path.join(self.folder, "index.sqlite.lock")
+        with open(lock_path, "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.write_page("acme/three", "a clipboard daemon")
+            code, out, err = self.run_command("refresh")
+        self.assertEqual(code, 3)
+        self.assertIn("another build or refresh", err + out)
+        self.assertNotIn("acme/three", self.rows())
+
+
+if __name__ == "__main__":
+    unittest.main()

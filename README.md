@@ -356,6 +356,7 @@ Default threshold: 75. Range: 25-500.
 
 ```bash
 python3 scripts/gitradar-index.py build --settings config/settings.example.json
+python3 scripts/gitradar-index.py refresh --settings config/settings.example.json
 python3 scripts/gitradar-index.py search "session replay" --settings config/settings.example.json
 python3 scripts/gitradar-index.py idea-check "a local memory store for agents" --settings config/settings.example.json
 python3 scripts/gitradar-index.py mark acme/tool useful --note "the proxy we wanted" --settings config/settings.example.json
@@ -363,6 +364,7 @@ python3 scripts/gitradar-index.py marks --settings config/settings.example.json
 ```
 
 - **build** rebuilds the whole index from the configured sources. The same inputs always give the same file, and the new file replaces the old one atomically. A source that is missing or unreadable is reported as a warning and skipped; the build still finishes.
+- **refresh** brings an existing index up to date without re-embedding what did not change: it reads the sources as a build does, compares each row's fingerprint with the one the index stored, and touches only the rows that differ (new, changed, gone). The work happens in a copy beside the index, which replaces it only if everything succeeded, so a failed refresh leaves the last good index exactly as it was and says so. One writer at a time: a `.lock` file beside the index means a second build or refresh is refused (exit 3) rather than racing. A change of embedding model or revision re-embeds every row. The daily wiring: run it once a day after the radar's own daily run, in the same step that reads the radar output — nothing else has to know about it.
 - **search** ranks matches with SQLite FTS5. A repo whose name holds the words ranks above one that only mentions them, and notes are returned alongside repos. `-n N` limits the results (10).
 - **idea-check** answers for one idea, every item linked: what exists and is live, what is dead (gone, archived, or quiet 90+ days), what was **not checked** (a lookup that failed says nothing about the repo, so it is its own list and out of every count), what we already hold, and the evidence for the gap. A repo that has moved is judged where it is now - archived, quiet or active - with "renamed from X to Y" as detail. The live search is the idea as typed, with no date window, capped at five searches per check; inside the radar's busy windows it is skipped and the answer says so, and `--wait` waits for the window to end instead. Each search's outcome is reported - `ok`, `partial`, `refused` or `failed` with the reason - so an outage can never read as evidence for a gap. A live hit is matched to the index by the recorder's lower-case key, so a repo we hold shows under "already ours" and is looked up once. `--json` gives the same answer as JSON.
 - **mark** records what a repo was worth: `useful`, `not-useful` (recorded as irrelevant) or `tried`, through the radar's outcome recorder, so marks and its other outcomes live in one file. `--note` keeps a line of why. Marking needs no index.
