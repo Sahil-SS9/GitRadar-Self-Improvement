@@ -74,3 +74,50 @@ def snapshot(folder):
             with open(path, "rb") as handle:
                 found[os.path.relpath(path, folder)] = handle.read()
     return found
+
+
+def make_wiki_files(testcase, files):
+    """A scratch git repo with the given {relative path: bytes}. Returns its path."""
+    folder = tempfile.mkdtemp(prefix="gitradar-library-test-")
+    testcase.addCleanup(shutil.rmtree, folder, True)
+    for rel, data in files.items():
+        path = os.path.join(folder, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(data)
+    git(folder, "init", "-q", "-b", "main")
+    git(folder, "config", "user.name", "Test")
+    git(folder, "config", "user.email", "t@example.invalid")
+    git(folder, "add", "-A")
+    git(folder, "commit", "-q", "-m", "start")
+    return folder
+
+
+def repo_page(title, created="2026-08-01", updated=None, stars=10, classification="ADOPT",
+              what="", adoption="evaluated", desc="A small tool.", extra="", why="Stock reason.",
+              glued=False):
+    """An invented library page in the radar's usual shape, as bytes."""
+    what_line = f"what_we_did: {what}" if what else 'what_we_did: ""'
+    head = [
+        "---",
+        f"title: {title}",
+        f"created: {created}",
+        f"updated: {updated or created}",
+        "type: repo",
+        "tags: [gitradar, tools]",
+        f"stars: {stars}",
+        "language: Go",
+        f"classification: {classification}",
+        f"adoption_status: {adoption}",
+        f"upstream_url: https://github.com/{title}",
+        f"why_it_matters: {why}",
+    ]
+    if glued:
+        head.append("what_we_did: ---")
+    else:
+        head += [what_line, "---"]
+    body = ["", f"# {title}", "", f"**Classification:** {classification} | **Score:** 50.0", "",
+            desc, "", f"**Why it matters:** {why}", ""]
+    if extra:
+        body += [extra, ""]
+    return "\n".join(head + body).encode()

@@ -145,9 +145,11 @@ def library_pages(wiki_dir):
 
 # ── Planning ──────────────────────────────────────────────────────────────
 
-def _plan_id(base, transforms, entries, units):
-    body = json.dumps({"base": base, "transforms": transforms, "entries": entries, "units": units},
-                      sort_keys=True, separators=(",", ":"))
+def _plan_id(base, transforms, entries, units, groups=None):
+    document = {"base": base, "transforms": transforms, "entries": entries, "units": units}
+    if groups is not None:
+        document["groups"] = groups
+    body = json.dumps(document, sort_keys=True, separators=(",", ":"))
     return _sha256(body.encode("utf-8"))
 
 
@@ -173,7 +175,7 @@ def _entry(path, action, before, after):
             "after_sha256": None if after is None else _sha256(after)}
 
 
-def make_plan(wiki_dir, transforms, changes, skipped, units=None):
+def make_plan(wiki_dir, transforms, changes, skipped, units=None, groups=None):
     """A plan from a set of changes: {library path: new bytes, or None to delete}.
 
     Paths are relative to the library root (repos/x.md, repos/index.md,
@@ -195,9 +197,12 @@ def make_plan(wiki_dir, transforms, changes, skipped, units=None):
             after[path] = new
     units = len(entries) if units is None else units
     base = _git_head(wiki_dir)
-    return {"schema": PLAN_SCHEMA, "plan_id": _plan_id(base, list(transforms), entries, units),
+    plan = {"schema": PLAN_SCHEMA, "plan_id": _plan_id(base, list(transforms), entries, units, groups),
             "base": base, "transforms": list(transforms), "entries": entries, "units": units,
             "skipped": skipped, "_after": after}
+    if groups is not None:
+        plan["groups"] = groups
+    return plan
 
 
 def plan_changes(wiki_dir, transforms, now, limit=None, min_age_days=MIN_AGE_DAYS):
@@ -253,6 +258,16 @@ def _diff_text(wiki_dir, plan):
 def _summary_text(plan):
     skipped = plan["skipped"]
     deletes = sum(1 for e in plan["entries"] if e["action"] == "delete")
+    if "groups" in plan:
+        stats = plan.get("stats", {})
+        return (f"Plan {plan['plan_id'][:12]}: {len(plan['groups'])} groups merge "
+                f"({deletes} pages removed, {len(plan['entries']) - deletes} files edited, "
+                f"{stats.get('links_rewritten', 0)} links rewritten).\n"
+                f"{len(plan.get('review', []))} groups need review (listed in review.json); "
+                f"left alone: {skipped['too_new']} groups with a page under {MIN_AGE_DAYS} days old, "
+                f"{skipped['over_limit']} over the limit.\n"
+                f"Made from library commit {plan['base'] or '(not a git repo)'}.\n\n"
+                + "".join(f"  {e['action']} {e['path']}\n" for e in plan["entries"]))
     lines = [
         f"Plan {plan['plan_id'][:12]}: {len(plan['entries'])} pages change "
         f"({deletes} removed; {plan['units']} units; transforms: {', '.join(plan['transforms'])}).",
@@ -285,6 +300,9 @@ def write_plan(plan_dir, wiki_dir, plan):
     document = {key: value for key, value in plan.items() if key != "_after"}
     with open(os.path.join(plan_dir, "plan.json"), "w", encoding="utf-8") as handle:
         json.dump(document, handle, indent=2, sort_keys=True)
+    if "review" in plan:
+        with open(os.path.join(plan_dir, "review.json"), "w", encoding="utf-8") as handle:
+            json.dump(plan["review"], handle, indent=2, sort_keys=True)
     with open(os.path.join(plan_dir, "diff.patch"), "wb") as handle:
         handle.write(_bytes(_diff_text(wiki_dir, plan)))
     with open(os.path.join(plan_dir, "summary.txt"), "w", encoding="utf-8") as handle:
@@ -297,7 +315,7 @@ def load_plan(plan_dir):
         with open(os.path.join(plan_dir, "plan.json"), encoding="utf-8") as handle:
             plan = json.load(handle)
         entries = plan["entries"]
-        expected = _plan_id(plan["base"], plan["transforms"], entries, plan["units"])
+        expected = _plan_id(plan["base"], plan["transforms"], entries, plan["units"], plan.get("groups"))
     except (OSError, ValueError, KeyError, TypeError) as err:
         raise LibraryToolError(f"cannot read the plan in {plan_dir}: {err}") from err
     if plan.get("plan_id") != expected:
@@ -659,6 +677,311 @@ def undo_plan(plan_id, wiki_dir, backup_root, now, dry_run=True):
     return {"plan_id": plan_id, "restore": restore, "diverged": diverged, "dry_run": False}
 
 
+# ── Merging duplicate pages (item 1) ──────────────────────────────────────
+
+DEFAULTS = {"what_we_did": ("", "---"), "adoption_status": ("", "evaluated")}
+LINK = re.compile(r"\[\[([^\]\|#\n]+?)([|#][^\]\n]*)?\]\]")
+TOTAL = re.compile(r"(Total repository briefs:[ \t]*)[\d,]+")
+INDEX_FILES = ("repos/index.md", "_meta/repo-index.md")
+_LABEL = re.compile(r"^\*\*[^*\n]{1,40}:?\*\*:?")
+_HEAD = re.compile(r"^#{1,3} ")
+_TEMPLATE = re.compile(r"^(Why it matters|Classification|Description|Source|Score|Upstream|Index)\b"
+                       r"|^- (Upstream|Index):|^\(Description truncated|^\*\*(ADOPT|EXTRACT|INSPIRATION|FORK/PRODUCT|PLUGIN/SKILL)")
+
+
+def _header_span(text):
+    """(first, closing) line indexes of a closed header, or None."""
+    lines = text.split("\n")
+    if not lines or lines[0].strip() != "---":
+        return None
+    for index in range(1, len(lines)):
+        if lines[index].strip() == "---":
+            return 0, index
+    return None
+
+
+def _raw_field(text, key):
+    span = _header_span(text)
+    if span is None:
+        return None
+    for line in text.split("\n")[span[0] + 1:span[1]]:
+        if line.startswith(f"{key}:"):
+            return line
+    return None
+
+
+def _field_value(text, key):
+    line = _raw_field(text, key)
+    if line is None:
+        return ""
+    return line.split(":", 1)[1].strip().strip("\"'")
+
+
+def _set_field(text, key, new_line):
+    """Replace the header line for key, or add it just before the closing marker."""
+    lines = text.split("\n")
+    span = _header_span(text)
+    for index in range(span[0] + 1, span[1]):
+        if lines[index].startswith(f"{key}:"):
+            lines[index] = new_line
+            return "\n".join(lines)
+    lines.insert(span[1], new_line)
+    return "\n".join(lines)
+
+
+def _body_lines(text):
+    lines = text.split("\n")
+    span = _header_span(text)
+    return lines[span[1] + 1:] if span else lines
+
+
+def _generated(lines):
+    """Stripped body lines that the radar or librarian template writes, so losing one loses nothing."""
+    out, prev_generated, seen_prose = set(), False, False
+    for raw in lines:
+        s = raw.strip()
+        if not s:
+            continue
+        if _HEAD.match(s) or _LABEL.match(s) or _TEMPLATE.match(s):
+            out.add(s)
+            prev_generated = True
+            continue
+        if prev_generated and not s.startswith(("- ", "[[")):
+            out.add(s)  # the one value line after a generated label or heading
+        elif not seen_prose and not s.startswith(("- ", "[[")):
+            out.add(s)  # the description paragraph: a field, kept as the newest version
+        seen_prose = seen_prose or not s.startswith(("- ", "[["))
+        prev_generated = False
+    return out
+
+
+def _lost_lines(survivor_text, dropped_text):
+    have = {l.strip() for l in _body_lines(survivor_text) if l.strip()}
+    skip = _generated(_body_lines(dropped_text))
+    return [l.strip() for l in _body_lines(dropped_text)
+            if l.strip() and l.strip() not in have and l.strip() not in skip]
+
+
+def _stem(path):
+    return os.path.splitext(os.path.basename(path))[0]
+
+
+def _wiki_pages(wiki_dir):
+    """Every .md file in the library repo outside .git, as relative paths with forward slashes."""
+    found = []
+    for root, dirs, files in os.walk(wiki_dir):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(files):
+            if name.endswith(".md"):
+                found.append(os.path.relpath(os.path.join(root, name), wiki_dir).replace(os.sep, "/"))
+    return found
+
+
+def _rewrite_links(text, targets):
+    """Point [[removed]] links at the survivor. targets: {lower stem: survivor stem}. Returns (text, count)."""
+    count = [0]
+
+    def swap(match):
+        target = match.group(1).strip()
+        prefix, _, base = target.rpartition("/")
+        if prefix and prefix.lower() != "repos":
+            return match.group(0)
+        suffix = ".md" if base.lower().endswith(".md") else ""
+        stem = base[:-3] if suffix else base
+        new = targets.get(stem.lower())
+        if new is None or new == stem:
+            return match.group(0)
+        count[0] += 1
+        return f"[[{prefix + '/' if prefix else ''}{new}{suffix}{match.group(2) or ''}]]"
+
+    return LINK.sub(swap, text), count[0]
+
+
+def _fix_index_rows(text, targets):
+    """Drop a row for a removed page when the survivor has one; else point the row at the survivor."""
+    first = re.compile(r"\[\[([^\]\|#\n]+?)(?:[|#][^\]\n]*)?\]\]")
+    rows_have = {m.group(1).strip().lower() for line in text.split("\n") if line.startswith("|")
+                 for m in [first.search(line)] if m}
+    out = []
+    for line in text.split("\n"):
+        match = first.search(line) if line.startswith("|") else None
+        if match:
+            new = targets.get(match.group(1).strip().lower())
+            if new is not None and new.lower() in rows_have:
+                continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def plan_merge(wiki_dir, now, limit=None, min_age_days=MIN_AGE_DAYS):
+    """Plan the merge of duplicate pages. Writes nothing."""
+    if limit is not None and limit > HARD_CEILING:
+        raise LibraryToolError(f"a plan may not hold more than {HARD_CEILING} pages")
+    index = _index_module()
+    youngest = (now - timedelta(days=min_age_days)).date()
+    names = library_pages(wiki_dir)
+    texts = {n: _text(_read_bytes(os.path.join(wiki_dir, "repos", n))) for n in names}
+    by_key = {}
+    for name in names:
+        record = index.library_page(name, texts[name])
+        if record is not None:
+            by_key.setdefault(record[0], []).append(name)
+    skipped, review, plans = {"too_new": 0, "over_limit": 0}, [], {}
+    for key in sorted(k for k, v in by_key.items() if len(v) > 1):
+        pages = sorted(by_key[key])
+        fixed = {n: repair_header(texts[n]) for n in pages}
+        fields = {n: index.front_matter(fixed[n])[0] for n in pages}
+        days = [fields[n].get("created", "")[:10] for n in pages]
+        if any(d >= youngest.isoformat() for d in days if d):
+            skipped["too_new"] += 1
+            continue
+        slug = key.replace("/", "-") + ".md"
+        if slug in pages:
+            canonical = slug
+        else:
+            variants = sorted((n for n in pages if n.lower() == slug),
+                              key=lambda n: (fields[n].get("created", ""), n))
+            if not variants:
+                review.append({"key": key, "pages": pages, "reason": "no_canonical"})
+                continue
+            canonical = variants[0]
+        source = max(pages, key=lambda n: (fields[n].get("updated", ""), fields[n].get("created", ""),
+                                           n == canonical))
+        survivor = fixed[source]
+        reason = None
+        for field in ("what_we_did", "adoption_status"):
+            values = {_field_value(fixed[n], field) for n in pages} - set(DEFAULTS[field])
+            if len(values) > 1:
+                reason = f"conflict_{field}"
+                break
+            if values and _field_value(survivor, field) in DEFAULTS[field]:
+                donor = next(n for n in pages if _field_value(fixed[n], field) in values)
+                survivor = _set_field(survivor, field, _raw_field(fixed[donor], field))
+        if reason is None:
+            dropped = [n for n in pages if n != source]
+            if any(_lost_lines(fixed[source], fixed[n]) for n in dropped):
+                reason = "body_content"
+        if reason:
+            review.append({"key": key, "pages": pages, "reason": reason})
+            continue
+        removed = [n for n in pages if n != canonical]
+        survivor = _set_field(survivor, "created", f"created: {min(d for d in days if d) if any(days) else ''}"
+                              if any(days) else _raw_field(survivor, "created") or "created: ")
+        survivor = _set_field(survivor, "merged_from", f"merged_from: [{', '.join(removed)}]")
+        plans[key] = {"key": key, "survivor": f"repos/{canonical}", "source": f"repos/{source}",
+                      "removed": [f"repos/{n}" for n in removed], "text": survivor}
+    keys = sorted(plans)
+    # A removed stem that some page staying in the library also answers to would change what its links mean.
+    while True:
+        removed_paths = {p for k in keys for p in plans[k]["removed"]}
+        staying = {_stem(p).lower() for p in _wiki_pages(wiki_dir) if p not in removed_paths}
+        clash = [k for k in keys if any(_stem(p).lower() in staying for p in plans[k]["removed"])]
+        if not clash:
+            break
+        for k in clash:
+            review.append({"key": k, "pages": sorted(os.path.basename(p) for p in
+                                                       plans[k]["removed"] + [plans[k]["survivor"]]),
+                           "reason": "link_collision"})
+        keys = [k for k in keys if k not in clash]
+    if limit is not None and len(keys) > limit:
+        skipped["over_limit"] = len(keys) - limit
+        keys = keys[:limit]
+    targets = {_stem(p).lower(): _stem(plans[k]["survivor"]) for k in keys for p in plans[k]["removed"]}
+    removed_paths = {p for k in keys for p in plans[k]["removed"]}
+    changes = {p: None for p in removed_paths}
+    for k in keys:
+        changes[plans[k]["survivor"]] = plans[k]["text"]
+    total = len(names) - len(removed_paths)
+    links = 0
+    if keys:
+        for path in _wiki_pages(wiki_dir):
+            if path in removed_paths:
+                continue
+            text = changes.get(path) if changes.get(path) is not None else _text(_read_bytes(os.path.join(wiki_dir, path)))
+            new = text
+            if path in INDEX_FILES:
+                new = TOTAL.sub(lambda m: f"{m.group(1)}{total:,}", _fix_index_rows(new, targets))
+            new, count = _rewrite_links(new, targets)
+            links += count
+            if new != text or path in changes:
+                changes[path] = _bytes(new) if isinstance(new, str) else new
+    changes = {p: (_bytes(v) if isinstance(v, str) else v) for p, v in changes.items()}
+    groups = [{"key": k, "survivor": plans[k]["survivor"], "removed": sorted(plans[k]["removed"]),
+               "source": plans[k]["source"]} for k in keys]
+    plan = make_plan(wiki_dir, ["merge"], changes, skipped, units=len(keys), groups=groups)
+    plan["review"] = sorted(review, key=lambda r: (r["reason"], r["key"]))
+    plan["stats"] = {"groups": len(keys), "removed": len(removed_paths), "links_rewritten": links}
+    return plan
+
+
+def _merge_plan_check(plan, wiki_dir, originals):
+    """After writing: one page per merged repo, links and totals follow, nothing from a group lost."""
+    index = _index_module()
+
+    def bad(message):
+        raise LibraryToolError(message, "validation_failed")
+
+    removed_stems = {}
+    for group in plan.get("groups", []):
+        survivor = _text(_read_bytes(os.path.join(wiki_dir, group["survivor"])))
+        fields, closed = index.front_matter(survivor)
+        if not closed:
+            bad(f"{group['survivor']} does not close its header")
+        names = sorted(os.path.basename(p) for p in group["removed"])
+        if _field_value(survivor, "merged_from") != "[" + ", ".join(names) + "]":
+            bad(f"{group['survivor']} does not name the pages it came from")
+        olds = [_text(originals[p]) for p in group["removed"] + [group["survivor"]]]
+        olds = [repair_header(t) for t in olds]
+        created = [_field_value(t, "created") for t in olds if _field_value(t, "created")]
+        if created and fields.get("created", "") != min(created):
+            bad(f"{group['survivor']} did not keep the earliest created date")
+        for field in ("what_we_did", "adoption_status"):
+            for old in olds:
+                value = _field_value(old, field)
+                if value not in DEFAULTS[field] and _field_value(survivor, field) != value:
+                    bad(f"{group['survivor']} lost its {field}")
+        for path in group["removed"]:
+            removed_stems[_stem(path).lower()] = group["survivor"]
+    count = len(library_pages(wiki_dir))
+    for path in _wiki_pages(wiki_dir):
+        text = _text(_read_bytes(os.path.join(wiki_dir, path)))
+        for match in LINK.finditer(text):
+            base = match.group(1).strip().rpartition("/")[2]
+            if (base[:-3] if base.lower().endswith(".md") else base).lower() in removed_stems:
+                bad(f"{path} still links to a removed page: [[{match.group(1).strip()}]]")
+        if path in INDEX_FILES:
+            for found in TOTAL.finditer(text):
+                if found.group(0).split(":")[1].strip() != f"{count:,}":
+                    bad(f"{path} says {found.group(0)!r} but the library holds {count:,} pages")
+
+
+PLAN_CHECKS["merge"] = _merge_plan_check
+
+
+# ── Finding a page by repo name (the contract the approval handler follows) ─
+
+def find_page(repos_dir, full_name):
+    """The one page for owner/name: its canonical owner-name stem or its title, no substring match.
+
+    Returns None when nothing matches and raises ``ambiguous`` when two pages do.
+    """
+    index = _index_module()
+    wanted = full_name.strip().lower()
+    stem = wanted.replace("/", "-")
+    hits = []
+    for name in sorted(os.listdir(repos_dir)):
+        if not name.endswith(".md"):
+            continue
+        path = os.path.join(repos_dir, name)
+        record = index.library_page(name, _text(_read_bytes(path)))
+        if name[:-3].lower() == stem or (record is not None and record[0] == wanted):
+            hits.append(path)
+    if len(hits) > 1:
+        raise LibraryToolError(f"{full_name} matches {len(hits)} pages: {[os.path.basename(h) for h in hits]}",
+                               "ambiguous")
+    return hits[0] if hits else None
+
+
 # ── Reading a day's kept list ─────────────────────────────────────────────
 
 def kept_entries(text):
@@ -710,7 +1033,7 @@ Commands:
   entries   Print a day's kept list as JSON, descriptions on the right repos.
   undo      Put a plan's pages back. A dry run unless --yes is given.
 
-Transforms: {", ".join(sorted(TRANSFORMS))}.
+Transforms: {", ".join(sorted(TRANSFORMS))}; merge (duplicate pages, on its own).
 Writing happens only in the quiet windows, one batch at a time: 20 pages,
 then up to 200, then the rest. DRY_RUN=1 prints one line and stops.
 """
@@ -775,7 +1098,10 @@ def main(argv=None, now=None):
     try:
         if parsed.command == "plan":
             names = [n.strip() for n in parsed.transforms.split(",") if n.strip()]
-            plan = plan_changes(parsed.wiki, names, now=now, limit=parsed.limit)
+            if "merge" in names and names != ["merge"]:
+                raise LibraryToolError("merge is its own plan: name no other transform with it", "bad_command")
+            plan = (plan_merge(parsed.wiki, now=now, limit=parsed.limit) if names == ["merge"]
+                    else plan_changes(parsed.wiki, names, now=now, limit=parsed.limit))
             write_plan(parsed.out, parsed.wiki, plan)
             print(_summary_text(plan), end="")
             print(f"plan folder: {parsed.out}")
