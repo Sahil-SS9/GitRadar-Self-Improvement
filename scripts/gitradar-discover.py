@@ -2006,6 +2006,197 @@ def score_all(repos):
 # ── Collection ──────────────────────────────────────────────────────
 
 
+# ── Catalogue lane ──────────────────────────────────────────────────
+#
+# A published JSON list of repositories. It is read from a local file when one
+# is configured, otherwise downloaded with a size limit and a timeout. The last
+# good copy is kept and used when a read fails, so a bad day for the list is
+# not a lost lane. The first run records every entry as known without listing
+# it; later runs list only entries new since the previous run.
+
+
+def _github_name_from_url(url):
+    """owner/name from a GitHub repository URL, or None for anything else."""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    parsed = urllib.parse.urlparse(url.strip())
+    if parsed.scheme != "https" or (parsed.hostname or "").lower() not in ("github.com", "www.github.com"):
+        return None
+    parts = [p for p in parsed.path.split("/") if p]
+    if len(parts) < 2:
+        return None
+    owner, name = parts[0], parts[1]
+    if name.endswith(".git"):
+        name = name[:-4]
+    if not owner or not name or " " in owner or " " in name:
+        return None
+    return f"{owner}/{name}"
+
+
+def _catalogue_document(text):
+    """Parse the catalogue; None when it is not the document this lane reads."""
+    try:
+        document = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(document, dict) or not isinstance(document.get("entries"), list):
+        return None
+    return document
+
+
+def _last_good_catalogue():
+    try:
+        with open(CATALOGUE_CACHE_FILE, encoding="utf-8") as handle:
+            return _catalogue_document(handle.read(CATALOGUE_MAX_BYTES))
+    except OSError:
+        return None
+
+
+def read_catalogue_document():
+    """Return (document, info). Never raises; info says what happened."""
+    info = {"state": "ok", "source": "", "entries": 0, "ignored": 0, "detail": ""}
+    text = None
+
+    def refuse(detail, source=""):
+        info["state"] = "refused"
+        info["detail"] = detail
+        if source:
+            info["source"] = source
+        return None, info
+
+    if CATALOGUE_FILE:
+        info["source"] = "file"
+        try:
+            size = os.path.getsize(CATALOGUE_FILE)
+            if size > CATALOGUE_MAX_BYTES:
+                return refuse(f"file is {size} bytes, larger than the limit of {CATALOGUE_MAX_BYTES}")
+            with open(CATALOGUE_FILE, encoding="utf-8") as handle:
+                text = handle.read(CATALOGUE_MAX_BYTES + 1)
+        except OSError as exc:
+            return refuse(f"file could not be read: {exc.strerror or exc}")
+    else:
+        info["source"] = "url"
+        try:
+            request = urllib.request.Request(CATALOGUE_URL, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(request, timeout=CATALOGUE_TIMEOUT) as response:
+                raw = response.read(CATALOGUE_MAX_BYTES + 1)
+            if len(raw) > CATALOGUE_MAX_BYTES:
+                return refuse(f"download is larger than the limit of {CATALOGUE_MAX_BYTES} bytes")
+            text = raw.decode("utf-8", errors="replace")
+        except Exception as exc:  # any failure to reach or read it
+            kept = _last_good_catalogue()
+            if kept is None:
+                return refuse(f"download failed and there is no previous copy: {exc}")
+            info["source"] = "last good copy"
+            info["detail"] = f"download failed, used the previous copy: {exc}"
+            document = kept
+            info["entries"] = len(document["entries"])
+            return document, info
+
+    document = _catalogue_document(text)
+    if document is None:
+        return refuse("answer is not a JSON document with a list of entries")
+    if not CATALOGUE_FILE:
+        atomic_write_json(CATALOGUE_CACHE_FILE, document)
+    info["entries"] = len(document["entries"])
+    return document, info
+
+
+def read_catalogue():
+    """The catalogue's repository names, in the order it lists them."""
+    document, info = read_catalogue_document()
+    names = []
+    for entry in (document or {}).get("entries", []):
+        name = _github_name_from_url(entry.get("repo") if isinstance(entry, dict) else None)
+        if name is None:
+            info["ignored"] = info.get("ignored", 0) + 1
+            continue
+        if name not in names:
+            names.append(name)
+    if info["state"] == "ok":
+        info["entries"] = len(names)
+    return names, info
+
+
+def _known_catalogue_names():
+    """Names recorded by a previous run, as (spellings, case-folded set)."""
+    try:
+        with open(CATALOGUE_KNOWN_FILE, encoding="utf-8") as handle:
+            document = json.load(handle)
+        names = [n for n in document.get("names", []) if isinstance(n, str) and n]
+    except (OSError, ValueError, AttributeError):
+        names = []
+    return names, {n.casefold() for n in names}
+
+
+def _record_catalogue_names(names):
+    atomic_write_json(CATALOGUE_KNOWN_FILE, {
+        "names": names,
+        "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    })
+
+
+def _catalogue_row(name, description):
+    return {
+        "full_name": name,
+        "description": (description or "").strip(),
+        "stars": None,
+        "forks": 0,
+        "language": "",
+        "topics": [],
+        "created_at": "",
+        "pushed_at": "",
+        "open_issues": 0,
+        "license": "",
+        "html_url": f"https://github.com/{name}",
+        "source": "catalogue",
+        # The list names repositories; it does not measure them. Saying so
+        # keeps the dead-repo filter from judging a repo it never looked at.
+        "metadata_status": "unknown",
+    }
+
+
+def collect_catalogue(seen):
+    """Run the catalogue lane. Returns (rows to list, what happened)."""
+    if not CATALOGUE_ENABLED:
+        return [], {"enabled": False}
+
+    document, info = read_catalogue_document()
+    info["enabled"] = True
+    info.setdefault("listed", 0)
+    info.setdefault("new", 0)
+    info.setdefault("recorded", 0)
+    if document is None:
+        return [], info
+
+    entries = [e for e in document["entries"] if isinstance(e, dict)]
+    by_name = {}
+    for entry in entries:
+        name = _github_name_from_url(entry.get("repo"))
+        if name and name not in by_name:
+            by_name[name] = entry
+
+    known_spellings, known = _known_catalogue_names()
+    first_run = not known_spellings
+    new_names = [n for n in by_name if n.casefold() not in known]
+
+    # Either way, these are known now: the cache must not offer them again as
+    # new finds, and the next run must not call them new.
+    seen.update(by_name)
+    merged = list(known_spellings) + [n for n in by_name if n.casefold() not in known]
+    _record_catalogue_names(merged)
+
+    info["entries"] = len(by_name)
+    if first_run:
+        info["recorded"] = len(by_name)
+        return [], info
+
+    info["new"] = len(new_names)
+    rows = [_catalogue_row(n, by_name[n].get("description")) for n in new_names]
+    info["listed"] = len(rows)
+    return rows, info
+
+
 def collect_daily(queries):
     """
     Daily mode: dedup against cache. Trending is a primary source.
@@ -2067,6 +2258,11 @@ def collect_daily(queries):
             })
             trending_new += 1
 
+    # Phase 3: the catalogue lane runs after the searches, so a search budget
+    # spent on the original lanes can never starve them.
+    catalogue_rows, catalogue_info = collect_catalogue(seen)
+    all_repos.extend(catalogue_rows)
+
     # Build pushed_map from collected repos (update last_pushed in cache)
     collected_pushed = {}
     for r in all_repos:
@@ -2077,11 +2273,13 @@ def collect_daily(queries):
 
     cache_stats = {
         "total": len(seen),
-        "new_api": len(all_repos) - trending_new,
+        "new_api": len(all_repos) - trending_new - len(catalogue_rows),
         "new_trending": trending_new,
         "refreshed": trending_new,
+        "new_catalogue": len(catalogue_rows),
+        "catalogue": catalogue_info,
     }
-    print(f"DAILY: {len(all_repos)} total ({len(all_repos)-trending_new} API, {trending_new} trending), {len(active_cache)} cached", file=sys.stderr)
+    print(f"DAILY: {len(all_repos)} total ({len(all_repos)-trending_new-len(catalogue_rows)} API, {trending_new} trending, {len(catalogue_rows)} catalogue), {len(active_cache)} cached", file=sys.stderr)
     return all_repos, cache_stats
 
 
@@ -2166,6 +2364,11 @@ def collect_weekly(queries):
             new_finds += 1
             repo["new_find"] = True
 
+    # The catalogue lane runs after the searches, so a budget spent on the
+    # original lanes can never starve it.
+    catalogue_rows, catalogue_info = collect_catalogue(seen)
+    all_repos.extend(catalogue_rows)
+
     # Update cache with all findings (including pushed_at)
     updated_pushed = {}
     for r in all_repos:
@@ -2195,6 +2398,8 @@ def collect_weekly(queries):
         # queried unless the bounded recheck actually attempted it.
         "not_queried": not_queried,
         "recheck_unavailable": recheck.get("unavailable", 0) if recheck.get("enabled") else 0,
+        "new_catalogue": len(catalogue_rows),
+        "catalogue": catalogue_info,
         "deferred": recheck.get("deferred", 0) if recheck.get("enabled") else 0,
         "recheck": {
             "enabled": bool(recheck.get("enabled")),
@@ -2532,6 +2737,7 @@ def build_text_summary(repos, stats, extra_stats, filter_reasons=None):
             f"  Total new finds: {stats['total_collected']}",
             f"    From API: {extra_stats.get('new_api', 0)}",
             f"    From trending: {extra_stats.get('new_trending', 0)}",
+            f"    From catalogue: {extra_stats.get('new_catalogue', 0)}",
             f"  Tracked in cache: {cache_stats()['total']} (TTL={CACHE_TTL_DAYS}d)",
             "",
         ])
