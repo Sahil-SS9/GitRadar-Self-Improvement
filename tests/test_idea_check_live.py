@@ -301,3 +301,14 @@ class EmptyIndexTests(LiveCase):
         self.assertEqual(code, 0, err)
         payload = json.loads(out)
         self.assertEqual([r["full_name"] for r in payload["parts"]["exists"]], ["acme/tool"])
+
+
+class MergeSourceDuplicationTests(LiveCase):
+    """Two searches returning the same unheld repo must not repeat its source."""
+
+    def test_the_same_unheld_repo_from_two_searches_says_live_search_once(self):
+        github = FakeGitHub(search=[(200, {"items": [item("acme/tool")], "total_count": 1}),
+                                    (200, {"items": [item("acme/tool")], "total_count": 1})])
+        answer, _ = self.answer(idea="one, two", github=github)
+        self.assertEqual([r["full_name"] for r in answer["parts"]["exists"]], ["acme/tool"])
+        self.assertEqual(answer["parts"]["exists"][0]["sources"], "live search")

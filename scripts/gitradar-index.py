@@ -1250,6 +1250,14 @@ def assemble(idea, repos, notes, labels, searched, live_state, live_detail=""):
     }
 
 
+def _sources_with(row, extra):
+    """A row's sources plus one more, never the same one twice."""
+    parts = [part for part in (row.get("sources") or "").split("; ") if part]
+    if extra not in parts:
+        parts.append(extra)
+    return "; ".join(parts)
+
+
 def merge_live(index_rows, live_rows, lookup=None):
     """Index rows plus live rows, one row per repo, keyed the way the index keys.
 
@@ -1267,16 +1275,12 @@ def merge_live(index_rows, live_rows, lookup=None):
         key = row["full_name"].lower()
         held = seen.get(key) or (lookup(key) if lookup else None)
         if key in seen:
-            row = seen[key]
-            row["sources"] = "; ".join(part for part in (row.get("sources"), "live search") if part)
-            seen[key] = row
+            seen[key]["sources"] = _sources_with(seen[key], "live search")
             continue
         if held:
             row = {"full_name": held["full_name"], "description": held.get("description") or "",
-                   "stars": held.get("stars"),
-                   "sources": "; ".join(part for part in (held.get("sources"), "live search") if part)}
-        else:
-            row["sources"] = row.get("sources") or "live search"
+                   "stars": held.get("stars"), "sources": held.get("sources") or ""}
+        row["sources"] = _sources_with(row, "live search")
         seen[key] = row
         merged.append(row)
     return merged
