@@ -1168,6 +1168,33 @@ NOTE_KIND = "note"
 REPO_KIND = "repo"
 
 
+STOPWORDS = frozenset(
+    "a an and are as at be been by for from has have how in into is it its of on or our "
+    "that the their them then there these they this to use used using was we were what when "
+    "where which who why will with your you".split())
+
+
+def deterministic_phrases(idea, cap=LIVE_SEARCH_CAP):
+    """Short phrases from the idea's own words, when no model will make them.
+
+    Neighbouring content words two at a time, in the order they were written,
+    with the plain connectors dropped. Nothing clever: the point is to send
+    GitHub words rather than a sentence, and to say that this is what happened.
+    """
+    words = [word.lower() for word in re.findall(r"[A-Za-z0-9-]+", idea)]
+    content = [word for word in words if len(word) > 2 and word not in STOPWORDS]
+    phrases = []
+    for first, second in zip(content, content[1:]):
+        phrase = f"{first} {second}"
+        if phrase not in phrases:
+            phrases.append(phrase)
+        if len(phrases) == cap:
+            break
+    if not phrases and content:
+        phrases = [content[0]]
+    return phrases
+
+
 def busy_window(now):
     """(start, end) of the quiet window ``now`` falls in, or None."""
     minutes = now.hour * 60 + now.minute
@@ -1308,7 +1335,7 @@ def summarise_live(outcomes):
 
 
 def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
-             meaning=None, phrases=None):
+             meaning=None, phrases=None, phrase_method="sentence"):
     """The four parts, every row linked to its source."""
     exists, dead, unchecked, ours = [], [], [], []
     for repo in repos:
@@ -1338,7 +1365,7 @@ def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
     return {
         "idea": idea,
         "live": {"state": live_state, "detail": live_detail,
-                 "phrases": list(phrases or [])},
+                 "phrases": list(phrases or []), "phrase_method": phrase_method},
         "meaning": dict(meaning or {"state": "off", "detail": ""}),
         "parts": {
             "exists": exists,
@@ -1390,7 +1417,8 @@ def merge_live(index_rows, live_rows, lookup=None):
 
 
 def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, sleeper=None,
-                   lookup=None, clock=None, meaning=None, phrases=None, queries=None):
+                   lookup=None, clock=None, meaning=None, phrases=None, queries=None,
+                   phrase_method="sentence"):
     """Search the index and, when the clock allows, GitHub; label every row."""
     sleeper = sleeper or time.sleep
     live_state, live_detail, live_rows = "ok", "", []
@@ -1419,7 +1447,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     labels = {row["full_name"]: labeller(row["full_name"], now) for row in merged}
     return assemble(idea, merged, note_rows, labels,
                     {"index": len(index_rows), "live": len(live_rows)}, live_state, live_detail,
-                    meaning=meaning, phrases=queries)
+                    meaning=meaning, phrases=queries, phrase_method=phrase_method)
 
 
 def render_json(answer):
@@ -1462,6 +1490,10 @@ def render_markdown(answer):
     else:
         lines.append(f"- meaning search: {meaning['state']}")
     lines.append(f"- index rows searched: {gap['searched']['index']}")
+    live = answer.get("live") or {}
+    if live.get("phrase_method") in ("model", "words"):
+        label = "model" if live["phrase_method"] == "model" else "own words (no model answer)"
+        lines.append(f"- live phrases ({label}): " + "; ".join(live.get("phrases") or []) )
     lines.append(f"- live search: {gap['live_search']}")
     if gap.get("detail"):
         lines.append(f"  - {gap['detail']}")
@@ -1709,6 +1741,19 @@ def main(argv):
         now = datetime.now(timezone.utc)
         token = radar.gh_auth_token()
 
+        # GitHub needs a handful of words, not a paragraph: with phrases on,
+        # the idea goes through the local chat model first; if that cannot
+        # answer, the idea's own neighbouring words are used and the answer
+        # says which of the two happened.
+        queries, phrase_method = None, "sentence"
+        if settings["phrases.enabled"]:
+            maker = open_phrases(settings)
+            phrases = maker.ask(options["idea"]) if maker else []
+            if phrases:
+                queries, phrase_method = phrases[:LIVE_SEARCH_CAP], "model"
+            else:
+                queries, phrase_method = deterministic_phrases(options["idea"]), "words"
+
         def searcher(query):
             found, outcome = search_github(radar, query)
             rows = []
@@ -1724,7 +1769,7 @@ def main(argv):
                                 lambda name, at: label_one(name, at, token),
                                 lookup=lambda key: repo_row(db_path, key),
                                 clock=lambda: datetime.now(timezone.utc),
-                                meaning=meaning)
+                                meaning=meaning, queries=queries, phrase_method=phrase_method)
         print(render_json(answer) if options["json"] else render_markdown(answer))
         return 0
     try:
