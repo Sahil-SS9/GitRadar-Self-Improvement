@@ -35,6 +35,7 @@ DRY_RUN=1 prints one line and stops, like the rest of the family.
 
 import hashlib
 import http.client
+import collections
 import importlib.util
 import json
 import os
@@ -587,8 +588,12 @@ def _graphql_refusal(errors):
     return _Refused(STATE_FAILED, REASON_BAD_PAYLOAD)
 
 
+Fetched = collections.namedtuple("Fetched", "records unreadable note matched")
+NOTHING_FETCHED = Fetched([], 0, REASON_NONE, None)
+
+
 def fetch_issues(phrase, window, token):
-    """One search of GitHub issues. Returns (records, unreadable_rows, note)."""
+    """One search of GitHub issues. Returns a Fetched (records, unreadable rows, note, matches)."""
     query = f"{search_terms(phrase)} in:title,body -is:pr created:>{window['start']}"
     url = (SEARCH_URL + "?q=" + urllib.parse.quote(query, safe="")
            + f"&per_page={PER_PAGE}&sort=comments&order=desc")
@@ -607,11 +612,12 @@ def fetch_issues(phrase, window, token):
         author = (item.get("user") or {}).get("login") if isinstance(item.get("user"), dict) else None
         records.append(_record(author, item["html_url"], item["created_at"],
                                f"{item.get('title') or ''}\n{item.get('body') or ''}", phrase))
-    return records, unreadable, note
+    matched = payload.get("total_count")
+    return Fetched(records, unreadable, note, matched if isinstance(matched, int) else None)
 
 
 def fetch_discussions(phrase, window, token):
-    """One GraphQL search of GitHub discussions. Returns (records, unreadable_rows, note)."""
+    """One GraphQL search of GitHub discussions. Returns a Fetched."""
     query = f"{search_terms(phrase)} created:>{window['start']}"
     payload = _decode(request_body(GRAPHQL_URL, token, {"query": DISCUSSION_QUERY, "variables": {"q": query, "n": PER_PAGE}}))
     if isinstance(payload, dict) and payload.get("errors") and not payload.get("data"):
@@ -628,7 +634,8 @@ def fetch_discussions(phrase, window, token):
         author = (node.get("author") or {}).get("login") if isinstance(node.get("author"), dict) else None
         records.append(_record(author, node["url"], node["createdAt"],
                                f"{node.get('title') or ''}\n{node.get('body') or ''}", phrase))
-    return records, unreadable, REASON_NONE
+    matched = search.get("discussionCount")
+    return Fetched(records, unreadable, REASON_NONE, matched if isinstance(matched, int) else None)
 
 
 FETCHERS = {SOURCE_ISSUES: fetch_issues, SOURCE_DISCUSSIONS: fetch_discussions}
@@ -652,19 +659,19 @@ def _fetch_one(source, phrase, window, token, per_phrase, spend, throttle=None):
         if throttle is not None and source == SOURCE_ISSUES:
             throttle()  # the radar's own 30-a-minute search limit, retries included
         try:
-            records, unreadable, note = FETCHERS[source](phrase, window, token)
-            state = STATE_PARTIAL if unreadable or note else STATE_OK
-            reason = note or ("some_rows_unreadable" if unreadable else REASON_NONE)
-            return records, unreadable, state, reason, attempts
+            fetched = FETCHERS[source](phrase, window, token)
+            state = STATE_PARTIAL if fetched.unreadable or fetched.note else STATE_OK
+            reason = fetched.note or ("some_rows_unreadable" if fetched.unreadable else REASON_NONE)
+            return fetched, state, reason, attempts
         except DemandError as broken:
             # A bound was broken (too big, wrong host): a failure, never a crash.
-            return [], 0, STATE_FAILED, str(broken), attempts
+            return NOTHING_FETCHED, STATE_FAILED, str(broken), attempts
         except _Refused as refusal:
             retryable = refusal.state == STATE_FAILED and refusal.reason in (REASON_UNREACHABLE, REASON_TOO_SLOW)
             if retryable and attempts < per_phrase and not spend():
                 attempts += 1
                 continue
-            return [], 0, refusal.state, refusal.reason, attempts
+            return NOTHING_FETCHED, refusal.state, refusal.reason, attempts
 
 
 def _settle(info, good, bad, skipped):
@@ -701,7 +708,7 @@ def run_check(settings, phrases, now, conn, token, throttle=None):
     summary["window"] = window
     for source in enabled:
         info = {"state": STATE_OK, "reason": REASON_NONE, "rows": 0, "people": 0,
-                "requests": 0, "skipped_window": 0, "stale": 0, "phrases": {}}
+                "requests": 0, "skipped_window": 0, "stale": 0, "capped": 0, "phrases": {}}
 
         def spend(info=info):
             """Reserve one request for this source, or say which budget is spent."""
@@ -726,11 +733,14 @@ def run_check(settings, phrases, now, conn, token, throttle=None):
                 skipped += 1
                 summary["skipped"].append({"source": source, "phrase": phrase, "why": refused_by})
                 continue
-            records, unreadable, state, reason, attempts = _fetch_one(
+            fetched, state, reason, attempts = _fetch_one(
                 source, phrase, window, token, max(1, settings["per_phrase"]), spend, throttle
             )
+            records, unreadable = fetched.records, fetched.unreadable
             inside = [record for record in records if _in_window(record, window)]
             dropped = len(records) - len(inside)
+            if fetched.matched is not None:
+                info["capped"] += max(0, fetched.matched - len(records) - unreadable)
             if state in (STATE_OK, STATE_PARTIAL):
                 write_evidence(conn, source, inside, now)
             info["skipped_window"] += dropped
@@ -809,6 +819,8 @@ def print_summary(summary):
             print(f"{name}: failed ({info['reason']}) - nothing was read")
         if info.get("stale"):
             print(f"  showing last good evidence: {info['rows']} posts, {info['people']} people")
+        if info.get("capped"):
+            print(f"  {info['capped']} more matched and were not read (first page of {PER_PAGE} per phrase)")
         if info.get("skipped_window"):
             print(f"  {info['skipped_window']} posts were outside the window and not counted")
     for skip in summary["skipped"]:
