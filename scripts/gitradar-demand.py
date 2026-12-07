@@ -261,6 +261,12 @@ CREATE TABLE IF NOT EXISTS evidence (
     first_seen TEXT NOT NULL DEFAULT '',
     last_seen TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS found (
+    raw_sha256 TEXT NOT NULL,
+    source TEXT NOT NULL,
+    phrase TEXT NOT NULL,
+    PRIMARY KEY (raw_sha256, source, phrase)
+);
 CREATE TABLE IF NOT EXISTS coverage (
     source TEXT NOT NULL,
     phrase TEXT NOT NULL,
@@ -303,6 +309,9 @@ def write_evidence(conn, source, records, now):
         key = digest(record["raw"])
         link = {"source": source, "link": record["link"],
                 "author_key": record["author_key"], "published_at": record["published_at"]}
+        # Which phrase found it, so one idea's counts never include another's.
+        conn.execute("INSERT OR IGNORE INTO found (raw_sha256, source, phrase) VALUES (?, ?, ?)",
+                     (key, source, record.get("phrase", "")))
         row = conn.execute("SELECT links FROM evidence WHERE raw_sha256 = ?", (key,)).fetchone()
         if row is None:
             conn.execute(
@@ -641,7 +650,7 @@ def run_check(settings, phrases, now, conn, token):
             if state in (STATE_OK, STATE_PARTIAL):
                 write_evidence(conn, source, inside, now)
             info["skipped_window"] += dropped
-            row_count, people = _counts(conn, source, window, now)
+            row_count, people = _counts(conn, source, window, [phrase])
             stale = 1 if state in (STATE_REFUSED, STATE_FAILED) and row_count else 0
             record_coverage(conn, source, phrase, window, state, reason, attempts,
                             row_count, people, now, stale)
@@ -654,16 +663,28 @@ def run_check(settings, phrases, now, conn, token):
                 if state == STATE_PARTIAL and info["state"] == STATE_OK:
                     info["state"], info["reason"] = STATE_PARTIAL, reason
         _settle(info, good, bad, skipped)
-        info["rows"], info["people"] = _counts(conn, source, window, now)
+        info["rows"], info["people"] = _counts(conn, source, window, phrases)
         info["stale"] = 1 if info["state"] in (STATE_REFUSED, STATE_FAILED) and info["rows"] else 0
         summary["sources"][source] = info
     return summary
 
 
-def _counts(conn, source, window, now):
-    """Rows and distinct people this source holds inside the window."""
+def _counts(conn, source, window, phrases):
+    """Rows and distinct people this source holds for ``phrases`` inside the window.
+
+    Only evidence that one of these phrases found is counted, so a check never
+    reports the people another idea's check stored (defect register P12).
+    """
+    phrases = list(phrases)
+    if not phrases:
+        return 0, 0
+    marks = ",".join("?" for _ in phrases)
     rows, people = 0, set()
-    for row in conn.execute("SELECT published_at, links FROM evidence"):
+    seen = conn.execute(
+        "SELECT DISTINCT e.raw_sha256, e.published_at, e.links FROM evidence e"
+        " JOIN found f ON f.raw_sha256 = e.raw_sha256"
+        f" WHERE f.source = ? AND f.phrase IN ({marks})", [source, *phrases])
+    for row in seen:
         if row["published_at"][:10] < window["start"]:
             continue
         links = [link for link in json.loads(row["links"]) if link.get("source") == source]
