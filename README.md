@@ -365,6 +365,10 @@ python3 scripts/gitradar-demand.py check --idea "a local memory store for agents
 
 - **check** searches every enabled source once per phrase, inside the per-phrase, per-check and per-day budgets, and prints one line per source.
 - Every answer is typed: `ok`, `partial` (some rows were unreadable), `refused` (the login may not, or the quota is spent) or `failed` (no answer, or not the answer it claimed to be). A refused or failed source never reads as "nobody is asking": the last good evidence stays, marked stale, with the time it was fetched and the time of the failed attempt.
+- What each type means in practice: 401, 403 and 429 (and GraphQL's own quota and permission errors) are `refused`, with the reason `unauthorized`, `permission_denied`, `not_permitted` or `rate_limited`; a 5xx, any other HTTP error, a timeout or a dropped connection is `failed` (`server_error`, `http_error`, `timeout`, `unreachable`); a page GitHub marks `incomplete_results` is `partial`. Any of these exits non-zero. A refused or failed fetch records no fetch time and no rows.
+- A source with several phrases gets one honest state: if some phrases answered and some did not it is `partial (some_phrases_failed)` and the failed phrases are named; if the day's budget stopped it before any phrase ran it is `refused (budget_spent)`, never "no matches".
+- Every request is reserved against the budget before it is made, and a retry is a request. A check counts only the posts its own phrases found, never another idea's.
+- The search window is the one fixed `created:>` date and nothing else: the radar's `pushed:` and `created:` windows are never applied, and any `word:value` typed into the idea is turned into plain words so it cannot overrule the window.
 - A discussion search needs a login that may search discussions. When it may not, the source says `not permitted` and stays off; nothing is worked around.
 - The evidence keeps one record per text: the same words from two sources are one record with both links, and people are counted once.
 
