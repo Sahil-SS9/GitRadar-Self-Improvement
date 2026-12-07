@@ -107,7 +107,8 @@
   },
   "search": {
     "cap_per_run": 0,
-    "topic_star_floors": false
+    "topic_star_floors": false,
+    "cache_token": false
   },
   "runs": {
     "honest_partial": false,

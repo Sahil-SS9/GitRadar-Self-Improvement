@@ -229,6 +229,8 @@ SETTING_SPECS = {
     # Off: every search floor rises with the tuned threshold, topic searches
     # included. On: a topic search keeps its own lower floor.
     "search.topic_star_floors": Setting(_is_flag, False, "true or false"),
+    # Off: every search starts its own `gh auth token` lookup, as today.
+    "search.cache_token": Setting(_is_flag, False, "true or false"),
     # Off: a refused search still leaves an ordinary-looking post and exit 0.
     "runs.honest_partial": Setting(_is_flag, False, "true or false"),
     # On, as the public tool behaved before Stage 0.
@@ -364,6 +366,7 @@ CLASSIFY_REASON_TOOL = SETTINGS["scoring.reasons.tool"]
 # Stage 1 lanes and run rules. Nothing here acts unless its switch is on.
 SEARCH_CAP = SETTINGS["search.cap_per_run"]
 TOPIC_STAR_FLOORS = SETTINGS["search.topic_star_floors"]
+CACHE_TOKEN = SETTINGS["search.cache_token"]
 CATALOGUE_ENABLED = SETTINGS["lanes.catalogue.enabled"]
 CATALOGUE_URL = SETTINGS["lanes.catalogue.url"]
 CATALOGUE_FILE = SETTINGS["lanes.catalogue.file"]
@@ -981,17 +984,26 @@ def get_date_filters():
     return pushed_cutoff.strftime("%Y-%m-%d"), created_cutoff.strftime("%Y-%m-%d")
 
 
+# One lookup per process, only when search.cache_token is on. The lookup is a
+# subprocess, and every search makes one; the resolved value (including "no
+# token at all") is what gets kept, so a missing login is not retried either.
+_token_cache = {}
+
+
 def gh_auth_token():
+    if CACHE_TOKEN and _token_cache:
+        return _token_cache.get("token")
     token = os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")
-    if token:
-        return token
-    try:
-        r = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=10)
-        if r.returncode == 0:
-            return r.stdout.strip()
-    except FileNotFoundError:
-        pass
-    return None
+    if not token:
+        try:
+            r = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=10)
+            if r.returncode == 0:
+                token = r.stdout.strip()
+        except FileNotFoundError:
+            pass
+    if CACHE_TOKEN:
+        _token_cache["token"] = token
+    return token
 
 
 # Acquisition outcomes. Every failure used to collapse to ([], 0), which is

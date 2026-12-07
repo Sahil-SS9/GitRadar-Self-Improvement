@@ -120,5 +120,68 @@ class LaneSettingsCase(unittest.TestCase):
         self.assertEqual(values["scoring.engine"], "keywords")
 
 
+class TokenLookupTests(LaneSettingsCase):
+    """``search.cache_token``: one ``gh auth token`` lookup per run.
+
+    The lookup is a subprocess, and every search makes one. Caching it changes
+    how many subprocesses a run starts, not what it writes, so it is a switch:
+    off, the run behaves exactly as it does today.
+    """
+
+    def load_module(self, settings_path):
+        """Load a fresh copy of the script under this settings file."""
+        from test_gitradar import load_module
+
+        folder = tempfile.mkdtemp(prefix="gitradar-token-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        return load_module(
+            "gitradar_discover_token",
+            SCRIPT,
+            argv=["probe", "--settings", settings_path],
+            data_dir=folder,
+            testcase=self,
+        )
+
+    def fetch_twice(self, module):
+        import subprocess
+        from unittest import mock
+
+        completed = mock.Mock(returncode=0, stdout="gh-token\n", stderr="")
+        # Both variables are emptied rather than deleted, so the patch restores
+        # whatever the runner had when the block ends.
+        blank = {"GITHUB_TOKEN": "", "GH_TOKEN": ""}
+        with mock.patch.dict(os.environ, blank, clear=False), \
+             mock.patch.object(subprocess, "run", return_value=completed) as run:
+            module._token_cache.clear()
+            first = module.gh_auth_token()
+            second = module.gh_auth_token()
+        return first, second, run.call_count
+
+    def test_the_switch_is_off_by_default_and_every_call_looks_again(self):
+        self.assertIs(self.discover.SETTINGS["search.cache_token"], False)
+        module = self.load_module(self.write_settings({}))
+        first, second, calls = self.fetch_twice(module)
+        self.assertEqual((first, second), ("gh-token", "gh-token"))
+        self.assertEqual(calls, 2)
+
+    def test_with_the_switch_on_one_lookup_serves_the_whole_run(self):
+        module = self.load_module(self.write_settings({"search": {"cache_token": True}}))
+        first, second, calls = self.fetch_twice(module)
+        self.assertEqual((first, second), ("gh-token", "gh-token"))
+        self.assertEqual(calls, 1, "the second call started another subprocess")
+
+    def test_with_the_switch_on_an_environment_token_is_used_without_a_subprocess(self):
+        import subprocess
+        from unittest import mock
+
+        module = self.load_module(self.write_settings({"search": {"cache_token": True}}))
+        module._token_cache.clear()
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "env-token"}, clear=False), \
+             mock.patch.object(subprocess, "run") as run:
+            self.assertEqual(module.gh_auth_token(), "env-token")
+            self.assertEqual(module.gh_auth_token(), "env-token")
+        run.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

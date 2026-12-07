@@ -195,6 +195,7 @@ The file is checked before the run does anything. An unknown key (the message su
 | `lanes.small_new.created_days` | `30` | How recently a repo must have been created to count as new. |
 | `search.cap_per_run` | `0` | The most searches one run may make. `0` means no cap. At the cap the run stops searching, finishes with what it has, and says so in its stats, its run record and its post. |
 | `search.topic_star_floors` | `false` | When off, every search minimum rises with the tuned star threshold. When on, a topic search keeps the lower minimum its own rule names, so small ecosystem repos are not hidden as the threshold tightens. |
+| `search.cache_token` | `false` | When on, the GitHub login is looked up once per run instead of before every search. When off, each search starts its own lookup, as it does today. |
 | `runs.honest_partial` | `false` | When on, a run with any refused search says `partial run` with the counts in its post and exits non-zero, so a scheduler reports it. A complete run exits 0 with no warning. |
 | `runs.stop_after_refusal` | `true` | When on, the first refused search stops further searching and the run finishes with what it has. |
 
