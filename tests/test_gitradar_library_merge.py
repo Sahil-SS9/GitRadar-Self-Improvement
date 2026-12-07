@@ -206,11 +206,25 @@ class LinkCase(MergeBase):
         self.run_flow()
         self.assertEqual(self.read("concepts/shout.md"), "See [[acme-widget]].\n")
 
+    def test_a_case_variant_group_merges_and_its_links_take_the_survivors_spelling(self):
+        self.make(**{"repos/Zed-Thing.md": repo_page("zed/thing", created="2026-06-01"),
+                     "repos/zed-thing.md": repo_page("zed/thing", created="2026-07-01"),
+                     "concepts/z.md": b"See [[zed-thing]] and [[Zed-Thing]].\n"})
+        plan = self.plan()
+        self.assertEqual(plan["review"], [])
+        self.run_flow()
+        self.assertEqual(self.read("concepts/z.md"), "See [[zed-thing]] and [[zed-thing]].\n")
+
     def test_a_removed_stem_that_another_page_also_uses_puts_the_group_on_review(self):
         self.make(**{"concepts/widget.md": b"A concept called widget.\n"})
         plan = self.plan()
         self.assertEqual(self.review_reasons(plan), [("acme/widget", "link_collision")])
         self.assertEqual(plan["entries"], [])
+
+    def test_a_link_with_another_folder_prefix_is_not_taken_for_a_repo_link(self):
+        self.make(**{"concepts/ui.md": b"See [[vendor/widget]] for the vendor's own.\n"})
+        self.run_flow()
+        self.assertEqual(self.read("concepts/ui.md"), "See [[vendor/widget]] for the vendor's own.\n")
 
     def test_no_link_to_a_missing_page_is_added(self):
         self.make()

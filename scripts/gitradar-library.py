@@ -777,6 +777,14 @@ def _wiki_pages(wiki_dir):
     return found
 
 
+def _repo_link_stem(target):
+    """The page stem a link names, or None when its folder prefix says it is not a repos/ page."""
+    prefix, _, base = target.strip().rpartition("/")
+    if prefix and prefix.lower() != "repos":
+        return None
+    return (base[:-3] if base.lower().endswith(".md") else base).lower()
+
+
 def _rewrite_links(text, targets):
     """Point [[removed]] links at the survivor. targets: {lower stem: survivor stem}. Returns (text, count)."""
     count = [0]
@@ -875,7 +883,9 @@ def plan_merge(wiki_dir, now, limit=None, min_age_days=MIN_AGE_DAYS):
     while True:
         removed_paths = {p for k in keys for p in plans[k]["removed"]}
         staying = {_stem(p).lower() for p in _wiki_pages(wiki_dir) if p not in removed_paths}
-        clash = [k for k in keys if any(_stem(p).lower() in staying for p in plans[k]["removed"])]
+        clash = [k for k in keys if any(_stem(p).lower() in staying
+                                        and _stem(p).lower() != _stem(plans[k]["survivor"]).lower()
+                                        for p in plans[k]["removed"])]
         if not clash:
             break
         for k in clash:
@@ -941,13 +951,14 @@ def _merge_plan_check(plan, wiki_dir, originals):
                 if value not in DEFAULTS[field] and _field_value(survivor, field) != value:
                     bad(f"{group['survivor']} lost its {field}")
         for path in group["removed"]:
-            removed_stems[_stem(path).lower()] = group["survivor"]
+            removed_stems[_stem(path).lower()] = _stem(group["survivor"])
     count = len(library_pages(wiki_dir))
     for path in _wiki_pages(wiki_dir):
         text = _text(_read_bytes(os.path.join(wiki_dir, path)))
         for match in LINK.finditer(text):
-            base = match.group(1).strip().rpartition("/")[2]
-            if (base[:-3] if base.lower().endswith(".md") else base).lower() in removed_stems:
+            stem = _repo_link_stem(match.group(1))
+            wanted = removed_stems.get(stem)
+            if wanted is not None and match.group(1).strip().rpartition("/")[2].removesuffix(".md") != wanted:
                 bad(f"{path} still links to a removed page: [[{match.group(1).strip()}]]")
         if path in INDEX_FILES:
             for found in TOTAL.finditer(text):

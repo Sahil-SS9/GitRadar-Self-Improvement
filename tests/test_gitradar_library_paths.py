@@ -158,6 +158,7 @@ class PathApplyCase(MultiFileBase):
         plan = self.plan()
         with open(os.path.join(self.wiki, "concepts", "idea.md"), "ab") as handle:
             handle.write(b"edited later\n")
+        git(self.wiki, "commit", "-q", "-a", "-m", "edited later")
         before = snapshot(self.wiki)
         with self.assertRaises(self.lib.LibraryToolError) as caught:
             self.apply_it(plan)
