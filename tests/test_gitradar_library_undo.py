@@ -59,7 +59,7 @@ class UndoCase(ToolBase):
         before = snapshot(self.wiki)
         head = git(self.wiki, "rev-parse", "HEAD")
         report = self.undo(plan_id, dry_run=True)
-        self.assertEqual(report["restore"], ["owner000-repo.md", "owner001-repo.md", "owner002-repo.md"])
+        self.assertEqual(report["restore"], ["repos/owner000-repo.md", "repos/owner001-repo.md", "repos/owner002-repo.md"])
         self.assertEqual(report["diverged"], [])
         self.assertEqual(snapshot(self.wiki), before)
         self.assertEqual(git(self.wiki, "rev-parse", "HEAD"), head)
@@ -82,8 +82,8 @@ class UndoCase(ToolBase):
             handle.write(b"edited later\n")
         git(self.wiki, "commit", "-q", "-am", "later edit")
         report = self.undo(plan_id)
-        self.assertEqual(report["diverged"], ["owner001-repo.md"])
-        self.assertEqual(report["restore"], ["owner000-repo.md", "owner002-repo.md"])
+        self.assertEqual(report["diverged"], ["repos/owner001-repo.md"])
+        self.assertEqual(report["restore"], ["repos/owner000-repo.md", "repos/owner002-repo.md"])
         with open(os.path.join(self.wiki, "repos", "owner001-repo.md"), "rb") as handle:
             self.assertTrue(handle.read().endswith(b"edited later\n"))
 

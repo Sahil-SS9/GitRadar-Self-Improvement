@@ -145,14 +145,63 @@ def library_pages(wiki_dir):
 
 # ── Planning ──────────────────────────────────────────────────────────────
 
-def _plan_id(base, transforms, entries):
-    body = json.dumps({"base": base, "transforms": transforms, "entries": entries},
+def _plan_id(base, transforms, entries, units):
+    body = json.dumps({"base": base, "transforms": transforms, "entries": entries, "units": units},
                       sort_keys=True, separators=(",", ":"))
     return _sha256(body.encode("utf-8"))
 
 
+def _check_path(path):
+    """A library path: relative, inside the folder, a .md page, never under .git."""
+    parts = path.split("/") if isinstance(path, str) else []
+    if (not parts or path.startswith("/") or "\\" in path or not path.endswith(".md")
+            or any(part in ("", ".", "..") for part in parts) or parts[0].startswith(".")):
+        raise LibraryToolError(f"not a library page path: {path!r}", "bad_path")
+    return path
+
+
+def _read_if_there(wiki_dir, path):
+    try:
+        return _read_bytes(os.path.join(wiki_dir, path))
+    except OSError:
+        return None
+
+
+def _entry(path, action, before, after):
+    return {"path": path, "name": os.path.basename(path), "action": action,
+            "before_sha256": _sha256(before),
+            "after_sha256": None if after is None else _sha256(after)}
+
+
+def make_plan(wiki_dir, transforms, changes, skipped, units=None):
+    """A plan from a set of changes: {library path: new bytes, or None to delete}.
+
+    Paths are relative to the library root (repos/x.md, repos/index.md,
+    concepts/y.md). A change that leaves a file as it is is left out. ``units``
+    is what the ramp counts (a merge counts one per repeated repo, however many
+    files it touches); it defaults to the number of entries. Writes nothing.
+    """
+    entries, after = [], {}
+    for path in sorted(changes):
+        _check_path(path)
+        before = _read_if_there(wiki_dir, path)
+        if before is None:
+            raise LibraryToolError(f"the plan changes a page that is not there: {path}", "bad_path")
+        new = changes[path]
+        if new is None:
+            entries.append(_entry(path, "delete", before, None))
+        elif new != before:
+            entries.append(_entry(path, "edit", before, new))
+            after[path] = new
+    units = len(entries) if units is None else units
+    base = _git_head(wiki_dir)
+    return {"schema": PLAN_SCHEMA, "plan_id": _plan_id(base, list(transforms), entries, units),
+            "base": base, "transforms": list(transforms), "entries": entries, "units": units,
+            "skipped": skipped, "_after": after}
+
+
 def plan_changes(wiki_dir, transforms, now, limit=None, min_age_days=MIN_AGE_DAYS):
-    """Work out what the named transforms would change. Writes nothing."""
+    """Work out what the named page-level transforms would change. Writes nothing."""
     unknown = [name for name in transforms if name not in TRANSFORMS]
     if unknown or not transforms:
         raise LibraryToolError(
@@ -162,7 +211,7 @@ def plan_changes(wiki_dir, transforms, now, limit=None, min_age_days=MIN_AGE_DAY
     limit = HARD_CEILING if limit is None else min(limit, HARD_CEILING)
     index = _index_module()
     youngest = (now - timedelta(days=min_age_days)).date()
-    entries, after, skipped = [], {}, {"too_new": 0, "over_limit": 0}
+    changes, skipped = {}, {"too_new": 0, "over_limit": 0}
     for name in library_pages(wiki_dir):
         before_bytes = _read_bytes(os.path.join(wiki_dir, "repos", name))
         text = _text(before_bytes)
@@ -177,48 +226,42 @@ def plan_changes(wiki_dir, transforms, now, limit=None, min_age_days=MIN_AGE_DAY
         changed = text
         for transform in transforms:
             changed = TRANSFORMS[transform](changed)
-        if changed == text:
-            continue
-        after_bytes = _bytes(changed)
-        entries.append({"name": name, "action": "edit",
-                        "before_sha256": _sha256(before_bytes),
-                        "after_sha256": _sha256(after_bytes)})
-        after[name] = after_bytes
-    if len(entries) > limit:
-        skipped["over_limit"] = len(entries) - limit
-        entries = entries[:limit]
-        after = {entry["name"]: after[entry["name"]] for entry in entries}
-    base = _git_head(wiki_dir)
-    return {"schema": PLAN_SCHEMA, "plan_id": _plan_id(base, list(transforms), entries),
-            "base": base, "transforms": list(transforms), "entries": entries,
-            "skipped": skipped, "_after": after}
+        if changed != text:
+            changes[f"repos/{name}"] = _bytes(changed)
+    if len(changes) > limit:
+        keep = sorted(changes)[:limit]
+        skipped["over_limit"] = len(changes) - limit
+        changes = {path: changes[path] for path in keep}
+    return make_plan(wiki_dir, transforms, changes, skipped)
 
 
 def _diff_text(wiki_dir, plan):
     chunks = []
     for entry in plan["entries"]:
-        name = entry["name"]
-        before = _text(_read_bytes(os.path.join(wiki_dir, "repos", name))).splitlines(True)
-        after = _text(plan["_after"][name]).splitlines(True)
+        path = entry["path"]
+        before = _text(_read_bytes(os.path.join(wiki_dir, path))).splitlines(True)
+        deleting = entry["action"] == "delete"
+        after = [] if deleting else _text(plan["_after"][path]).splitlines(True)
         for lines in (before, after):
             if lines and not lines[-1].endswith("\n"):
                 lines[-1] += "\n\\ No newline at end of file\n"
         chunks.extend(difflib.unified_diff(
-            before, after, f"a/repos/{name}", f"b/repos/{name}"))
+            before, after, f"a/{path}", "/dev/null" if deleting else f"b/{path}"))
     return "".join(chunks)
 
 
 def _summary_text(plan):
     skipped = plan["skipped"]
+    deletes = sum(1 for e in plan["entries"] if e["action"] == "delete")
     lines = [
         f"Plan {plan['plan_id'][:12]}: {len(plan['entries'])} pages change "
-        f"(transforms: {', '.join(plan['transforms'])}).",
+        f"({deletes} removed; {plan['units']} units; transforms: {', '.join(plan['transforms'])}).",
         f"Left alone: {skipped['too_new']} pages under {MIN_AGE_DAYS} days old, "
         f"{skipped['over_limit']} over the limit.",
         f"Made from library commit {plan['base'] or '(not a git repo)'}.",
         "",
     ]
-    lines.extend(f"  {entry['name']}" for entry in plan["entries"])
+    lines.extend(f"  {'remove ' if e['action'] == 'delete' else ''}{e['path']}" for e in plan["entries"])
     return "\n".join(lines) + "\n"
 
 
@@ -228,14 +271,16 @@ def _inside(folder, parent):
 
 
 def write_plan(plan_dir, wiki_dir, plan):
-    """Write the plan folder: plan.json, diff.patch, summary.txt, after/<page>."""
+    """Write the plan folder: plan.json, diff.patch, summary.txt, after/<library path>."""
     if _inside(plan_dir, wiki_dir):
         raise LibraryToolError("the plan folder must be outside the library")
     if os.path.exists(plan_dir):
         raise LibraryToolError(f"the plan folder already exists: {plan_dir}")
     os.makedirs(os.path.join(plan_dir, "after"))
-    for name, data in plan["_after"].items():
-        with open(os.path.join(plan_dir, "after", name), "wb") as handle:
+    for path, data in plan["_after"].items():
+        target = os.path.join(plan_dir, "after", path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "wb") as handle:
             handle.write(data)
     document = {key: value for key, value in plan.items() if key != "_after"}
     with open(os.path.join(plan_dir, "plan.json"), "w", encoding="utf-8") as handle:
@@ -252,23 +297,25 @@ def load_plan(plan_dir):
         with open(os.path.join(plan_dir, "plan.json"), encoding="utf-8") as handle:
             plan = json.load(handle)
         entries = plan["entries"]
-        expected = _plan_id(plan["base"], plan["transforms"], entries)
+        expected = _plan_id(plan["base"], plan["transforms"], entries, plan["units"])
     except (OSError, ValueError, KeyError, TypeError) as err:
         raise LibraryToolError(f"cannot read the plan in {plan_dir}: {err}") from err
     if plan.get("plan_id") != expected:
         raise LibraryToolError("the plan was changed after it was made (its id no longer matches)")
     after = {}
     for entry in entries:
-        name = entry["name"]
-        if name != os.path.basename(name) or not name.endswith(".md"):
-            raise LibraryToolError(f"the plan names a page outside the library: {name!r}")
+        path = _check_path(entry.get("path"))
+        if entry.get("action") not in ("edit", "delete"):
+            raise LibraryToolError(f"the plan has an unknown action for {path}", "bad_path")
+        if entry["action"] == "delete":
+            continue
         try:
-            data = _read_bytes(os.path.join(plan_dir, "after", name))
+            data = _read_bytes(os.path.join(plan_dir, "after", path))
         except OSError as err:
-            raise LibraryToolError(f"the plan is missing its new page {name}: {err}") from err
+            raise LibraryToolError(f"the plan is missing its new page {path}: {err}") from err
         if _sha256(data) != entry["after_sha256"]:
-            raise LibraryToolError(f"the new page {name} was changed after the plan was made")
-        after[name] = data
+            raise LibraryToolError(f"the new page {path} was changed after the plan was made")
+        after[path] = data
     plan["_after"] = after
     return plan
 
@@ -300,6 +347,18 @@ def _headers_invariant(before_text, after_text):
 
 
 INVARIANTS = {"headers": _headers_invariant}
+
+
+def _headers_plan_check(plan, wiki_dir, originals):
+    for entry in plan["entries"]:
+        path = entry["path"]
+        if not INVARIANTS["headers"](_text(originals[path]),
+                                     _text(_read_bytes(os.path.join(wiki_dir, path)))):
+            raise LibraryToolError(f"{path} failed the headers check after writing", "validation_failed")
+
+
+# transform name -> check(plan, wiki_dir, originals) run after writing; raises on a bad result
+PLAN_CHECKS = {"headers": _headers_plan_check}
 
 
 # ── Approval ──────────────────────────────────────────────────────────────
@@ -381,6 +440,7 @@ def _write_atomic(wiki_dir, path, data):
     The temp file lives inside .git, so no other job's ``git add -A`` can pick
     up a half-written page; the rename is one step.
     """
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     handle, temp = tempfile.mkstemp(dir=os.path.join(wiki_dir, ".git"), prefix="library-tool-")
     try:
         with os.fdopen(handle, "wb") as out:
@@ -394,14 +454,18 @@ def _write_atomic(wiki_dir, path, data):
         raise
 
 
-def _restore(wiki_dir, backup_dir, names):
-    for name in names:
-        _write_atomic(wiki_dir, os.path.join(wiki_dir, "repos", name),
-                      _read_bytes(os.path.join(backup_dir, name)))
+def _restore(wiki_dir, backup_dir, paths):
+    for path in paths:
+        _write_atomic(wiki_dir, os.path.join(wiki_dir, path),
+                      _read_bytes(os.path.join(backup_dir, path)))
 
 
 def _git_run(wiki_dir, *args):
     return subprocess.run(["git", "-C", wiki_dir, *args], capture_output=True, text=True)
+
+
+def _count_pages(wiki_dir):
+    return len(library_pages(wiki_dir))
 
 
 def apply_plan(plan_dir, wiki_dir, backup_root, now):
@@ -416,66 +480,71 @@ def apply_plan(plan_dir, wiki_dir, backup_root, now):
     if not in_write_window(now):
         raise LibraryToolError(
             f"{_stamp(now)} is outside the quiet windows for writing the library", "outside_window")
-    names = [entry["name"] for entry in plan["entries"]]
+    paths = [entry["path"] for entry in plan["entries"]]
     with _LibraryLock(wiki_dir):
         for entry in plan["entries"]:
-            path = os.path.join(wiki_dir, "repos", entry["name"])
-            try:
-                current = _sha256(_read_bytes(path))
-            except OSError:
-                current = None
-            if current != entry["before_sha256"]:
+            current = _read_if_there(wiki_dir, entry["path"])
+            if current is None or _sha256(current) != entry["before_sha256"]:
                 raise LibraryToolError(
-                    f"{entry['name']} is not as it was when the plan was made", "page_changed")
+                    f"{entry['path']} is not as it was when the plan was made", "page_changed")
         backup_dir = os.path.join(run_dir, "backup")
         os.makedirs(backup_dir, exist_ok=True)
         originals = {}
-        for name in names:
-            originals[name] = _read_bytes(os.path.join(wiki_dir, "repos", name))
-            with open(os.path.join(backup_dir, name), "wb") as handle:
-                handle.write(originals[name])
+        for path in paths:
+            originals[path] = _read_bytes(os.path.join(wiki_dir, path))
+            target = os.path.join(backup_dir, path)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "wb") as handle:
+                handle.write(originals[path])
         with open(os.path.join(run_dir, "manifest.json"), "w", encoding="utf-8") as handle:
-            json.dump({"plan_id": plan_id, "pages": {n: _sha256(d) for n, d in originals.items()}},
+            json.dump({"plan_id": plan_id, "pages": {p: _sha256(d) for p, d in originals.items()}},
                       handle, indent=2, sort_keys=True)
-        pages_before = len(library_pages(wiki_dir))
+        pages_before = _count_pages(wiki_dir)
         try:
-            for name in names:
-                _write_atomic(wiki_dir, os.path.join(wiki_dir, "repos", name), plan["_after"][name])
+            for entry in plan["entries"]:
+                target = os.path.join(wiki_dir, entry["path"])
+                if entry["action"] == "delete":
+                    os.remove(target)
+                else:
+                    _write_atomic(wiki_dir, target, plan["_after"][entry["path"]])
             _validate(wiki_dir, plan, originals, pages_before)
         except BaseException:
-            _restore(wiki_dir, backup_dir, names)
+            _restore(wiki_dir, backup_dir, paths)
             raise
-        paths = [f"repos/{name}" for name in names]
-        added = _git_run(wiki_dir, "add", "--", *paths)
+        added = _git_run(wiki_dir, "add", "-A", "--", *paths)
         done = _git_run(wiki_dir, "commit", "-q", "-m", f"library cleanup {plan_id[:12]}", "--", *paths) \
             if added.returncode == 0 else added
         if done.returncode != 0:
             _git_run(wiki_dir, "reset", "-q", "HEAD", "--", *paths)
-            _restore(wiki_dir, backup_dir, names)
+            _restore(wiki_dir, backup_dir, paths)
             raise LibraryToolError(f"git could not commit the change: {done.stderr.strip()}",
                                    "commit_failed")
         commit = _git_head(wiki_dir)
         with open(os.path.join(run_dir, "apply.json"), "w", encoding="utf-8") as handle:
             json.dump({"plan_id": plan_id, "commit": commit, "at": _stamp(now),
-                       "pages": names, "transforms": plan["transforms"],
-                       "after": {e["name"]: e["after_sha256"] for e in plan["entries"]}},
+                       "pages": paths, "transforms": plan["transforms"], "units": plan["units"],
+                       "after": {e["path"]: e["after_sha256"] for e in plan["entries"]}},
                       handle, indent=2, sort_keys=True)
-        _ramp_record(backup_root, plan, len(names))
-    return {"plan_id": plan_id, "commit": commit, "pages": len(names)}
+        _ramp_record(backup_root, plan, plan["units"])
+    return {"plan_id": plan_id, "commit": commit, "pages": len(paths)}
 
 
 def _validate(wiki_dir, plan, originals, pages_before):
     for entry in plan["entries"]:
-        name = entry["name"]
-        data = _read_bytes(os.path.join(wiki_dir, "repos", name))
-        if _sha256(data) != entry["after_sha256"]:
-            raise LibraryToolError(f"{name} does not read back as planned", "validation_failed")
-        for transform in plan["transforms"]:
-            if not INVARIANTS[transform](_text(originals[name]), _text(data)):
-                raise LibraryToolError(
-                    f"{name} failed the {transform} check after writing", "validation_failed")
-    if len(library_pages(wiki_dir)) != pages_before:
-        raise LibraryToolError("the number of pages changed", "validation_failed")
+        path = entry["path"]
+        data = _read_if_there(wiki_dir, path)
+        if entry["action"] == "delete":
+            if data is not None:
+                raise LibraryToolError(f"{path} is still there after removal", "validation_failed")
+        elif data is None or _sha256(data) != entry["after_sha256"]:
+            raise LibraryToolError(f"{path} does not read back as planned", "validation_failed")
+    for transform in plan["transforms"]:
+        PLAN_CHECKS[transform](plan, wiki_dir, originals)
+    removed = sum(1 for entry in plan["entries"]
+                  if entry["action"] == "delete" and entry["path"].startswith("repos/")
+                  and entry["path"].count("/") == 1)
+    if _count_pages(wiki_dir) != pages_before - removed:
+        raise LibraryToolError("the number of pages is not what the plan says", "validation_failed")
 
 
 # ── The 20 / 200 / all ramp ───────────────────────────────────────────────
@@ -511,7 +580,7 @@ def _check_ramp(backup_root, plan):
         if proven < needed:
             allowed = size
             break
-    count = len(plan["entries"])
+    count = plan["units"]
     if count > allowed:
         raise LibraryToolError(
             f"this batch has {count} pages but only {allowed} are allowed until a clean "
@@ -535,10 +604,8 @@ def _ramp_forget(backup_root, transforms, plan_id):
 def _undo_sets(wiki_dir, apply_record, manifest):
     restore, diverged = [], []
     for name in apply_record["pages"]:
-        try:
-            current = _sha256(_read_bytes(os.path.join(wiki_dir, "repos", name)))
-        except OSError:
-            current = None
+        data = _read_if_there(wiki_dir, name)
+        current = None if data is None else _sha256(data)
         (restore if current == apply_record["after"][name] else diverged).append(name)
     return sorted(restore), sorted(diverged)
 
@@ -567,18 +634,22 @@ def undo_plan(plan_id, wiki_dir, backup_root, now, dry_run=True):
         if not restore:
             raise LibraryToolError("no page can be put back: all have changed since", "nothing_to_undo")
         backup_dir = os.path.join(run_dir, "backup")
-        current = {name: _read_bytes(os.path.join(wiki_dir, "repos", name)) for name in restore}
+        current = {name: _read_if_there(wiki_dir, name) for name in restore}
         _restore(wiki_dir, backup_dir, restore)
-        paths = [f"repos/{name}" for name in restore]
+        paths = list(restore)
         bad = [n for n in restore
-               if _sha256(_read_bytes(os.path.join(wiki_dir, "repos", n))) != manifest["pages"][n]]
-        added = _git_run(wiki_dir, "add", "--", *paths)
+               if _sha256(_read_bytes(os.path.join(wiki_dir, n))) != manifest["pages"][n]]
+        added = _git_run(wiki_dir, "add", "-A", "--", *paths)
         done = _git_run(wiki_dir, "commit", "-q", "-m", f"library undo {plan_id[:12]}", "--", *paths) \
             if added.returncode == 0 and not bad else added
         if bad or done.returncode != 0:
             _git_run(wiki_dir, "reset", "-q", "HEAD", "--", *paths)
             for name, data in current.items():
-                _write_atomic(wiki_dir, os.path.join(wiki_dir, "repos", name), data)
+                if data is None:
+                    if os.path.exists(os.path.join(wiki_dir, name)):
+                        os.remove(os.path.join(wiki_dir, name))
+                else:
+                    _write_atomic(wiki_dir, os.path.join(wiki_dir, name), data)
             raise LibraryToolError("the undo could not be completed and was rolled back",
                                    "commit_failed")
         with open(os.path.join(run_dir, "undo.json"), "w", encoding="utf-8") as handle:

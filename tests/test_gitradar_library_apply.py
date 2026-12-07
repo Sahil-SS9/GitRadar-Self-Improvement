@@ -92,7 +92,7 @@ class ApplyCase(ApplyBase):
         self.approve()
         original = self.page("acme-widget.md")
         self.apply()
-        backup = os.path.join(self.backups, self.plan_id, "backup", "acme-widget.md")
+        backup = os.path.join(self.backups, self.plan_id, "backup", "repos", "acme-widget.md")
         with open(backup, "rb") as handle:
             self.assertEqual(handle.read(), original)
         self.assertTrue(os.path.exists(os.path.join(self.backups, self.plan_id, "apply.json")))

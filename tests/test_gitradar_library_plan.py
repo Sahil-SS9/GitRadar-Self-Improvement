@@ -94,7 +94,7 @@ class PlanCase(unittest.TestCase):
         self.lib.write_plan(out, wiki, self.plan(wiki))
         self.assertEqual(
             sorted(os.listdir(out)), ["after", "diff.patch", "plan.json", "summary.txt"])
-        self.assertEqual(sorted(os.listdir(os.path.join(out, "after"))),
+        self.assertEqual(sorted(os.listdir(os.path.join(out, "after", "repos"))),
                          ["acme-widget.md", "beta-tool.md"])
         with open(os.path.join(out, "summary.txt"), encoding="utf-8") as handle:
             summary = handle.read()
@@ -115,7 +115,7 @@ class PlanCase(unittest.TestCase):
         self.lib.write_plan(out, wiki, self.plan(wiki))
         loaded = self.lib.load_plan(out)
         self.assertEqual(loaded["plan_id"], self.plan(wiki)["plan_id"])
-        with open(os.path.join(out, "after", "beta-tool.md"), "ab") as handle:
+        with open(os.path.join(out, "after", "repos", "beta-tool.md"), "ab") as handle:
             handle.write(b"tampered\n")
         with self.assertRaises(self.lib.LibraryToolError):
             self.lib.load_plan(out)
@@ -138,7 +138,7 @@ class PlanCase(unittest.TestCase):
         wiki = self.wiki(**{"odd-page.md": raw})
         out = os.path.join(scratch_folder(self, "gitradar-plan-out-"), "plan")
         self.lib.write_plan(out, wiki, self.plan(wiki))
-        with open(os.path.join(out, "after", "odd-page.md"), "rb") as handle:
+        with open(os.path.join(out, "after", "repos", "odd-page.md"), "rb") as handle:
             after = handle.read()
         self.assertTrue(after.endswith(b"ok \xff\xfe\n"))
 
