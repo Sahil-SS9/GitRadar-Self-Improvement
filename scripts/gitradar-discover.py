@@ -226,6 +226,9 @@ SETTING_SPECS = {
     "lanes.small_new.created_days": Setting(_is_count, 30, "a whole number, 0 or more"),
     # 0 means no cap. A number is the most searches one run may spend.
     "search.cap_per_run": Setting(_is_count, 0, "a whole number, 0 or more"),
+    # Off: every search floor rises with the tuned threshold, topic searches
+    # included. On: a topic search keeps its own lower floor.
+    "search.topic_star_floors": Setting(_is_flag, False, "true or false"),
     # Off: a refused search still leaves an ordinary-looking post and exit 0.
     "runs.honest_partial": Setting(_is_flag, False, "true or false"),
     # On, as the public tool behaved before Stage 0.
@@ -360,6 +363,7 @@ CLASSIFY_REASON_TOOL = SETTINGS["scoring.reasons.tool"]
 
 # Stage 1 lanes and run rules. Nothing here acts unless its switch is on.
 SEARCH_CAP = SETTINGS["search.cap_per_run"]
+TOPIC_STAR_FLOORS = SETTINGS["search.topic_star_floors"]
 CATALOGUE_ENABLED = SETTINGS["lanes.catalogue.enabled"]
 CATALOGUE_URL = SETTINGS["lanes.catalogue.url"]
 CATALOGUE_FILE = SETTINGS["lanes.catalogue.file"]
@@ -788,7 +792,13 @@ def build_queries(thresholds):
     base_threshold = thresholds["star_threshold"]
     queries = []
     for tpl in QUERY_TEMPLATES:
-        star_eff = max(tpl["star_base"], int(base_threshold * 0.75))
+        if TOPIC_STAR_FLOORS and tpl["q"].startswith("topic:"):
+            # A topic search exists to find small ecosystem repos. Raising its
+            # floor with the general threshold hides exactly those repos, so
+            # with the switch on it keeps the floor its template names.
+            star_eff = tpl["star_base"]
+        else:
+            star_eff = max(tpl["star_base"], int(base_threshold * 0.75))
         q = tpl["q"].replace("{stars}", str(star_eff))
         queries.append({"q": q, "sort": tpl["sort"], "order": tpl["order"]})
     return queries

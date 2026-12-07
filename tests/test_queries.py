@@ -64,6 +64,46 @@ class QueryFloorTests(SettingsCase):
             self.assertRegex(query["q"], r">\d+$")
 
 
+class TopicFloorSwitchTests(SettingsCase):
+    """``search.topic_star_floors``: topic searches keep their own low minimum.
+
+    The rule that runs today raises every minimum with the tuned threshold, so
+    the topic searches - the ones meant to find small ecosystem repos - end up
+    searching at the general floor. Turning this switch on restores each topic
+    query's own low minimum, and nothing else changes.
+    """
+
+    def floors(self, module, star_threshold):
+        built = module.build_queries(thresholds(star_threshold))
+        return {tpl["q"]: int(q["q"].rsplit(">", 1)[1]) for tpl, q in zip(module.QUERY_TEMPLATES, built)}
+
+    def test_the_switch_is_off_by_default_and_today_s_rule_holds(self):
+        module = self.load(name="queries_topic_default")
+        self.assertIs(module.SETTINGS["search.topic_star_floors"], False)
+        floors = self.floors(module, 300)
+        self.assertEqual(set(floors.values()), {225})
+
+    def test_with_the_switch_on_only_topic_queries_keep_their_own_minimum(self):
+        path = self.write_settings({"search": {"topic_star_floors": True}})
+        module = self.load("--settings", path, name="queries_topic_on")
+        floors = self.floors(module, 300)
+        topic_seen = 0
+        for tpl in module.QUERY_TEMPLATES:
+            if tpl["q"].startswith("topic:"):
+                topic_seen += 1
+                self.assertEqual(floors[tpl["q"]], tpl["star_base"], tpl["q"])
+            else:
+                self.assertEqual(floors[tpl["q"]], 225, tpl["q"])
+        self.assertGreater(topic_seen, 0, "no topic template to check")
+
+    def test_the_switch_never_raises_a_topic_floor_above_its_own_minimum(self):
+        path = self.write_settings({"search": {"topic_star_floors": True}})
+        module = self.load("--settings", path, name="queries_topic_low_threshold")
+        floors = self.floors(module, 4)
+        for tpl in module.QUERY_TEMPLATES:
+            self.assertEqual(floors[tpl["q"]], tpl["star_base"], tpl["q"])
+
+
 if __name__ == "__main__":
     import unittest
 
