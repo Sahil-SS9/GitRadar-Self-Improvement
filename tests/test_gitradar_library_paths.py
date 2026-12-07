@@ -87,6 +87,17 @@ class PathPlanCase(MultiFileBase):
             with self.assertRaises(self.lib.LibraryToolError, msg=bad):
                 self.plan({bad: b"x"})
 
+    def test_a_file_that_exists_outside_the_library_cannot_be_planned_for_deletion(self):
+        outside = os.path.join(os.path.dirname(self.wiki), "outside-" + os.path.basename(self.wiki) + ".md")
+        with open(outside, "wb") as handle:
+            handle.write(b"not ours\n")
+        self.addCleanup(lambda: os.path.exists(outside) and os.remove(outside))
+        rel = "../" + os.path.basename(outside)
+        with self.assertRaises(self.lib.LibraryToolError) as caught:
+            self.plan({rel: None})
+        self.assertEqual(caught.exception.reason, "bad_path")
+        self.assertTrue(os.path.exists(outside))
+
     def test_a_plan_edited_to_name_a_path_outside_the_library_is_refused_on_load(self):
         out = os.path.join(self.work, "plan")
         self.lib.write_plan(out, self.wiki, self.plan())
