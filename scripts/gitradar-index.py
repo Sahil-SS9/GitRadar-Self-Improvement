@@ -1426,6 +1426,17 @@ def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
         "budget": dict(budget or {"seconds": int(ANSWER_SECONDS), "elapsed": 0.0,
                                   "searches_cut_short": 0, "rows_left_unchecked": 0}),
         "rerank": dict(rerank or {"state": "off", "detail": "", "candidates": 0, "shown": 0}),
+        "lanes": [
+            {"lane": "index", "state": "ok" if searched.get("index") else "empty",
+             "detail": f"{searched.get('index', 0)} rows from the index"},
+            {"lane": "meaning", "state": (meaning or {"state": "off"})["state"],
+             "detail": (meaning or {}).get("detail") or ""},
+            {"lane": "rerank", "state": (rerank or {"state": "off"})["state"],
+             "detail": (rerank or {}).get("detail") or ""},
+            {"lane": "github", "state": live_state, "detail": live_detail},
+            {"lane": "web", "state": (web or {"state": "off"})["state"],
+             "detail": (web or {}).get("detail") or ""},
+        ],
         **({"web": dict(web)} if web is not None else {}),
         "parts": {
             "exists": exists,
@@ -1622,24 +1633,21 @@ def render_markdown(answer):
     lines.append("")
     gap = parts["gap"]
     lines.append("## Evidence for the gap")
-    meaning = answer.get("meaning") or {"state": "off", "detail": ""}
-    if meaning["state"] == "unavailable":
-        lines.append("- meaning search unavailable" + (f" ({meaning['detail']})" if meaning.get("detail") else ""))
-    elif meaning["state"] == "stale":
-        lines.append(f"- meaning search needs a rebuild: {meaning.get('detail', '')}")
-    else:
-        lines.append(f"- meaning search: {meaning['state']}")
-    rerank = answer.get("rerank") or {"state": "off", "detail": "", "candidates": 0}
-    if rerank["state"] == "unavailable":
-        lines.append(f"- rerank unavailable: {rerank.get('detail', '')}")
-    else:
-        lines.append(f"- rerank: {rerank['state']} ({rerank.get('candidates', 0)} candidates)")
+    lines.append("## Lanes")
+    for lane in answer.get("lanes") or []:
+        detail = lane.get("detail") or ""
+        if lane["lane"] == "meaning" and lane["state"] == "unavailable":
+            lines.append("- meaning: meaning search unavailable" + (f" ({detail})" if detail else ""))
+        elif lane["lane"] == "rerank" and lane["state"] == "unavailable":
+            lines.append(f"- rerank: rerank unavailable" + (f" ({detail})" if detail else ""))
+        else:
+            lines.append(f"- {lane['lane']}: {lane['state']}" + (f" ({detail})" if detail else ""))
     lines.append(f"- index rows searched: {gap['searched']['index']}")
     live = answer.get("live") or {}
     if live.get("phrase_method") in ("model", "words"):
         label = "model" if live["phrase_method"] == "model" else "own words (no model answer)"
         lines.append(f"- live phrases ({label}): " + "; ".join(live.get("phrases") or []) )
-    lines.append(f"- live search: {gap['live_search']}")
+
     if gap.get("detail"):
         lines.append(f"  - {gap['detail']}")
     lines.append(f"- live rows found: {gap['searched']['live']}")

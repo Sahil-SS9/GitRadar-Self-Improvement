@@ -263,4 +263,4 @@ class OutputTests(IdeaCheckCase):
 
     def test_markdown_keeps_the_skipped_live_search_visible(self):
         text = self.module.render_markdown(self.answer())
-        self.assertIn("live search: skipped", text.lower())
+        self.assertIn("- github: skipped", text.lower())

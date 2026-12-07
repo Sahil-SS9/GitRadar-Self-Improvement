@@ -184,7 +184,7 @@ class TypedOutcomeTests(LiveCase):
     def test_the_markdown_says_the_live_search_was_refused(self):
         github = FakeGitHub(search=(403, {"message": "rate limit"}))
         out = self.run_main(github=github, as_json=False)[1]
-        self.assertIn("live search: refused", out)
+        self.assertIn("- github: refused", out)
         self.assertIn("rate_limited", out)
 
 
