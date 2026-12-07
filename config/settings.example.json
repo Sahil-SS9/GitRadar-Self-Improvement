@@ -136,6 +136,6 @@
     "enabled": false,
     "endpoint": "http://127.0.0.1:8091/v1/chat/completions",
     "model": "auto",
-    "timeout": 30
+    "timeout": 20
   }
 }

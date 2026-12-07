@@ -1335,7 +1335,7 @@ def summarise_live(outcomes):
 
 
 def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
-             meaning=None, phrases=None, phrase_method="sentence"):
+             meaning=None, phrases=None, phrase_method="sentence", budget=None):
     """The four parts, every row linked to its source."""
     exists, dead, unchecked, ours = [], [], [], []
     for repo in repos:
@@ -1367,6 +1367,8 @@ def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
         "live": {"state": live_state, "detail": live_detail,
                  "phrases": list(phrases or []), "phrase_method": phrase_method},
         "meaning": dict(meaning or {"state": "off", "detail": ""}),
+        "budget": dict(budget or {"seconds": int(ANSWER_SECONDS), "elapsed": 0.0,
+                                  "searches_cut_short": 0, "rows_left_unchecked": 0}),
         "parts": {
             "exists": exists,
             "dead": dead,
@@ -1416,6 +1418,17 @@ def merge_live(index_rows, live_rows, lookup=None):
     return merged
 
 
+ANSWER_SECONDS = 55.0
+LOOKUP_RESERVE = 15.0
+
+
+def _elapsed(started, clock):
+    """Seconds since the command started, or zero when no clock was given."""
+    if clock is None or started is None:
+        return 0.0
+    return max(0.0, (clock() - started).total_seconds())
+
+
 def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, sleeper=None,
                    lookup=None, clock=None, meaning=None, phrases=None, queries=None,
                    phrase_method="sentence", limit=None):
@@ -1424,6 +1437,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     live_state, live_detail, live_rows = "ok", "", []
     window = busy_window(now)
     queries = list(queries) if queries else live_queries(idea)
+    cut_short = 0
     if window is not None:
         if not wait:
             live_state = "skipped"
@@ -1438,21 +1452,43 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
             now = clock() if clock else now + timedelta(seconds=waited)
     if live_state == "ok":
         outcomes = []
-        for query in queries:
+        for position, query in enumerate(queries, start=1):
+            # A slow model or slow search must not eat the whole answer: search
+            # while there is time left for the rows a search would produce.
+            if _elapsed(now, clock) > ANSWER_SECONDS - LOOKUP_RESERVE:
+                cut_short = len(queries) - position + 1
+                break
             rows, outcome = searcher(query)
             outcomes.append(outcome)
             live_rows.extend(rows or [])
         live_state, live_detail = summarise_live(outcomes)
+        if cut_short:
+            live_detail = (live_detail + "; " if live_detail else "") + (
+                f"stopped after {len(outcomes)} of {len(queries)} searches to stay inside"
+                f" the {int(ANSWER_SECONDS)}-second time budget")
+            if live_state == "ok":
+                live_state = "partial"
     merged = merge_live(index_rows, live_rows, lookup)
     if limit:
         # The answer is -n rows, and only those rows are worth a core call: a
         # check that looks up fifty repos to show ten is both slower than the
         # bar and asking GitHub questions nobody reads.
         merged = merged[:limit]
-    labels = {row["full_name"]: labeller(row["full_name"], now) for row in merged}
+    labels, late = {}, 0
+    for row in merged:
+        if _elapsed(now, clock) >= ANSWER_SECONDS:
+            # No time left: say so, rather than guess or spend more.
+            labels[row["full_name"]] = {"state": "unchecked",
+                                        "detail": "no time left to check this one"}
+            late += 1
+        else:
+            labels[row["full_name"]] = labeller(row["full_name"], now)
+    budget = {"seconds": int(ANSWER_SECONDS), "elapsed": round(_elapsed(now, clock), 1),
+              "searches_cut_short": cut_short, "rows_left_unchecked": late}
     return assemble(idea, merged, note_rows, labels,
                     {"index": len(index_rows), "live": len(live_rows)}, live_state, live_detail,
-                    meaning=meaning, phrases=queries, phrase_method=phrase_method)
+                    meaning=meaning, phrases=queries, phrase_method=phrase_method,
+                    budget=budget)
 
 
 def render_json(answer):

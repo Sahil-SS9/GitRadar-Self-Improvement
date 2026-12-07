@@ -259,7 +259,7 @@ SETTING_SPECS = {
     "phrases.enabled": Setting(_is_flag, False, "true or false"),
     "phrases.endpoint": Setting(_is_text, "http://127.0.0.1:8091/v1/chat/completions", "an http(s) address"),
     "phrases.model": Setting(_is_text, "auto", "a model name"),
-    "phrases.timeout": Setting(_is_count, 30, "a whole number, 0 or more"),
+    "phrases.timeout": Setting(_is_count, 20, "a whole number, 0 or more"),
 }
 
 # A value here may be a pasted secret or hold credentials, so it is never echoed back.
