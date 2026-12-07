@@ -55,10 +55,14 @@ SOURCE_ORDER = (SOURCE_LIBRARY, SOURCE_RADAR_LISTS, SOURCE_RADAR_STATE, SOURCE_C
 
 USAGE = f"""Usage: {SCRIPT_NAME} build [--settings PATH]
        {SCRIPT_NAME} search <text> [-n N] [--settings PATH]
+       {SCRIPT_NAME} mark <owner/name> useful|not-useful|tried [--note TEXT] [--settings PATH]
+       {SCRIPT_NAME} marks [--state STATE] [--json] [--settings PATH]
 
 Commands:
   build          Rebuild the whole index from the configured sources.
   search <text>  Search repos and idea notes; -n N limits the results (10).
+  mark           Record what a repo was worth: useful, not-useful or tried.
+  marks          List the recorded marks, newest first, with a summary.
 
 Options:
   --settings PATH   The settings file; the same one the radar script takes.
@@ -1052,40 +1056,97 @@ def print_search_results(rows):
 # ── Command line ──────────────────────────────────────────────────────────
 
 
+# The three words a person types, and the recorder's own states they mean.
+# Everything else about a mark - one event per (finding, state), the count, the
+# timestamps, the file - is the existing recorder's, not a second store.
+MARK_TO_STATE = {"useful": "useful", "not-useful": "irrelevant", "tried": "tried"}
+MARK_WORDS = ", ".join(MARK_TO_STATE)
+MARK_STATES = ("useful", "irrelevant", "investigate", "tried", "already-known")
+
+
+def _take(args, flag):
+    """(the value after ``flag`` or None, the arguments without the pair)."""
+    if flag not in args:
+        return None, args
+    index = args.index(flag)
+    if index + 1 >= len(args) or args[index + 1].startswith("--"):
+        raise IndexToolError(f"{flag} needs a value")
+    return args[index + 1], args[:index] + args[index + 2:]
+
+
 def parse_args(args):
-    """(command, query, limit, settings_path). Raises IndexToolError on a bad line."""
-    settings_path = None
-    if "--settings" in args:
-        index = args.index("--settings")
-        if index + 1 >= len(args) or args[index + 1].startswith("--"):
-            raise IndexToolError("--settings needs a path to a JSON file")
-        settings_path = args[index + 1]
-        args = args[:index] + args[index + 2:]
+    """(command, options, settings_path). Raises IndexToolError on a bad line."""
+    settings_path, args = _take(args, "--settings")
+    note, args = _take(args, "--note")
+    state, args = _take(args, "--state")
+    raw_limit, args = _take(args, "-n")
+    as_json = "--json" in args
+    if as_json:
+        args = [arg for arg in args if arg != "--json"]
     limit = 10
-    if "-n" in args:
-        index = args.index("-n")
-        if index + 1 >= len(args):
-            raise IndexToolError("-n needs a number")
+    if raw_limit is not None:
         try:
-            limit = int(args[index + 1])
+            limit = int(raw_limit)
         except ValueError:
-            raise IndexToolError(f"-n needs a number, got {args[index + 1]!r}") from None
+            raise IndexToolError(f"-n needs a number, got {raw_limit!r}") from None
         if limit < 1:
             raise IndexToolError("-n must be 1 or more")
-        args = args[:index] + args[index + 2:]
     positional = [arg for arg in args if not arg.startswith("-")]
     if not positional:
         raise IndexToolError("no command given; run with --help")
     command, rest = positional[0], positional[1:]
+
     if command == "build":
         if rest:
             raise IndexToolError(f"build takes no arguments, got {rest[0]!r}")
-        return "build", "", limit, settings_path
+        return "build", {}, settings_path
     if command == "search":
         if not rest:
             raise IndexToolError("search needs text to look for")
-        return "search", " ".join(rest), limit, settings_path
+        return "search", {"query": " ".join(rest), "limit": limit}, settings_path
+    if command == "mark":
+        if len(rest) != 2:
+            raise IndexToolError("mark needs a repo as owner/name and one of " + MARK_WORDS)
+        name, mark = rest
+        if REPO_SHAPE.match(name) is None:
+            raise IndexToolError(f"mark needs a repo as owner/name, got {name!r}")
+        if mark not in MARK_TO_STATE:
+            raise IndexToolError(f"unknown mark {mark!r}; expected one of {MARK_WORDS}")
+        return "mark", {"name": name, "mark": mark, "note": note or ""}, settings_path
+    if command == "marks":
+        if rest:
+            raise IndexToolError(f"marks takes no arguments, got {rest[0]!r}")
+        if state is not None and state not in MARK_STATES:
+            raise IndexToolError(f"unknown state {state!r}; expected one of {', '.join(MARK_STATES)}")
+        return "marks", {"state": state, "json": as_json}, settings_path
     raise IndexToolError(f"unknown command {command!r}; run with --help")
+
+
+def run_mark(radar, name, mark, note):
+    """Record one mark through the existing outcome recorder."""
+    event = radar.record_outcome(name, MARK_TO_STATE[mark], note=note, source="idea-check")
+    print(f"marked {event['finding']} {mark} (x{event['count']})")
+    if event.get("note"):
+        print(f"  note: {event['note']}")
+    return 0
+
+
+def run_marks(radar, state, as_json):
+    """List the recorded marks, newest first, with the recorder's summary."""
+    rows = list(reversed(radar.read_outcomes(state=state)))
+    summary = radar.outcome_summary()
+    if as_json:
+        print(json.dumps({"events": rows, "summary": summary}, indent=2))
+        return 0
+    if not rows:
+        print("no marks recorded")
+    for row in rows:
+        line = f"{row['finding']:32} {row['state']:12} x{row.get('count', 0):<3} {row.get('last_at', '')}"
+        if row.get("note"):
+            line += f"  {row['note']}"
+        print(line)
+    print("summary: " + ", ".join(f"{name} {summary[name]}" for name in MARK_STATES))
+    return 0
 
 
 def main(argv):
@@ -1099,7 +1160,7 @@ def main(argv):
         print(USAGE)
         return 0
     try:
-        command, query, limit, settings_path = parse_args(argv[1:])
+        command, options, settings_path = parse_args(argv[1:])
     except IndexToolError as exc:
         print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
         return 2
@@ -1109,6 +1170,13 @@ def main(argv):
     except IndexToolError as exc:
         print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
         return 2
+
+    # Marks are the recorder's, not the index's: they work before any build.
+    if command == "mark":
+        return run_mark(radar, options["name"], options["mark"], options["note"])
+    if command == "marks":
+        return run_marks(radar, options["state"], options["json"])
+
     settings = radar.SETTINGS
     db_path = settings["index.db_path"]
     if not db_path:
@@ -1122,7 +1190,7 @@ def main(argv):
         print_build_summary(summary, db_path, time.monotonic() - started, settings)
         return 0
     try:
-        rows = run_search(db_path, query, limit)
+        rows = run_search(db_path, options["query"], options["limit"])
     except IndexToolError as exc:
         print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
         return 2
