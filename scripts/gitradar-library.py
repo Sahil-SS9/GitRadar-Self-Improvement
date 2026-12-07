@@ -16,12 +16,15 @@ nothing runs unless an operator runs it: the radar script is not changed.
 """
 
 import difflib
+import fcntl
 import hashlib
 import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 from datetime import datetime, timedelta
 
 SCRIPT_NAME = os.path.basename(__file__)
@@ -34,7 +37,15 @@ MIN_AGE_DAYS = 2
 
 
 class LibraryToolError(Exception):
-    """A bad command, an unsafe plan, or a library that is not as planned."""
+    """A bad command, an unsafe plan, or a library that is not as planned.
+
+    ``reason`` is a short typed word (not_approved, outside_window, busy,
+    page_changed, validation_failed ...) so a caller can tell refusals apart.
+    """
+
+    def __init__(self, message, reason=""):
+        super().__init__(message)
+        self.reason = reason
 
 # A header field whose closing "---" is stuck to the end of the line:
 #   what_we_did: ---
@@ -248,3 +259,204 @@ def load_plan(plan_dir):
         after[name] = data
     plan["_after"] = after
     return plan
+
+
+# ── Checks that a change did what it said ─────────────────────────────────
+
+def _body_start(text):
+    """Index of the first body line: after the closing line, glued or not."""
+    lines = text.split("\n")
+    if not lines or lines[0].strip() != "---":
+        return 0
+    for index in range(1, len(lines)):
+        line = lines[index]
+        if line.strip() == "---" or GLUED_FIELD.match(line):
+            return index + 1
+        if line.startswith("#"):
+            return 0
+    return 0
+
+
+def _headers_invariant(before_text, after_text):
+    """Same fields, a header that now closes, and a byte-identical body."""
+    index = _index_module()
+    before_fields, _ = index.front_matter(before_text)
+    after_fields, after_closed = index.front_matter(after_text)
+    before_body = "\n".join(before_text.split("\n")[_body_start(before_text):])
+    after_body = "\n".join(after_text.split("\n")[_body_start(after_text):])
+    return before_fields == after_fields and after_closed and before_body == after_body
+
+
+INVARIANTS = {"headers": _headers_invariant}
+
+
+# ── Approval ──────────────────────────────────────────────────────────────
+
+def _stamp(now):
+    return now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def approve_plan(plan_dir, approver, now, note=""):
+    """Record that a named person said yes to exactly this plan."""
+    approver = (approver or "").strip()
+    if not approver:
+        raise LibraryToolError("an approval needs the approver's name", "no_approver")
+    plan = load_plan(plan_dir)
+    with open(os.path.join(plan_dir, "approval.json"), "w", encoding="utf-8") as handle:
+        json.dump({"plan_id": plan["plan_id"], "approver": approver,
+                   "note": note, "at": _stamp(now)}, handle, indent=2)
+    return plan["plan_id"]
+
+
+def _require_approval(plan_dir, plan):
+    try:
+        with open(os.path.join(plan_dir, "approval.json"), encoding="utf-8") as handle:
+            approval = json.load(handle)
+        ok = approval["plan_id"] == plan["plan_id"] and str(approval["approver"]).strip()
+    except (OSError, ValueError, KeyError, TypeError):
+        ok = False
+    if not ok:
+        raise LibraryToolError("this plan has no approval for its current id", "not_approved")
+    return approval
+
+
+# ── When the library may be written ───────────────────────────────────────
+
+# UTC minutes [start, end). The library's other writers run at 03:38 (Mondays),
+# 04:35, 04:45, 05:30, 05:45, 09:45, 13:45 and 17:45; these windows keep clear
+# of each by at least 10 minutes, and clear of the GitHub quiet windows too.
+WRITE_WINDOWS = ((6 * 60 + 45, 9 * 60 + 30), (10 * 60, 13 * 60 + 30))
+
+
+def in_write_window(now):
+    minute = now.hour * 60 + now.minute
+    return any(start <= minute < end for start, end in WRITE_WINDOWS)
+
+
+# ── Writing safely ────────────────────────────────────────────────────────
+
+LOCK_NAME = "wiki-daily-sync.lock"
+
+
+class _LibraryLock:
+    """The lock the library's own sync job takes, held without waiting."""
+
+    def __init__(self, wiki_dir):
+        git_dir = os.path.join(wiki_dir, ".git")
+        if not os.path.isdir(git_dir):
+            raise LibraryToolError("the library is not a git checkout", "no_git")
+        self._path = os.path.join(git_dir, LOCK_NAME)
+        self._handle = None
+
+    def __enter__(self):
+        self._handle = open(self._path, "a+")
+        try:
+            fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as err:
+            self._handle.close()
+            raise LibraryToolError(
+                "the library is busy: its sync job holds the lock; try later", "busy") from err
+        return self
+
+    def __exit__(self, *exc):
+        fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
+        self._handle.close()
+
+
+def _write_atomic(wiki_dir, path, data):
+    """Write through a temp file beside the page's own folder and rename it in.
+
+    The temp file lives inside .git, so no other job's ``git add -A`` can pick
+    up a half-written page; the rename is one step.
+    """
+    handle, temp = tempfile.mkstemp(dir=os.path.join(wiki_dir, ".git"), prefix="library-tool-")
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+        if os.path.exists(path):
+            shutil.copymode(path, temp)
+        os.replace(temp, path)
+    except BaseException:
+        if os.path.exists(temp):
+            os.remove(temp)
+        raise
+
+
+def _restore(wiki_dir, backup_dir, names):
+    for name in names:
+        _write_atomic(wiki_dir, os.path.join(wiki_dir, "repos", name),
+                      _read_bytes(os.path.join(backup_dir, name)))
+
+
+def _git_run(wiki_dir, *args):
+    return subprocess.run(["git", "-C", wiki_dir, *args], capture_output=True, text=True)
+
+
+def apply_plan(plan_dir, wiki_dir, backup_root, now):
+    """Write an approved plan into the library. All of it, or none of it."""
+    plan = load_plan(plan_dir)
+    _require_approval(plan_dir, plan)
+    plan_id = plan["plan_id"]
+    run_dir = os.path.join(backup_root, plan_id)
+    if os.path.exists(os.path.join(run_dir, "apply.json")):
+        raise LibraryToolError("this plan was already applied", "already_applied")
+    if not in_write_window(now):
+        raise LibraryToolError(
+            f"{_stamp(now)} is outside the quiet windows for writing the library", "outside_window")
+    names = [entry["name"] for entry in plan["entries"]]
+    with _LibraryLock(wiki_dir):
+        for entry in plan["entries"]:
+            path = os.path.join(wiki_dir, "repos", entry["name"])
+            try:
+                current = _sha256(_read_bytes(path))
+            except OSError:
+                current = None
+            if current != entry["before_sha256"]:
+                raise LibraryToolError(
+                    f"{entry['name']} is not as it was when the plan was made", "page_changed")
+        backup_dir = os.path.join(run_dir, "backup")
+        os.makedirs(backup_dir, exist_ok=True)
+        originals = {}
+        for name in names:
+            originals[name] = _read_bytes(os.path.join(wiki_dir, "repos", name))
+            with open(os.path.join(backup_dir, name), "wb") as handle:
+                handle.write(originals[name])
+        with open(os.path.join(run_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump({"plan_id": plan_id, "pages": {n: _sha256(d) for n, d in originals.items()}},
+                      handle, indent=2, sort_keys=True)
+        pages_before = len(library_pages(wiki_dir))
+        try:
+            for name in names:
+                _write_atomic(wiki_dir, os.path.join(wiki_dir, "repos", name), plan["_after"][name])
+            _validate(wiki_dir, plan, originals, pages_before)
+        except BaseException:
+            _restore(wiki_dir, backup_dir, names)
+            raise
+        paths = [f"repos/{name}" for name in names]
+        added = _git_run(wiki_dir, "add", "--", *paths)
+        done = _git_run(wiki_dir, "commit", "-q", "-m", f"library cleanup {plan_id[:12]}", "--", *paths) \
+            if added.returncode == 0 else added
+        if done.returncode != 0:
+            _git_run(wiki_dir, "reset", "-q", "HEAD", "--", *paths)
+            _restore(wiki_dir, backup_dir, names)
+            raise LibraryToolError(f"git could not commit the change: {done.stderr.strip()}",
+                                   "commit_failed")
+        commit = _git_head(wiki_dir)
+        with open(os.path.join(run_dir, "apply.json"), "w", encoding="utf-8") as handle:
+            json.dump({"plan_id": plan_id, "commit": commit, "at": _stamp(now),
+                       "pages": names, "transforms": plan["transforms"]}, handle, indent=2)
+    return {"plan_id": plan_id, "commit": commit, "pages": len(names)}
+
+
+def _validate(wiki_dir, plan, originals, pages_before):
+    for entry in plan["entries"]:
+        name = entry["name"]
+        data = _read_bytes(os.path.join(wiki_dir, "repos", name))
+        if _sha256(data) != entry["after_sha256"]:
+            raise LibraryToolError(f"{name} does not read back as planned", "validation_failed")
+        for transform in plan["transforms"]:
+            if not INVARIANTS[transform](_text(originals[name]), _text(data)):
+                raise LibraryToolError(
+                    f"{name} failed the {transform} check after writing", "validation_failed")
+    if len(library_pages(wiki_dir)) != pages_before:
+        raise LibraryToolError("the number of pages changed", "validation_failed")

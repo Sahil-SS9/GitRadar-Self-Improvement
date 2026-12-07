@@ -51,6 +51,8 @@ def make_wiki(testcase, pages):
         with open(os.path.join(folder, "repos", name), "wb") as handle:
             handle.write(data)
     git(folder, "init", "-q", "-b", "main")
+    git(folder, "config", "user.name", "Test")
+    git(folder, "config", "user.email", "t@example.invalid")
     git(folder, "add", "-A")
     git(folder, "commit", "-q", "-m", "start")
     return folder
