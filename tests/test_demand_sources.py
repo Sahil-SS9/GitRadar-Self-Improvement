@@ -114,7 +114,7 @@ class DemandCase(unittest.TestCase):
 
         conn = self.store()
         self.addCleanup(conn.close)
-        with mock.patch.object(self.module.urllib.request, "urlopen", opener):
+        with mock.patch.object(self.module, "_open", opener):
             summary = self.module.run_check(
                 settings or self.settings, list(phrases), NOW, conn, "test-token"
             )
@@ -379,7 +379,7 @@ class OffByDefaultTests(DemandCase):
         summary = {}
         conn = self.store()
         self.addCleanup(conn.close)
-        with mock.patch.object(self.module.urllib.request, "urlopen") as opener:
+        with mock.patch.object(self.module, "_open") as opener:
             summary = self.module.run_check(self.settings, ["anything"], NOW, conn, "test-token")
         self.assertFalse(opener.called)
         self.assertEqual(summary["sources"], {})

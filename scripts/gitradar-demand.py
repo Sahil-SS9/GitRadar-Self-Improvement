@@ -70,6 +70,7 @@ REASON_UNREACHABLE = "unreachable"
 REASON_TOO_SLOW = "timeout"
 REASON_NO_LOGIN = "unauthorized"
 REASON_SERVER = "server_error"
+REASON_REDIRECT = "redirect_refused"
 REASON_HTTP = "http_error"
 REASON_INCOMPLETE = "incomplete_results"
 REASON_SOME_FAILED = "some_phrases_failed"
@@ -406,6 +407,26 @@ def check_url(url):
     return url
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect.
+
+    ``urlopen`` follows a redirect to any host and keeps the Authorization
+    header, so a redirect would hand the login to whoever it points at.
+    Returning None makes urllib raise the redirect itself as an HTTPError.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _open(request, timeout):
+    """The one place this module opens a connection. Tests fake exactly this."""
+    return OPENER.open(request, timeout=timeout)
+
+
 class _Refused(Exception):
     def __init__(self, state, reason):
         super().__init__(reason)
@@ -420,6 +441,8 @@ def _classify(error, source):
     Failed: the server broke or the request was wrong (5xx, anything else).
     """
     code = getattr(error, "code", None)
+    if isinstance(code, int) and 300 <= code < 400:
+        return STATE_FAILED, REASON_REDIRECT
     if isinstance(code, int) and code >= 500:
         return STATE_FAILED, REASON_SERVER
     if code == 401:
@@ -462,7 +485,7 @@ def request_body(url, token, payload=None):
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as handle:
+        with _open(request, TIMEOUT) as handle:
             # The declared length is not trusted or even read: we ask for one
             # byte more than the bound and refuse anything longer, so the
             # answer can never weigh more than the bound in memory.

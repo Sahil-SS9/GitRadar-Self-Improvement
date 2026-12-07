@@ -180,7 +180,7 @@ class BoundsTests(StoreCase):
         handle.read.return_value = b"x" * (self.module.MAX_BYTES + 1)
         handle.__enter__.return_value = handle
         handle.__exit__.return_value = False
-        with mock.patch.object(self.module.urllib.request, "urlopen", return_value=handle):
+        with mock.patch.object(self.module, "_open", return_value=handle):
             with self.assertRaises(self.module._Refused) as caught:
                 self.module.request_body("https://api.github.com/x", "t")
         self.assertEqual(caught.exception.reason, "too_big")
@@ -191,7 +191,7 @@ class BoundsTests(StoreCase):
         handle.read.return_value = b"{}"
         handle.__enter__.return_value = handle
         handle.__exit__.return_value = False
-        with mock.patch.object(self.module.urllib.request, "urlopen", return_value=handle):
+        with mock.patch.object(self.module, "_open", return_value=handle):
             self.module.request_body("https://api.github.com/x", "t")
         handle.read.assert_called_once_with(self.module.MAX_BYTES + 1)
 
@@ -207,7 +207,7 @@ class BoundsTests(StoreCase):
             seen["auth"] = request.get_header("Authorization")
             return handle
 
-        with mock.patch.object(self.module.urllib.request, "urlopen", opener):
+        with mock.patch.object(self.module, "_open", opener):
             self.module.request_body("https://api.github.com/x", "secret-token")
         self.assertEqual(seen["auth"], "Bearer secret-token")
 

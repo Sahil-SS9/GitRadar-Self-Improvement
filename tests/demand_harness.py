@@ -1,7 +1,7 @@
 """Shared harness for the demand command tests (Stage 4a).
 
 ``CommandCase.command`` runs ``main(["check", ...])`` -- the function the
-command line runs -- with GitHub faked at ``urllib.request.urlopen``, the token
+command line runs -- with GitHub faked at the module's one opener call, ``_open``, the token
 supplied through the environment and the clock frozen at ``NOW``. Tests built
 on it never call a helper the command does not use, so a defect cannot hide
 behind one. Not a test file: unittest discovery skips it.
@@ -91,7 +91,7 @@ class CommandCase(unittest.TestCase):
         env = {"GITHUB_TOKEN": "test-token", "DRY_RUN": ""}
         with mock.patch.dict(os.environ, env), \
                 mock.patch.object(self.module, "datetime", _Clock), \
-                mock.patch("urllib.request.urlopen", opener), \
+                mock.patch.object(self.module, "_open", opener), \
                 mock.patch("time.sleep", lambda _s: None), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = self.module.main(["check", "--idea", idea, "--settings", self.settings_path])
