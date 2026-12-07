@@ -210,3 +210,16 @@ class MeaningSearchTests(MeaningCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ModelNameIsNotAPathTests(MeaningCase):
+    def test_the_model_name_is_kept_as_written(self):
+        settings = json.load(open(self.settings, encoding="utf-8"))
+        settings["meaning"]["model"] = "Qwen/Qwen3-Embedding-0.6B"
+        settings["meaning"]["revision"] = "qwen3-embedding-0.6b-384"
+        json.dump(settings, open(self.settings, "w", encoding="utf-8"))
+        module = self.load()
+        with mock.patch.object(sys, "argv", ["probe", "--settings", self.settings]):
+            radar = module.load_radar_module()
+        self.assertEqual(radar.SETTINGS["meaning.model"], "Qwen/Qwen3-Embedding-0.6B")
+        self.assertEqual(radar.SETTINGS["meaning.revision"], "qwen3-embedding-0.6b-384")

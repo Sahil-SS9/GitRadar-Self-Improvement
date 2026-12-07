@@ -251,8 +251,10 @@ SETTING_SPECS = {
     # off the idea check behaves exactly as before.
     "meaning.enabled": Setting(_is_flag, False, "true or false"),
     "meaning.socket": Setting(_is_text, None, "a socket path", True),
-    "meaning.model": Setting(_is_text, None, "a model name", True),
-    "meaning.revision": Setting(_is_text, None, "a revision", True),
+    # A model name and a revision are names, not paths: they must not be
+    # resolved against the settings folder the way a directory is.
+    "meaning.model": Setting(_is_text, None, "a model name"),
+    "meaning.revision": Setting(_is_text, None, "a revision"),
     "meaning.timeout": Setting(_is_count, 5, "a whole number, 0 or more"),
     "phrases.enabled": Setting(_is_flag, False, "true or false"),
     "phrases.endpoint": Setting(_is_text, "http://127.0.0.1:8091/v1/chat/completions", "an http(s) address"),
