@@ -40,6 +40,7 @@ class FakeGitHub:
 
     def __init__(self, search=(200, {"items": [], "total_count": 0}), repo=None):
         self.search = search
+        self.responses = search if isinstance(search, list) else None
         self.repo = repo or (lambda url: (200, {"full_name": url.split("/repos/")[1],
                                                 "pushed_at": FRESH, "archived": False}))
         self.urls = []
@@ -54,7 +55,14 @@ class FakeGitHub:
     def __call__(self, request, timeout=None):
         url = request.full_url if hasattr(request, "full_url") else request
         self.urls.append(url)
-        status, body = self.search if "/search/repositories" in url else self.repo(url)
+        if "/search/repositories" in url:
+            if self.responses is not None:
+                index = len(self.search_urls()) - 1
+                status, body = self.responses[min(index, len(self.responses) - 1)]
+            else:
+                status, body = self.search
+        else:
+            status, body = self.repo(url)
         if status != 200:
             headers = Message()
             headers["x-ratelimit-remaining"] = "0" if status in (403, 429) else "10"
@@ -100,15 +108,16 @@ class LiveCase(unittest.TestCase):
         conn.commit()
         conn.close()
 
-    def run_main(self, idea="local memory store", extra=(), github=None):
+    def run_main(self, idea="local memory store", extra=(), github=None, as_json=True):
         github = github or FakeGitHub()
+        flags = ["--json"] if as_json else []
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(urllib.request, "urlopen", github), \
              mock.patch.object(sys, "argv", [str(ROOT / INDEX), "--settings", self.settings]), \
              mock.patch.dict(os.environ, {"GITHUB_TOKEN": "invented-test-value"}), \
              redirect_stdout(out), redirect_stderr(err):
-            code = self.module.main([str(ROOT / INDEX), "idea-check", idea,
-                                     "--json", "--settings", self.settings, *extra])
+            code = self.module.main([str(ROOT / INDEX), "idea-check", idea, *flags,
+                                     "--settings", self.settings, *extra])
         return code, out.getvalue(), err.getvalue(), github
 
     def answer(self, idea="local memory store", extra=(), github=None):
@@ -137,3 +146,39 @@ class PlainSearchTests(LiveCase):
         answer, github = self.answer(idea="one, two, three, four, five, six, seven")
         self.assertEqual(len(github.queries()), 5)
         self.assertEqual(github.queries()[0], "one")
+
+
+class TypedOutcomeTests(LiveCase):
+    """A search that was refused or failed is never reported as a clean one."""
+
+    def test_a_refused_search_is_reported_as_refused(self):
+        answer, _ = self.answer(github=FakeGitHub(search=(403, {"message": "API rate limit exceeded"})))
+        self.assertEqual(answer["live"]["state"], "refused")
+        self.assertIn("rate_limited", answer["live"]["detail"])
+        self.assertEqual(answer["parts"]["gap"]["live_search"], "refused")
+
+    def test_a_failed_search_is_reported_as_failed(self):
+        answer, _ = self.answer(github=FakeGitHub(search=(500, {})))
+        self.assertEqual(answer["live"]["state"], "failed")
+        self.assertIn("500", answer["live"]["detail"])
+        self.assertEqual(answer["parts"]["gap"]["live_search"], "failed")
+
+    def test_one_refusal_among_answers_is_partial_not_ok(self):
+        github = FakeGitHub(search=[(200, {"items": [item("acme/one")], "total_count": 1}),
+                                    (403, {"message": "secondary rate limit"})])
+        answer, _ = self.answer(idea="one, two", github=github)
+        self.assertEqual(answer["live"]["state"], "partial")
+        self.assertIn("1 of 2", answer["live"]["detail"])
+        self.assertIn("refused", answer["live"]["detail"])
+
+    def test_the_answer_never_calls_a_failed_search_ok(self):
+        for status in (401, 403, 429, 500, 503):
+            answer, _ = self.answer(github=FakeGitHub(search=(status, {})))
+            self.assertNotEqual(answer["live"]["state"], "ok", status)
+            self.assertNotEqual(answer["parts"]["gap"]["live_search"], "ok", status)
+
+    def test_the_markdown_says_the_live_search_was_refused(self):
+        github = FakeGitHub(search=(403, {"message": "rate limit"}))
+        out = self.run_main(github=github, as_json=False)[1]
+        self.assertIn("live search: refused", out)
+        self.assertIn("rate_limited", out)

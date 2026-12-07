@@ -1168,12 +1168,39 @@ def search_github(radar, query, per_page=10):
         with urllib.request.urlopen(request, timeout=30) as answer:
             payload = json.loads(answer.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
+        if error.code in (403, 429):
+            # Reuse the radar's own reading of a refusal: a 403 that says it is
+            # a limit is a rate limit; any other refusal is not.
+            why = radar._refusal_outcome(error)
+            return [], {"state": "refused", "detail": f"HTTP {error.code}: {why}"}
         return [], {"state": "failed", "detail": f"HTTP {error.code}: {error.reason}"}
     except Exception as error:
         return [], {"state": "failed", "detail": type(error).__name__}
     if not isinstance(payload, dict):
         return [], {"state": "failed", "detail": "the answer was not an object"}
     return payload.get("items") or [], {"state": "ok", "detail": ""}
+
+
+def summarise_live(outcomes):
+    """(state, detail) for the live half: ok, partial, refused or failed.
+
+    An outage is not evidence for a gap, so nothing here may read as ok unless
+    every search that was made came back with a real answer.
+    """
+    if not outcomes:
+        return "ok", ""
+    bad = [outcome for outcome in outcomes if outcome["state"] != "ok"]
+    if not bad:
+        return "ok", ""
+    counts = {}
+    for outcome in bad:
+        counts[outcome["state"]] = counts.get(outcome["state"], 0) + 1
+    tally = ", ".join(f"{count} {state}" for state, count in sorted(counts.items()))
+    why = "; ".join(outcome["detail"] for outcome in bad if outcome.get("detail"))
+    if len(bad) < len(outcomes):
+        return "partial", f"{len(outcomes) - len(bad)} of {len(outcomes)} searches answered; {tally}: {why}"
+    state = "refused" if counts.get("refused", 0) == len(bad) else "failed"
+    return state, f"{tally}: {why}"
 
 
 def assemble(idea, repos, notes, labels, searched, live_state, live_detail=""):
@@ -1232,10 +1259,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
             rows, outcome = searcher(query)
             outcomes.append(outcome)
             live_rows.extend(rows or [])
-        if any(outcome["state"] != "ok" for outcome in outcomes):
-            live_state = "failed"
-            live_detail = "; ".join(f"{o['state']}: {o['detail']}" for o in outcomes
-                                    if o["state"] != "ok")
+        live_state, live_detail = summarise_live(outcomes)
     known = {row["full_name"] for row in index_rows}
     merged = list(index_rows)
     for row in live_rows:
