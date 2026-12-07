@@ -34,6 +34,7 @@ DRY_RUN=1 prints one line and stops, like the rest of the family.
 """
 
 import hashlib
+import http.client
 import importlib.util
 import json
 import os
@@ -67,6 +68,10 @@ REASON_BAD_PAYLOAD = "bad_payload"
 REASON_TOO_BIG = "too_big"
 REASON_UNREACHABLE = "unreachable"
 REASON_TOO_SLOW = "timeout"
+REASON_NO_LOGIN = "unauthorized"
+REASON_SERVER = "server_error"
+REASON_HTTP = "http_error"
+REASON_INCOMPLETE = "incomplete_results"
 
 API_HOSTS = frozenset({"api.github.com"})
 SEARCH_URL = "https://api.github.com/search/issues"
@@ -396,25 +401,41 @@ class _Refused(Exception):
         self.reason = reason
 
 
-def _reason_for(error, source):
-    """What a refusal means: a spent quota, a missing permission, or something else."""
+def _classify(error, source):
+    """What an HTTP error means, as (state, reason).
+
+    Refused: the login was not allowed or the quota is spent (401, 403, 429).
+    Failed: the server broke or the request was wrong (5xx, anything else).
+    """
+    code = getattr(error, "code", None)
+    if isinstance(code, int) and code >= 500:
+        return STATE_FAILED, REASON_SERVER
+    if code == 401:
+        return STATE_REFUSED, REASON_NO_LOGIN
+    if code not in (403, 429):
+        return STATE_FAILED, REASON_HTTP
     headers = getattr(error, "headers", None) or {}
-    if getattr(error, "code", None) == 429:
-        return REASON_NO_QUOTA
+    if code == 429:
+        return STATE_REFUSED, REASON_NO_QUOTA
     if str(headers.get("X-RateLimit-Remaining", "")).strip() == "0":
-        return REASON_NO_QUOTA
+        return STATE_REFUSED, REASON_NO_QUOTA
     if str(headers.get("Retry-After", "")).strip():
-        return REASON_NO_QUOTA
+        return STATE_REFUSED, REASON_NO_QUOTA
     body = ""
     try:
         body = error.read().decode("utf-8", "replace")
     except Exception:
         body = ""
     if "secondary rate limit" in body.lower():
-        return REASON_NO_QUOTA
+        return STATE_REFUSED, REASON_NO_QUOTA
     if source == SOURCE_DISCUSSIONS:
-        return REASON_NOT_PERMITTED
-    return REASON_NOT_ALLOWED
+        return STATE_REFUSED, REASON_NOT_PERMITTED
+    return STATE_REFUSED, REASON_NOT_ALLOWED
+
+
+def _reason_for(error, source):
+    """Just the reason half of ``_classify``."""
+    return _classify(error, source)[1]
 
 
 def request_body(url, token, payload=None):
@@ -435,13 +456,20 @@ def request_body(url, token, payload=None):
             # answer can never weigh more than the bound in memory.
             body = handle.read(MAX_BYTES + 1)
     except urllib.error.HTTPError as error:
-        raise _Refused(STATE_REFUSED, _reason_for(error, _source_of(url))) from error
+        try:
+            state, reason = _classify(error, _source_of(url))
+        finally:
+            error.close()
+        raise _Refused(state, reason) from error
     except urllib.error.URLError as error:
         reason = getattr(error, "reason", "")
-        state_reason = REASON_TOO_SLOW if "timed out" in str(reason).lower() else REASON_UNREACHABLE
-        raise _Refused(STATE_FAILED, state_reason) from error
+        timed_out = isinstance(reason, TimeoutError) or "timed out" in str(reason).lower()
+        raise _Refused(STATE_FAILED, REASON_TOO_SLOW if timed_out else REASON_UNREACHABLE) from error
     except TimeoutError:
         raise _Refused(STATE_FAILED, REASON_TOO_SLOW) from None
+    except (OSError, http.client.HTTPException):
+        # A dropped connection or a cut-short answer: the answer never arrived.
+        raise _Refused(STATE_FAILED, REASON_UNREACHABLE) from None
     if len(body) > MAX_BYTES:
         raise _Refused(STATE_FAILED, REASON_TOO_BIG)
     return body
@@ -460,8 +488,19 @@ def _decode(body):
 
 # ── Sources ───────────────────────────────────────────────────────────────
 
+def _graphql_refusal(errors):
+    """GraphQL reports a spent quota or a missing permission inside a 200 answer."""
+    kinds = {str(e.get("type", "")).upper() for e in errors if isinstance(e, dict)} \
+        if isinstance(errors, list) else set()
+    if "RATE_LIMITED" in kinds:
+        return _Refused(STATE_REFUSED, REASON_NO_QUOTA)
+    if kinds & {"FORBIDDEN", "INSUFFICIENT_SCOPES"}:
+        return _Refused(STATE_REFUSED, REASON_NOT_PERMITTED)
+    return _Refused(STATE_FAILED, REASON_BAD_PAYLOAD)
+
+
 def fetch_issues(phrase, window, token):
-    """One search of GitHub issues. Returns (records, unreadable_rows)."""
+    """One search of GitHub issues. Returns (records, unreadable_rows, note)."""
     query = f"{search_terms(phrase)} in:title,body -is:pr created:>{window['start']}"
     url = (SEARCH_URL + "?q=" + urllib.parse.quote(query, safe="")
            + f"&per_page={PER_PAGE}&sort=created&order=desc")
@@ -470,6 +509,9 @@ def fetch_issues(phrase, window, token):
     if not isinstance(items, list):
         raise _Refused(STATE_FAILED, REASON_BAD_PAYLOAD)
     records, unreadable = [], 0
+    # GitHub says so itself when a search ran out of time and the page is only
+    # part of the answer. That is not "nothing found".
+    note = REASON_INCOMPLETE if payload.get("incomplete_results") is True else REASON_NONE
     for item in items:
         if not isinstance(item, dict) or not item.get("html_url") or not item.get("created_at"):
             unreadable += 1
@@ -477,15 +519,15 @@ def fetch_issues(phrase, window, token):
         author = (item.get("user") or {}).get("login") if isinstance(item.get("user"), dict) else None
         records.append(_record(author, item["html_url"], item["created_at"],
                                f"{item.get('title') or ''}\n{item.get('body') or ''}", phrase))
-    return records, unreadable
+    return records, unreadable, note
 
 
 def fetch_discussions(phrase, window, token):
-    """One GraphQL search of GitHub discussions. Returns (records, unreadable_rows)."""
+    """One GraphQL search of GitHub discussions. Returns (records, unreadable_rows, note)."""
     query = f"{search_terms(phrase)} created:>{window['start']} type:discussion"
     payload = _decode(request_body(GRAPHQL_URL, token, {"query": DISCUSSION_QUERY, "variables": {"q": query, "n": PER_PAGE}}))
     if isinstance(payload, dict) and payload.get("errors") and not payload.get("data"):
-        raise _Refused(STATE_FAILED, REASON_BAD_PAYLOAD)
+        raise _graphql_refusal(payload["errors"])
     search = (payload.get("data") or {}).get("search") if isinstance(payload, dict) else None
     nodes = search.get("nodes") if isinstance(search, dict) else None
     if nodes is None:
@@ -498,7 +540,7 @@ def fetch_discussions(phrase, window, token):
         author = (node.get("author") or {}).get("login") if isinstance(node.get("author"), dict) else None
         records.append(_record(author, node["url"], node["createdAt"],
                                f"{node.get('title') or ''}\n{node.get('body') or ''}", phrase))
-    return records, unreadable
+    return records, unreadable, REASON_NONE
 
 
 FETCHERS = {SOURCE_ISSUES: fetch_issues, SOURCE_DISCUSSIONS: fetch_discussions}
@@ -516,9 +558,9 @@ def _fetch_one(source, phrase, window, token, per_phrase):
     while True:
         attempts += 1
         try:
-            records, unreadable = FETCHERS[source](phrase, window, token)
-            state = STATE_PARTIAL if unreadable else STATE_OK
-            reason = "some_rows_unreadable" if unreadable else REASON_NONE
+            records, unreadable, note = FETCHERS[source](phrase, window, token)
+            state = STATE_PARTIAL if unreadable or note else STATE_OK
+            reason = note or ("some_rows_unreadable" if unreadable else REASON_NONE)
             return records, unreadable, state, reason, attempts
         except DemandError as broken:
             # A bound was broken (too big, wrong host): a failure, never a crash.
