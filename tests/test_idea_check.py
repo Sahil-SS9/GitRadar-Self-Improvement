@@ -54,12 +54,13 @@ class IdeaCheckCase(unittest.TestCase):
         elif archived:
             state = "archived"
         elif renamed:
-            state = f"renamed to {renamed}"
+            state = "active"
         elif pushed_days >= 90:
             state = f"quiet {pushed_days} days"
         else:
             state = "active"
-        return {"state": state, "detail": ""}
+        detail = f"renamed from {full_name} to {renamed}" if renamed else ""
+        return {"state": state, "detail": detail}
 
 
 class FourPartsTests(IdeaCheckCase):
@@ -76,7 +77,7 @@ class FourPartsTests(IdeaCheckCase):
 
     def test_a_dead_repo_is_never_shown_as_live(self):
         for label in (self.label("acme/x", gone=True), self.label("acme/x", archived=True),
-                      self.label("acme/x", pushed_days=120), self.label("acme/x", renamed="acme/y")):
+                      self.label("acme/x", pushed_days=120)):
             answer = self.module.assemble("t", [self.repo("acme/x")], [], {"acme/x": label},
                                           {"index": 1, "live": 0}, "skipped")
             self.assertEqual(answer["parts"]["exists"], [], label)
@@ -85,22 +86,22 @@ class FourPartsTests(IdeaCheckCase):
     def test_every_dead_row_says_which_kind_of_dead_it_is(self):
         answer = self.module.assemble(
             "t",
-            [self.repo("acme/gone"), self.repo("acme/arch"), self.repo("acme/quiet"), self.repo("acme/moved")],
+            [self.repo("acme/gone"), self.repo("acme/arch"), self.repo("acme/quiet")],
             [],
             {"acme/gone": self.label("acme/gone", gone=True),
              "acme/arch": self.label("acme/arch", archived=True),
-             "acme/quiet": self.label("acme/quiet", pushed_days=120),
-             "acme/moved": self.label("acme/moved", renamed="acme/new-name")},
-            {"index": 4, "live": 0}, "skipped",
+             "acme/quiet": self.label("acme/quiet", pushed_days=120)},
+            {"index": 3, "live": 0}, "skipped",
         )
         states = {row["full_name"]: row["state"] for row in answer["parts"]["dead"]}
         self.assertEqual(states, {"acme/gone": "gone", "acme/arch": "archived",
-                                  "acme/quiet": "quiet 120 days", "acme/moved": "renamed to acme/new-name"})
+                                  "acme/quiet": "quiet 120 days"})
 
     def test_an_unlabelled_repo_is_not_called_live(self):
         answer = self.module.assemble("t", [self.repo("acme/x")], [], {}, {"index": 1, "live": 0}, "skipped")
         self.assertEqual(answer["parts"]["exists"], [])
-        self.assertEqual(answer["parts"]["dead"][0]["state"], "unchecked")
+        self.assertEqual(answer["parts"]["dead"], [])
+        self.assertEqual(answer["parts"]["unchecked"][0]["state"], "unchecked")
 
     def test_our_own_notes_and_pages_are_already_ours(self):
         answer = self.module.assemble(
@@ -117,7 +118,7 @@ class FourPartsTests(IdeaCheckCase):
         gap = answer["parts"]["gap"]
         self.assertEqual(gap["searched"], {"index": 3, "live": 5})
         self.assertEqual(gap["live_search"], "ok")
-        self.assertEqual(gap["found"], {"exists": 1, "dead": 0})
+        self.assertEqual(gap["found"], {"exists": 1, "dead": 0, "unchecked": 0})
 
     def test_every_row_carries_a_link(self):
         answer = self.module.assemble("t", [self.repo("acme/x")], [], {"acme/x": self.label("acme/x")},
@@ -217,11 +218,12 @@ class LabelsTests(IdeaCheckCase):
         with mock.patch.object(self.module.urllib.request, "urlopen", return_value=self.handle({"archived": True, "pushed_at": days_ago(1)})):
             self.assertEqual(self.module.label_one("acme/x", NOW, "token")["state"], "archived")
 
-    def test_a_repo_that_moved_says_where_it_moved_to(self):
+    def test_a_repo_that_moved_is_judged_where_it_now_is(self):
         with mock.patch.object(self.module.urllib.request, "urlopen",
                                return_value=self.handle({"full_name": "acme/new", "pushed_at": days_ago(1)})):
             label = self.module.label_one("acme/old", NOW, "token")
-        self.assertEqual(label["state"], "renamed to acme/new")
+        self.assertEqual(label["state"], "active")
+        self.assertIn("renamed from acme/old to acme/new", label["detail"])
 
     def test_a_missing_repo_is_gone(self):
         error = self.module.urllib.error.HTTPError("https://api.github.com/repos/acme/x", 404, "no", {}, io.BytesIO(b"{}"))
@@ -250,7 +252,8 @@ class OutputTests(IdeaCheckCase):
     def test_json_output_is_machine_readable_and_names_the_four_parts(self):
         text = self.module.render_json(self.answer())
         payload = json.loads(text)
-        self.assertEqual(sorted(payload["parts"]), ["already_ours", "dead", "exists", "gap"])
+        self.assertEqual(sorted(payload["parts"]),
+                         ["already_ours", "dead", "exists", "gap", "unchecked"])
 
     def test_markdown_output_has_the_four_headings_and_the_link(self):
         text = self.module.render_markdown(self.answer())

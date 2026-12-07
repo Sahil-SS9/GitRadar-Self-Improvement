@@ -182,3 +182,46 @@ class TypedOutcomeTests(LiveCase):
         out = self.run_main(github=github, as_json=False)[1]
         self.assertIn("live search: refused", out)
         self.assertIn("rate_limited", out)
+
+
+class UncheckedAndRenamedTests(LiveCase):
+    """"Not looked at" is its own answer, and a moved repo is judged where it is."""
+
+    def test_a_lookup_that_failed_lands_in_not_checked_not_dead(self):
+        def repo(url):
+            name = url.split("/repos/")[1]
+            return (500, {}) if name == "acme/flaky" else (200, {"full_name": name,
+                                                                "pushed_at": FRESH, "archived": False})
+        github = FakeGitHub(search=(200, {"items": [item("acme/flaky")], "total_count": 1}), repo=repo)
+        answer, _ = self.answer(github=github)
+        self.assertEqual([r["full_name"] for r in answer["parts"]["unchecked"]], ["acme/flaky"])
+        self.assertEqual(answer["parts"]["dead"], [])
+        self.assertEqual(answer["parts"]["gap"]["found"]["unchecked"], 1)
+        self.assertEqual(answer["parts"]["gap"]["found"]["dead"], 0)
+
+    def test_a_renamed_repo_that_is_active_is_shown_as_live(self):
+        def repo(url):
+            return (200, {"full_name": "acme/new-home", "pushed_at": FRESH, "archived": False})
+        github = FakeGitHub(search=(200, {"items": [item("acme/moved")], "total_count": 1}), repo=repo)
+        answer, _ = self.answer(github=github)
+        rows = answer["parts"]["exists"]
+        self.assertEqual([r["full_name"] for r in rows], ["acme/moved"])
+        self.assertIn("renamed from acme/moved", rows[0]["detail"])
+        self.assertIn("acme/new-home", rows[0]["detail"])
+        self.assertEqual(answer["parts"]["dead"], [])
+
+    def test_a_renamed_repo_that_is_archived_is_dead_as_archived(self):
+        def repo(url):
+            return (200, {"full_name": "acme/new-home", "pushed_at": FRESH, "archived": True})
+        github = FakeGitHub(search=(200, {"items": [item("acme/moved")], "total_count": 1}), repo=repo)
+        answer, _ = self.answer(github=github)
+        self.assertEqual([(r["full_name"], r["state"]) for r in answer["parts"]["dead"]],
+                         [("acme/moved", "archived")])
+
+    def test_the_markdown_has_a_not_checked_section(self):
+        def repo(url):
+            return (500, {})
+        out = self.run_main(github=FakeGitHub(search=(200, {"items": [item("acme/flaky")]}), repo=repo),
+                            as_json=False)[1]
+        self.assertIn("## Not checked", out)
+        self.assertIn("acme/flaky", out.split("## Not checked")[1].split("##")[0])

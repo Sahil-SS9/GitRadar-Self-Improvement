@@ -1110,18 +1110,22 @@ def label_one(full_name, now, token, fetch=None):
     answer = fetch(full_name, token)
     if answer.get("state") in ("gone", "unchecked"):
         return answer
-    if answer.get("archived"):
-        return {"state": "archived", "detail": "archived on GitHub"}
+    # A repo that has moved is judged on the repo it is now: the same answer
+    # says whether the new name is archived, quiet or active. The old name is
+    # detail, never the state - otherwise every rename looks like a death.
     moved = answer.get("full_name") or ""
+    renamed = ""
     if moved and moved.lower() != full_name.lower():
-        return {"state": f"renamed to {moved}", "detail": "the old name redirects"}
+        renamed = f"renamed from {full_name} to {moved}"
+    if answer.get("archived"):
+        return {"state": "archived", "detail": renamed or "archived on GitHub"}
     pushed = _parse_instant(answer.get("pushed_at"))
     if pushed is None:
-        return {"state": "unchecked", "detail": "no push date in the answer"}
+        return {"state": "unchecked", "detail": renamed or "no push date in the answer"}
     days = (now - pushed).days
-    if days >= QUIET_DAYS:
-        return {"state": f"quiet {days} days", "detail": f"last push {pushed.date().isoformat()}"}
-    return {"state": "active", "detail": f"last push {pushed.date().isoformat()}"}
+    state = f"quiet {days} days" if days >= QUIET_DAYS else "active"
+    return {"state": state,
+            "detail": "; ".join(part for part in (renamed, f"last push {pushed.date().isoformat()}") if part)}
 
 
 def _fetch_repo(full_name, token):
@@ -1205,7 +1209,7 @@ def summarise_live(outcomes):
 
 def assemble(idea, repos, notes, labels, searched, live_state, live_detail=""):
     """The four parts, every row linked to its source."""
-    exists, dead, ours = [], [], []
+    exists, dead, unchecked, ours = [], [], [], []
     for repo in repos:
         name = repo["full_name"]
         label = labels.get(name) or {"state": "unchecked", "detail": "not looked up"}
@@ -1220,6 +1224,10 @@ def assemble(idea, repos, notes, labels, searched, live_state, live_detail=""):
         }
         if label["state"] == "active":
             exists.append(row)
+        elif label["state"] == "unchecked":
+            # Not looked at is not the same as gone: it earns its own list and
+            # stays out of both counts.
+            unchecked.append(row)
         else:
             dead.append(row)
         if "library" in row["sources"]:
@@ -1232,10 +1240,12 @@ def assemble(idea, repos, notes, labels, searched, live_state, live_detail=""):
         "parts": {
             "exists": exists,
             "dead": dead,
+            "unchecked": unchecked,
             "already_ours": {"repos": ours, "notes": note_rows},
             "gap": {"searched": searched, "live_search": live_state,
                     "detail": live_detail,
-                    "found": {"exists": len(exists), "dead": len(dead)}},
+                    "found": {"exists": len(exists), "dead": len(dead),
+                              "unchecked": len(unchecked)}},
         },
     }
 
@@ -1293,6 +1303,7 @@ def render_markdown(answer):
 
     section("Exists", parts["exists"], "no live repo already does this")
     section("Dead", parts["dead"], "no dead repo found")
+    section("Not checked", parts["unchecked"], "every repo was looked at")
     ours = parts["already_ours"]
     lines.append("## Already ours")
     lines.extend([f"- [{row['full_name']}]({row['link']}) - library page" for row in ours["repos"]]
@@ -1307,7 +1318,8 @@ def render_markdown(answer):
     if gap.get("detail"):
         lines.append(f"  - {gap['detail']}")
     lines.append(f"- live rows found: {gap['searched']['live']}")
-    lines.append(f"- found: exists {gap['found']['exists']}, dead {gap['found']['dead']}")
+    lines.append(f"- found: exists {gap['found']['exists']}, dead {gap['found']['dead']},"
+                 f" not checked {gap['found']['unchecked']}")
     lines.append("")
     return "\n".join(lines)
 
