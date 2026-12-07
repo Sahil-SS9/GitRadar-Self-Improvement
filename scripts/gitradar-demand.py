@@ -154,6 +154,18 @@ def phrases_from_idea(text):
     return phrases[:MAX_PHRASES]
 
 
+def search_terms(phrase):
+    """The phrase as plain words, safe to put in a GitHub search.
+
+    A search qualifier is ``word:value``. Left in, whoever typed the idea could
+    write ``created:<2019`` or ``repo:x`` into it and overrule the one fixed
+    window, so every colon becomes a space, a leading minus (a negation) is
+    dropped, and quotes go. The words stay searchable; the qualifiers cannot work.
+    """
+    words = normalise(phrase.replace(":", " ").replace('"', " ")).split(" ")
+    return " ".join(word.lstrip("-") for word in words if word.lstrip("-"))
+
+
 # ── Settings ──────────────────────────────────────────────────────────────
 
 def settings_path_from(argv):
@@ -450,7 +462,7 @@ def _decode(body):
 
 def fetch_issues(phrase, window, token):
     """One search of GitHub issues. Returns (records, unreadable_rows)."""
-    query = f"{phrase} in:title,body -is:pr created:>{window['start']}"
+    query = f"{search_terms(phrase)} in:title,body -is:pr created:>{window['start']}"
     url = (SEARCH_URL + "?q=" + urllib.parse.quote(query, safe="")
            + f"&per_page={PER_PAGE}&sort=created&order=desc")
     payload = _decode(request_body(url, token))
@@ -470,7 +482,7 @@ def fetch_issues(phrase, window, token):
 
 def fetch_discussions(phrase, window, token):
     """One GraphQL search of GitHub discussions. Returns (records, unreadable_rows)."""
-    query = f"{phrase} created:>{window['start']} type:discussion"
+    query = f"{search_terms(phrase)} created:>{window['start']} type:discussion"
     payload = _decode(request_body(GRAPHQL_URL, token, {"query": DISCUSSION_QUERY, "variables": {"q": query, "n": PER_PAGE}}))
     if isinstance(payload, dict) and payload.get("errors") and not payload.get("data"):
         raise _Refused(STATE_FAILED, REASON_BAD_PAYLOAD)
