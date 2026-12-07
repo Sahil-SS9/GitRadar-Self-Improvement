@@ -686,7 +686,13 @@ def run_check(settings, phrases, now, conn, token, throttle=None):
             return ""
 
         bad, good, skipped = [], 0, 0
+        stopped = False
         for phrase in phrases:
+            if stopped:
+                # The quota is spent: another request only burns budget. Nothing is reserved.
+                skipped += 1
+                summary["skipped"].append({"source": source, "phrase": phrase, "why": REASON_NO_QUOTA})
+                continue
             refused_by = spend()
             if refused_by:
                 skipped += 1
@@ -708,6 +714,7 @@ def run_check(settings, phrases, now, conn, token, throttle=None):
                                        "unreadable": unreadable, "dropped": dropped}
             if state in (STATE_REFUSED, STATE_FAILED):
                 bad.append((phrase, state, reason))
+                stopped = reason == REASON_NO_QUOTA
             else:
                 good += 1
                 if state == STATE_PARTIAL and info["state"] == STATE_OK:
@@ -776,7 +783,10 @@ def print_summary(summary):
         if info.get("skipped_window"):
             print(f"  {info['skipped_window']} posts were outside the window and not counted")
     for skip in summary["skipped"]:
-        print(f"{skip['source']}: skipped '{skip['phrase']}' - the {skip['why']} budget is spent")
+        if skip["why"] == REASON_NO_QUOTA:
+            print(f"{skip['source']}: skipped '{skip['phrase']}' - stopped after a rate limit")
+        else:
+            print(f"{skip['source']}: skipped '{skip['phrase']}' - the {skip['why']} budget is spent")
     print(f"Requests made: {summary['requests']}")
 
 
