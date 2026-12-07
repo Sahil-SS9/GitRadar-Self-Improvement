@@ -165,6 +165,26 @@ class PathApplyCase(MultiFileBase):
         self.assertEqual(caught.exception.reason, "page_changed")
         self.assertEqual(snapshot(self.wiki), before)
 
+    def test_a_planned_file_with_uncommitted_edits_stops_the_apply_before_any_write(self):
+        plan = self.plan()
+        with open(os.path.join(self.wiki, "repos", "index.md"), "ab") as handle:
+            handle.write(b"[[widget]] added by another writer\n")
+        # the plan was made from the edited file, so it still matches by hash
+        plan = self.plan()
+        before = snapshot(self.wiki)
+        with self.assertRaises(self.lib.LibraryToolError) as caught:
+            self.apply_it(plan)
+        self.assertEqual(caught.exception.reason, "page_dirty")
+        self.assertIn("repos/index.md", str(caught.exception))
+        self.assertEqual(snapshot(self.wiki), before)
+
+    def test_uncommitted_files_the_plan_does_not_touch_do_not_stop_it(self):
+        with open(os.path.join(self.wiki, "elsewhere.md"), "wb") as handle:
+            handle.write(b"another writer's new file\n")
+        _, result = self.apply_it(self.plan())
+        self.assertEqual(result["pages"], 3)
+        self.assertEqual(git(self.wiki, "status", "--porcelain"), "?? elsewhere.md")
+
     def test_a_failed_check_restores_the_deleted_page_too(self):
         before = snapshot(self.wiki)
         def fail(plan, wiki, originals):

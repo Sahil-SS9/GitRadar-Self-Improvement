@@ -500,6 +500,11 @@ def apply_plan(plan_dir, wiki_dir, backup_root, now):
             f"{_stamp(now)} is outside the quiet windows for writing the library", "outside_window")
     paths = [entry["path"] for entry in plan["entries"]]
     with _LibraryLock(wiki_dir):
+        dirty = _git_run(wiki_dir, "status", "--porcelain", "--", *paths).stdout.splitlines()
+        if dirty:
+            raise LibraryToolError(
+                "these planned files have changes nobody has committed yet (another writer's work, "
+                "left for the next sync): " + ", ".join(line[3:] for line in dirty[:5]), "page_dirty")
         for entry in plan["entries"]:
             current = _read_if_there(wiki_dir, entry["path"])
             if current is None or _sha256(current) != entry["before_sha256"]:
