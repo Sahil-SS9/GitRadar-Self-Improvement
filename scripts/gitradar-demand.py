@@ -552,11 +552,15 @@ def _in_window(record, window):
 
 # ── The check ─────────────────────────────────────────────────────────────
 
-def _fetch_one(source, phrase, window, token, per_phrase):
-    """Fetch one phrase, trying again once when the answer never arrived."""
-    attempts = 0
+def _fetch_one(source, phrase, window, token, per_phrase, spend):
+    """Fetch one phrase, trying again once when the answer never arrived.
+
+    ``spend()`` reserves one request against the per-check and per-day budgets
+    and returns "" when it was granted. A retry is a request like any other, so
+    it asks too; when the budget says no, the retry is not made.
+    """
+    attempts = 1
     while True:
-        attempts += 1
         try:
             records, unreadable, note = FETCHERS[source](phrase, window, token)
             state = STATE_PARTIAL if unreadable or note else STATE_OK
@@ -567,7 +571,8 @@ def _fetch_one(source, phrase, window, token, per_phrase):
             return [], 0, STATE_FAILED, str(broken), attempts
         except _Refused as refusal:
             retryable = refusal.state == STATE_FAILED and refusal.reason in (REASON_UNREACHABLE, REASON_TOO_SLOW)
-            if retryable and attempts < per_phrase:
+            if retryable and attempts < per_phrase and not spend():
+                attempts += 1
                 continue
             return [], 0, refusal.state, refusal.reason, attempts
 
@@ -584,22 +589,25 @@ def run_check(settings, phrases, now, conn, token):
     for source in enabled:
         info = {"state": STATE_OK, "reason": REASON_NONE, "rows": 0, "people": 0,
                 "requests": 0, "skipped_window": 0, "stale": 0, "phrases": {}}
-        spent_here = 0
-        for phrase in phrases:
-            if settings["per_check"] and spent_here >= settings["per_check"]:
-                summary["skipped"].append({"source": source, "phrase": phrase, "why": "per_check"})
-                continue
+
+        def spend(info=info):
+            """Reserve one request for this source, or say which budget is spent."""
+            if settings["per_check"] and info["requests"] >= settings["per_check"]:
+                return "per_check"
             if not reserve(conn, day, 1, settings["per_day"]):
-                summary["skipped"].append({"source": source, "phrase": phrase, "why": "per_day"})
-                continue
-            spent_here += 1
+                return "per_day"
             info["requests"] += 1
             summary["requests"] += 1
+            return ""
+
+        for phrase in phrases:
+            refused_by = spend()
+            if refused_by:
+                summary["skipped"].append({"source": source, "phrase": phrase, "why": refused_by})
+                continue
             records, unreadable, state, reason, attempts = _fetch_one(
-                source, phrase, window, token, max(1, settings["per_phrase"])
+                source, phrase, window, token, max(1, settings["per_phrase"]), spend
             )
-            info["requests"] += attempts - 1
-            summary["requests"] += attempts - 1
             inside = [record for record in records if _in_window(record, window)]
             dropped = len(records) - len(inside)
             if state in (STATE_OK, STATE_PARTIAL):
@@ -607,7 +615,7 @@ def run_check(settings, phrases, now, conn, token):
             info["skipped_window"] += dropped
             row_count, people = _counts(conn, source, window, now)
             stale = 1 if state in (STATE_REFUSED, STATE_FAILED) and row_count else 0
-            record_coverage(conn, source, phrase, window, state, reason, info["requests"],
+            record_coverage(conn, source, phrase, window, state, reason, attempts,
                             row_count, people, now, stale)
             info["phrases"][phrase] = {"state": state, "reason": reason, "rows": len(inside),
                                        "unreadable": unreadable, "dropped": dropped}
