@@ -536,7 +536,7 @@ def fetch_issues(phrase, window, token):
 
 def fetch_discussions(phrase, window, token):
     """One GraphQL search of GitHub discussions. Returns (records, unreadable_rows, note)."""
-    query = f"{search_terms(phrase)} created:>{window['start']} type:discussion"
+    query = f"{search_terms(phrase)} created:>{window['start']}"
     payload = _decode(request_body(GRAPHQL_URL, token, {"query": DISCUSSION_QUERY, "variables": {"q": query, "n": PER_PAGE}}))
     if isinstance(payload, dict) and payload.get("errors") and not payload.get("data"):
         raise _graphql_refusal(payload["errors"])

@@ -267,7 +267,10 @@ class DiscussionsTests(DemandCase):
         self.assertEqual(source["people"], 1)
         variables = calls[0][1]["variables"]
         self.assertTrue(variables["q"].startswith("agent memory created:>"))
-        self.assertIn("type:discussion", variables["q"])
+        # A "type:" qualifier in the text narrows the real search to almost nothing
+        # (seen live: 48,608 matches without it, 1 with it); the GraphQL
+        # argument below already scopes the search to discussions.
+        self.assertNotIn("type:", variables["q"])
         self.assertIn("search(query: $q, type: DISCUSSION", calls[0][1]["query"])
 
     def test_a_login_that_cannot_search_discussions_says_not_permitted(self):
