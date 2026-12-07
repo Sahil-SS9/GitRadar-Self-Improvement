@@ -72,6 +72,9 @@ REASON_NO_LOGIN = "unauthorized"
 REASON_SERVER = "server_error"
 REASON_HTTP = "http_error"
 REASON_INCOMPLETE = "incomplete_results"
+REASON_SOME_FAILED = "some_phrases_failed"
+REASON_BUDGET = "budget_spent"
+REASON_SOME_SKIPPED = "some_phrases_skipped"
 
 API_HOSTS = frozenset({"api.github.com"})
 SEARCH_URL = "https://api.github.com/search/issues"
@@ -577,6 +580,29 @@ def _fetch_one(source, phrase, window, token, per_phrase, spend):
             return [], 0, refusal.state, refusal.reason, attempts
 
 
+def _settle(info, good, bad, skipped):
+    """One honest state for a source from what each of its phrases did.
+
+    Every phrase answered: ok, or partial if a row or the page was cut short.
+    No phrase answered: refused if a login or quota said no (or our own budget
+    did), else failed. Some answered and some did not: partial, and the failed
+    phrases are named, so one good phrase never hides a bad one and one bad
+    phrase never hides a good one.
+    """
+    info["bad"] = [{"phrase": p, "state": st, "reason": r} for p, st, r in bad]
+    info["skipped_phrases"] = skipped
+    if good == 0 and bad:
+        refused = [item for item in bad if item[1] == STATE_REFUSED]
+        _, info["state"], info["reason"] = (refused or bad)[0]
+    elif good == 0 and skipped:
+        info["state"], info["reason"] = STATE_REFUSED, REASON_BUDGET
+    elif bad:
+        info["state"], info["reason"] = STATE_PARTIAL, REASON_SOME_FAILED
+    elif skipped:
+        info["state"] = STATE_PARTIAL
+        info["reason"] = REASON_SOME_SKIPPED
+
+
 def run_check(settings, phrases, now, conn, token):
     """Search every enabled source for every phrase, inside the budgets."""
     summary = {"sources": {}, "skipped": [], "requests": 0, "window": {}}
@@ -600,9 +626,11 @@ def run_check(settings, phrases, now, conn, token):
             summary["requests"] += 1
             return ""
 
+        bad, good, skipped = [], 0, 0
         for phrase in phrases:
             refused_by = spend()
             if refused_by:
+                skipped += 1
                 summary["skipped"].append({"source": source, "phrase": phrase, "why": refused_by})
                 continue
             records, unreadable, state, reason, attempts = _fetch_one(
@@ -619,12 +647,13 @@ def run_check(settings, phrases, now, conn, token):
                             row_count, people, now, stale)
             info["phrases"][phrase] = {"state": state, "reason": reason, "rows": len(inside),
                                        "unreadable": unreadable, "dropped": dropped}
-            if state == STATE_REFUSED or state == STATE_FAILED:
-                info["state"] = state
-                info["reason"] = reason
-            elif state == STATE_PARTIAL and info["state"] == STATE_OK:
-                info["state"] = STATE_PARTIAL
-                info["reason"] = reason
+            if state in (STATE_REFUSED, STATE_FAILED):
+                bad.append((phrase, state, reason))
+            else:
+                good += 1
+                if state == STATE_PARTIAL and info["state"] == STATE_OK:
+                    info["state"], info["reason"] = STATE_PARTIAL, reason
+        _settle(info, good, bad, skipped)
         info["rows"], info["people"] = _counts(conn, source, window, now)
         info["stale"] = 1 if info["state"] in (STATE_REFUSED, STATE_FAILED) and info["rows"] else 0
         summary["sources"][source] = info
@@ -663,6 +692,8 @@ def print_summary(summary):
             print(f"{name}: ok - {info['rows']} posts, {info['people']} people")
         elif state == STATE_PARTIAL:
             print(f"{name}: partial ({info['reason']}) - {info['rows']} posts, {info['people']} people")
+            for item in info.get("bad", []):
+                print(f"  '{item['phrase']}': {item['state']} ({item['reason']})")
         elif info["reason"] == REASON_NOT_PERMITTED:
             print(f"{name}: not permitted - this login cannot search discussions; nothing was read")
         elif state == STATE_REFUSED:
@@ -732,7 +763,8 @@ def main(argv):
     finally:
         conn.close()
     print_summary(summary)
-    if any(info["state"] in (STATE_REFUSED, STATE_FAILED) for info in summary["sources"].values()):
+    if any(info["state"] in (STATE_REFUSED, STATE_FAILED) or info.get("bad")
+           for info in summary["sources"].values()):
         return 3
     return 0
 
