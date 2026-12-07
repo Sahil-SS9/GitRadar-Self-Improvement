@@ -1250,7 +1250,40 @@ def assemble(idea, repos, notes, labels, searched, live_state, live_detail=""):
     }
 
 
-def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, sleeper=None):
+def merge_live(index_rows, live_rows, lookup=None):
+    """Index rows plus live rows, one row per repo, keyed the way the index keys.
+
+    The index's key is the recorder's lower-case identity, so a live hit that is
+    already held is the same repo, not a second one: it keeps the index's
+    description and stars, gains "live search" beside its sources, and is looked
+    up once. A live hit we hold but the index's own search missed is still ours.
+    """
+    merged, seen = [], {}
+    for row in index_rows:
+        key = row["full_name"].lower()
+        seen[key] = row
+        merged.append(row)
+    for row in live_rows:
+        key = row["full_name"].lower()
+        held = seen.get(key) or (lookup(key) if lookup else None)
+        if key in seen:
+            row = seen[key]
+            row["sources"] = "; ".join(part for part in (row.get("sources"), "live search") if part)
+            seen[key] = row
+            continue
+        if held:
+            row = {"full_name": held["full_name"], "description": held.get("description") or "",
+                   "stars": held.get("stars"),
+                   "sources": "; ".join(part for part in (held.get("sources"), "live search") if part)}
+        else:
+            row["sources"] = row.get("sources") or "live search"
+        seen[key] = row
+        merged.append(row)
+    return merged
+
+
+def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, sleeper=None,
+                   lookup=None):
     """Search the index and, when the clock allows, GitHub; label every row."""
     sleeper = sleeper or time.sleep
     live_state, live_detail, live_rows = "ok", "", []
@@ -1270,12 +1303,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
             outcomes.append(outcome)
             live_rows.extend(rows or [])
         live_state, live_detail = summarise_live(outcomes)
-    known = {row["full_name"] for row in index_rows}
-    merged = list(index_rows)
-    for row in live_rows:
-        if row["full_name"] not in known:
-            known.add(row["full_name"])
-            merged.append(row)
+    merged = merge_live(index_rows, live_rows, lookup)
     labels = {row["full_name"]: labeller(row["full_name"]) for row in merged}
     return assemble(idea, merged, note_rows, labels,
                     {"index": len(index_rows), "live": len(live_rows)}, live_state, live_detail)
@@ -1421,6 +1449,20 @@ def idea_rows(db_path, query, limit):
         conn.close()
 
 
+def repo_row(db_path, key):
+    """The index's own row for one repo key (lower-case), or None."""
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute("SELECT * FROM repos WHERE full_name = ?", (key.lower(),)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    return {"full_name": row["full_name"], "description": row["description"],
+            "sources": row["sources"], "stars": row["stars"]}
+
+
 def run_mark(radar, name, mark, note):
     """Record one mark through the existing outcome recorder."""
     event = radar.record_outcome(name, MARK_TO_STATE[mark], note=note, source="idea-check")
@@ -1509,7 +1551,8 @@ def main(argv):
             return rows, outcome
 
         answer = run_idea_check(options["idea"], now, options["wait"], repos, notes, searcher,
-                                lambda name: label_one(name, now, token))
+                                lambda name: label_one(name, now, token),
+                                lookup=lambda key: repo_row(db_path, key))
         print(render_json(answer) if options["json"] else render_markdown(answer))
         return 0
     try:

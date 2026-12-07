@@ -96,9 +96,13 @@ class LiveCase(unittest.TestCase):
 
     def make_index(self, repos):
         conn = sqlite3.connect(os.path.join(self.folder, "index.sqlite"))
-        conn.executescript(self.module.SCHEMA)
+        if not getattr(self, "_schema_made", False):
+            conn.executescript(self.module.SCHEMA)
+            self._schema_made = True
         for repo in repos:
             key = repo["full_name"].lower()
+            conn.execute("DELETE FROM repos WHERE full_name = ?", (key,))
+            conn.execute("DELETE FROM items_fts WHERE key = ?", (key,))
             conn.execute("INSERT INTO repos (full_name, display_name, description, topics, stars,"
                          " sources) VALUES (?, ?, ?, ?, ?, ?)",
                          (key, repo["full_name"], repo.get("description", ""), "",
@@ -225,3 +229,38 @@ class UncheckedAndRenamedTests(LiveCase):
                             as_json=False)[1]
         self.assertIn("## Not checked", out)
         self.assertIn("acme/flaky", out.split("## Not checked")[1].split("##")[0])
+
+
+class MatchLiveToIndexTests(LiveCase):
+    """A repo we already hold is recognised even when the live search found it."""
+
+    def setUp(self):
+        super().setUp()
+        # Held in the library, but its text does not match the idea, so it is
+        # not among the index's own hits - only the live search can surface it.
+        self.make_index([{"full_name": "acme/mem", "description": "unrelated words",
+                          "sources": "library"}])
+
+    def test_a_live_hit_we_hold_a_library_page_for_is_already_ours(self):
+        github = FakeGitHub(search=(200, {"items": [item("Acme/Mem")], "total_count": 1}))
+        answer, _ = self.answer(github=github)
+        ours = [row["full_name"].lower() for row in answer["parts"]["already_ours"]["repos"]]
+        self.assertEqual(ours, ["acme/mem"])
+
+    def test_a_repo_found_both_ways_is_listed_once_and_looked_up_once(self):
+        self.make_index([{"full_name": "acme/mem", "description": "local memory store",
+                          "sources": "library"}])
+        github = FakeGitHub(search=(200, {"items": [item("Acme/Mem", stars=900)], "total_count": 1}))
+        answer, _ = self.answer(github=github)
+        names = [row["full_name"].lower() for row in answer["parts"]["exists"]]
+        self.assertEqual(names, ["acme/mem"])
+        lookups = [u for u in github.urls if "/repos/" in u]
+        self.assertEqual(len(lookups), 1, lookups)
+
+    def test_the_index_row_decides_what_we_hold_about_it(self):
+        github = FakeGitHub(search=(200, {"items": [item("Acme/Mem", description="live text")],
+                                          "total_count": 1}))
+        answer, _ = self.answer(github=github)
+        row = answer["parts"]["exists"][0]
+        self.assertIn("library", row["sources"])
+        self.assertIn("live search", row["sources"])
