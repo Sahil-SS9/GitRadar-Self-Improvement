@@ -69,7 +69,7 @@ class MatchingLaneTests(MatchingCase):
         module = self.module_with({"enabled": False, "terms": ["acme"], "star_floor": 5})
         repos, extra, searches = self.collect(module, {})
         self.assertEqual(searches, ["stars:>100"])
-        self.assertEqual(extra["match"], {"enabled": False})
+        self.assertNotIn("match", extra, "a lane that is off must leave no record behind")
 
     def test_with_no_terms_configured_the_lane_searches_for_nothing(self):
         module = self.module_with({"enabled": True, "terms": []})

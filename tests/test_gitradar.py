@@ -295,12 +295,8 @@ class GitRadarDiscoverTests(unittest.TestCase):
             repos, extra = getattr(self.discover, method_name)(queries)
         return repos, extra, search_mock, save_cache
 
-    # S0-CP2 (difference L1, review note 2): search no longer returns the -1
-    # sentinel, so the collectors no longer stop after a refused search. The two
-    # tests below pin the old behaviour and are kept as expected failures, so the
-    # loss stays visible: a later release restores stopping (using the typed outcome, not
-    # -1), and an "unexpected success" here is the signal to rewrite them.
-    @unittest.expectedFailure
+    # The sentinel contract, restored with its switch (runs.stop_after_refusal,
+    # on by default): a refused search returns ([], -1) and the collector stops.
     def test_collect_daily_stops_after_rate_limit_sentinel(self):
         """``([], -1)`` is the rate-limit sentinel: stop issuing further queries."""
         calls = []
@@ -320,7 +316,6 @@ class GitRadarDiscoverTests(unittest.TestCase):
         # The sentinel halts collection after the first query, not after one page.
         self.assertEqual(calls, ["language:python stars:>50"])
 
-    @unittest.expectedFailure
     def test_collect_weekly_stops_after_rate_limit_sentinel(self):
         """Weekly honours the same sentinel contract."""
         calls = []
@@ -338,31 +333,6 @@ class GitRadarDiscoverTests(unittest.TestCase):
 
         self.assertEqual(repos, [])
         self.assertEqual(calls, ["language:python stars:>50"])
-
-    def refused_then_quiet(self, calls):
-        """A search stub that records a rate-limit refusal and returns nothing, as github_search now does."""
-        def fake_search(query, sort="stars", order="desc", per_page=100, page=1):
-            calls.append(query)
-            self.discover.record_acquisition(self.discover.ACQ_RATE_LIMITED, "refused")
-            return [], 0
-        return fake_search
-
-    def test_a_refused_search_does_not_stop_either_collector_but_is_on_record(self):
-        """What runs since S0-CP2: every query is still tried, and the refusal is recorded."""
-        queries = [
-            {"q": "language:python stars:>50", "sort": "stars", "order": "desc"},
-            {"q": "language:go stars:>50", "sort": "stars", "order": "desc"},
-        ]
-        for method in ("collect_daily", "collect_weekly"):
-            with self.subTest(collector=method):
-                self.discover.reset_acquisition()
-                calls = []
-                repos, _, _, _ = self._run_collect(method, queries, self.refused_then_quiet(calls))
-                self.assertEqual(repos, [])
-                self.assertEqual(calls, ["language:python stars:>50", "language:go stars:>50"])
-                status = self.discover.acquisition_status()
-                self.assertEqual(status["worst"], self.discover.ACQ_RATE_LIMITED)
-                self.assertTrue(status["partial"], "a run with a refusal in it must not read as complete")
 
     def test_collect_daily_does_not_inherit_rate_limit_between_runs(self):
         """Rate-limit state is per-run: a completed collect must not stay latched."""

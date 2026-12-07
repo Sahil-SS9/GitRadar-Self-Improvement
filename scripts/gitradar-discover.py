@@ -1101,6 +1101,32 @@ def search_budget():
     return {"cap": SEARCH_CAP, "used": used, "reached": bool(SEARCH_CAP) and used >= SEARCH_CAP}
 
 
+def _refusal_outcome(error):
+    """A 403 that says it is a limit is a rate limit; any other refusal is not.
+
+    GitHub answers both "you have spent your quota" and "you may not do this"
+    with 403, so the code alone cannot tell them apart. The remaining quota
+    header, a retry hint, or the secondary-limit wording can.
+    """
+    if error.code == 429:
+        return ACQ_RATE_LIMITED
+    headers = {}
+    try:
+        headers = {str(k).lower(): str(v) for k, v in (error.headers or {}).items()}
+    except Exception:
+        headers = {}
+    if headers.get("x-ratelimit-remaining") == "0" or "retry-after" in headers:
+        return ACQ_RATE_LIMITED
+    body = ""
+    try:
+        body = error.read().decode("utf-8", errors="replace").lower()
+    except Exception:
+        body = ""
+    if "secondary rate limit" in body or "rate limit" in body:
+        return ACQ_RATE_LIMITED
+    return ACQ_FORBIDDEN
+
+
 def github_search(query, sort="stars", order="desc", per_page=100, page=1):
     if search_budget_reached():
         print(f"SEARCH BUDGET: cap of {SEARCH_CAP} searches reached; not searching: {query}",
@@ -1130,11 +1156,15 @@ def github_search(query, sort="stars", order="desc", per_page=100, page=1):
             return data.get("items", []), data.get("total_count", 0)
     except urllib.error.HTTPError as e:
         if e.code in (403, 429):
-            outcome = ACQ_RATE_LIMITED if e.code == 429 else ACQ_FORBIDDEN
+            outcome = _refusal_outcome(e)
         else:
             outcome = ACQ_ERROR
         _set_outcome(outcome, f"HTTP {e.code}: {e.reason}")
         print(f"WARN: GitHub API error {e.code} for query '{query[:60]}': {e.reason}", file=sys.stderr)
+        # A refusal is the sentinel the collectors stop on - when the operator
+        # wants that. With stop-after-refusal off it is invisible, as it is now.
+        if outcome in (ACQ_RATE_LIMITED, ACQ_FORBIDDEN) and STOP_AFTER_REFUSAL:
+            return [], -1
         return [], 0
     except (TimeoutError, urllib.error.URLError) as e:
         _set_outcome(ACQ_TIMEOUT, str(e))
@@ -2317,6 +2347,9 @@ def collect_daily(queries):
         page = 1
         while page <= MAX_PAGES and not rate_limited:
             items, total = github_search(q, sort, order, 100, page)
+            if total == -1:
+                rate_limited = True
+                break
             if not items:
                 break
             for item in items:
@@ -2380,15 +2413,28 @@ def collect_daily(queries):
                     - len(small_new_rows) - len(catalogue_rows)),
         "new_trending": trending_new,
         "refreshed": trending_new,
-        "new_catalogue": len(catalogue_rows),
-        "catalogue": catalogue_info,
-        "new_match": len(match_rows),
-        "match": match_info,
-        "new_small_new": len(small_new_rows),
-        "small_new": small_new_info,
     }
-    print(f"DAILY: {len(all_repos)} total ({len(all_repos)-trending_new-len(match_rows)-len(catalogue_rows)} API, "
-          f"{trending_new} trending, {len(match_rows)} matched, {len(catalogue_rows)} catalogue), "
+    # A switch that is off leaves the output exactly as it was: no empty lane
+    # records appear, so a run today and a run before the lanes existed are
+    # the same bytes.
+    if MATCH_ENABLED:
+        cache_stats["new_match"] = len(match_rows)
+        cache_stats["match"] = match_info
+    if SMALL_NEW_ENABLED:
+        cache_stats["new_small_new"] = len(small_new_rows)
+        cache_stats["small_new"] = small_new_info
+    if CATALOGUE_ENABLED:
+        cache_stats["new_catalogue"] = len(catalogue_rows)
+        cache_stats["catalogue"] = catalogue_info
+    lane_parts = [f"{trending_new} trending"]
+    if MATCH_ENABLED:
+        lane_parts.append(f"{len(match_rows)} matched")
+    if SMALL_NEW_ENABLED:
+        lane_parts.append(f"{len(small_new_rows)} small new")
+    if CATALOGUE_ENABLED:
+        lane_parts.append(f"{len(catalogue_rows)} catalogue")
+    api_count = len(all_repos) - trending_new - len(match_rows) - len(small_new_rows) - len(catalogue_rows)
+    print(f"DAILY: {len(all_repos)} total ({api_count} API, {', '.join(lane_parts)}), "
           f"{len(active_cache)} cached", file=sys.stderr)
     return all_repos, cache_stats
 
@@ -2420,6 +2466,9 @@ def collect_weekly(queries):
         page = 1
         while page <= WEEKLY_PAGES and not rate_limited:
             items, total = github_search(q, sort, order, 100, page)
+            if total == -1:
+                rate_limited = True
+                break
             if not items:
                 break
             for item in items:
@@ -2512,12 +2561,6 @@ def collect_weekly(queries):
         # queried unless the bounded recheck actually attempted it.
         "not_queried": not_queried,
         "recheck_unavailable": recheck.get("unavailable", 0) if recheck.get("enabled") else 0,
-        "new_catalogue": len(catalogue_rows),
-        "catalogue": catalogue_info,
-        "new_match": len(match_rows),
-        "match": match_info,
-        "new_small_new": len(small_new_rows),
-        "small_new": small_new_info,
         "deferred": recheck.get("deferred", 0) if recheck.get("enabled") else 0,
         "recheck": {
             "enabled": bool(recheck.get("enabled")),
@@ -2533,6 +2576,16 @@ def collect_weekly(queries):
         },
         "cache_committed": cache_committed,
     }
+    # Off switches leave no trace in the output, as in the daily path.
+    if MATCH_ENABLED:
+        stats["new_match"] = len(match_rows)
+        stats["match"] = match_info
+    if SMALL_NEW_ENABLED:
+        stats["new_small_new"] = len(small_new_rows)
+        stats["small_new"] = small_new_info
+    if CATALOGUE_ENABLED:
+        stats["new_catalogue"] = len(catalogue_rows)
+        stats["catalogue"] = catalogue_info
     print(
         f"WEEKLY: {len(checked)} of {len(active_cache)} tracked repos checked, "
         f"{len(unavailable)} unavailable this run, "
@@ -2806,6 +2859,8 @@ def build_discord_summary(repos, stats, extra_stats=None):
     budget = stats.get("search_budget") or {}
     if budget.get("reached"):
         lines.append(f"`search budget reached: {budget['used']} of {budget['cap']} searches`")
+    if HONEST_PARTIAL and stats.get("partial"):
+        lines.append(f"**partial run** — `{_acquisition_counts_text(stats)}`")
 
     lines.append("")
     lines.append(f"**Full detail:** {ATTACH_TAG}{HTML_FILE}")
@@ -2816,6 +2871,13 @@ def _truncate(text, n):
     if not text:
         return ""
     return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def _acquisition_counts_text(stats):
+    """The refusal counts behind a partial run, as one line of key:count."""
+    counts = stats.get("acquisition_counts") or {}
+    parts = [f"{name}:{count}" for name, count in sorted(counts.items())]
+    return ", ".join(parts) or (stats.get("acquisition_outcome") or "refused")
 
 
 def build_text_summary(repos, stats, extra_stats, filter_reasons=None):
@@ -2837,6 +2899,8 @@ def build_text_summary(repos, stats, extra_stats, filter_reasons=None):
         # A short list must never read as a quiet day: this line says the run
         # stopped itself on purpose, and names the budget that stopped it.
         lines.append(f"  Search budget reached: {budget['used']} of {budget['cap']} searches")
+    if HONEST_PARTIAL and stats.get("partial"):
+        lines.append(f"  PARTIAL RUN: {_acquisition_counts_text(stats)}")
     lines.append("")
 
     # Mode-aware collection section
@@ -2855,9 +2919,11 @@ def build_text_summary(repos, stats, extra_stats, filter_reasons=None):
             f"  Total new finds: {stats['total_collected']}",
             f"    From API: {extra_stats.get('new_api', 0)}",
             f"    From trending: {extra_stats.get('new_trending', 0)}",
-            f"    From catalogue: {extra_stats.get('new_catalogue', 0)}",
-            f"    From matching: {extra_stats.get('new_match', 0)}",
-            f"    From small new repos: {extra_stats.get('new_small_new', 0)}",
+            *[f"    From {label}: {extra_stats.get(key, 0)}"
+              for label, key, on in (("catalogue", "new_catalogue", CATALOGUE_ENABLED),
+                                     ("matching", "new_match", MATCH_ENABLED),
+                                     ("small new repos", "new_small_new", SMALL_NEW_ENABLED))
+              if on],
             f"  Tracked in cache: {cache_stats()['total']} (TTL={CACHE_TTL_DAYS}d)",
             "",
         ])
@@ -2970,8 +3036,9 @@ def main():
         "partial": acquisition["partial"],
         "tuning_committed": tuning_committed,
         "cache_committed": extra_stats.get("cache_committed"),
-        "search_budget": search_budget(),
     }
+    if SEARCH_CAP:
+        stats["search_budget"] = search_budget()
 
     # Write JSON output
     output = {
@@ -3061,8 +3128,9 @@ def main():
             "repos_text_blocks": repos_txt.count("[REPO]"),
             "repos_text_sha256": text_sha,
             "discoveries_sha256": json_sha,
-            "search_budget": search_budget(),
         }
+        if SEARCH_CAP:
+            manifest["search_budget"] = search_budget()
         atomic_write_json(MANIFEST_FILE, manifest)
         manifest_sha = hashlib.sha256(
             json.dumps(manifest, indent=2, default=str).encode("utf-8")
@@ -3124,6 +3192,13 @@ def main():
         metrics_entry["cached_total"] = extra_stats.get("total", 0)
     append_metrics_entry(metrics_entry)
 
+    # A partial run that the operator asked to be told about is not a success:
+    # the scheduler that started this must see it. 3 is this program's own
+    # "ran, but the answer is short" code (2 is a refused settings file).
+    if HONEST_PARTIAL and acquisition["partial"]:
+        return 3
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

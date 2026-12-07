@@ -199,7 +199,7 @@ class KnownNamesTests(CatalogueCase):
             json.dump({"lanes": {"catalogue": {"enabled": False, "file": "catalog.json"}}}, handle)
         module = self.load_module(path, "catalogue_off")
         repos, extra = self.collect(module)
-        self.assertEqual(extra["catalogue"], {"enabled": False})
+        self.assertNotIn("catalogue", extra, "a lane that is off must leave no record behind")
         self.assertFalse(os.path.exists(module.CATALOGUE_KNOWN_FILE))
         self.assertFalse(os.path.exists(module.CATALOGUE_CACHE_FILE))
 

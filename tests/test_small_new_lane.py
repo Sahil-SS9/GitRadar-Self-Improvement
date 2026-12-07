@@ -69,7 +69,7 @@ class SmallNewLaneTests(SmallNewCase):
         module = self.module_with({"enabled": False, "topics": ["mcp"]})
         repos, extra, searches = self.collect(module)
         self.assertEqual(searches, ["stars:>100"])
-        self.assertEqual(extra["small_new"], {"enabled": False})
+        self.assertNotIn("small_new", extra, "a lane that is off must leave no record behind")
 
     def test_with_no_topics_the_lane_searches_for_nothing(self):
         module = self.module_with({"enabled": True, "topics": []})

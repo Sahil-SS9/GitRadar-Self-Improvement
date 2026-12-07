@@ -412,6 +412,12 @@ class ShippedScriptsNeedNoResponseHeaders(unittest.TestCase):
                 self.assertTrue(READS_HEADERS.search(line))
         self.assertIsNone(READS_HEADERS.search("req.add_header('Accept', 'x'); status = resp.status; body = resp.read()"))
 
+    # One function may read headers: the one that tells a rate limit from a
+    # permission refusal, because the status code alone cannot. That is allowed
+    # only while every header it names is kept by the harness, so a replay sees
+    # the same refusal the recording saw.
+    ALLOWED = {"gitradar-discover.py": "_refusal_outcome"}
+
     def test_no_shipped_script_reads_a_response_header(self):
         from test_gitradar import ROOT
 
@@ -419,8 +425,39 @@ class ShippedScriptsNeedNoResponseHeaders(unittest.TestCase):
         self.assertGreaterEqual(len(scripts), 3)
         for path in scripts:
             with self.subTest(script=path.name):
-                reads = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if READS_HEADERS.search(line)]
-                self.assertEqual(reads, [], "a header read must be added to KEPT_RESPONSE_HEADERS in the harness first")
+                text = path.read_text(encoding="utf-8")
+                allowed_function = self.ALLOWED.get(path.name)
+                offending = []
+                current = ""
+                for line in text.splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith("def "):
+                        current = stripped[4:].split("(")[0]
+                    if READS_HEADERS.search(line) and current != allowed_function:
+                        offending.append(stripped)
+                self.assertEqual(offending, [],
+                                 f"only {allowed_function or 'no function'} may read headers in {path.name}")
+
+    def test_every_header_the_search_reads_is_kept_by_the_harness(self):
+        from test_gitradar import ROOT
+        from test_settings import SettingsCase  # noqa: F401  (import order parity)
+
+        text = (ROOT / "scripts" / "gitradar-discover.py").read_text(encoding="utf-8")
+        section = text[text.index("def _refusal_outcome"):text.index("def github_search")]
+        named = set(re.findall(r'["\']([a-z0-9-]+)["\']', section))
+        headers = {"retry-after", "x-ratelimit-remaining"}
+        self.assertTrue(headers & named, "the refusal label names no header at all")
+        kept = self.harness_kept_headers()
+        for name in sorted(headers & named):
+            self.assertIn(name, kept, f"the harness does not keep {name}, so a replay cannot label the refusal")
+
+    def harness_kept_headers(self):
+        from test_gitradar import ROOT
+
+        text = (ROOT / "scripts" / "gitradar-replay.py").read_text(encoding="utf-8")
+        start = text.index("KEPT_RESPONSE_HEADERS")
+        end = text.index("})", start) + 2
+        return set(re.findall(r'"([a-z0-9-]+)"', text[start:end]))
 
 
 class ScanTests(unittest.TestCase):
