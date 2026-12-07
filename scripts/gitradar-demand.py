@@ -515,7 +515,7 @@ def fetch_issues(phrase, window, token):
     """One search of GitHub issues. Returns (records, unreadable_rows, note)."""
     query = f"{search_terms(phrase)} in:title,body -is:pr created:>{window['start']}"
     url = (SEARCH_URL + "?q=" + urllib.parse.quote(query, safe="")
-           + f"&per_page={PER_PAGE}&sort=created&order=desc")
+           + f"&per_page={PER_PAGE}&sort=comments&order=desc")
     payload = _decode(request_body(url, token))
     items = payload.get("items") if isinstance(payload, dict) else None
     if not isinstance(items, list):
