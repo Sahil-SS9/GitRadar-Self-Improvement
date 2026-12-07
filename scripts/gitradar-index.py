@@ -1418,7 +1418,7 @@ def merge_live(index_rows, live_rows, lookup=None):
 
 def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, sleeper=None,
                    lookup=None, clock=None, meaning=None, phrases=None, queries=None,
-                   phrase_method="sentence"):
+                   phrase_method="sentence", limit=None):
     """Search the index and, when the clock allows, GitHub; label every row."""
     sleeper = sleeper or time.sleep
     live_state, live_detail, live_rows = "ok", "", []
@@ -1444,6 +1444,11 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
             live_rows.extend(rows or [])
         live_state, live_detail = summarise_live(outcomes)
     merged = merge_live(index_rows, live_rows, lookup)
+    if limit:
+        # The answer is -n rows, and only those rows are worth a core call: a
+        # check that looks up fifty repos to show ten is both slower than the
+        # bar and asking GitHub questions nobody reads.
+        merged = merged[:limit]
     labels = {row["full_name"]: labeller(row["full_name"], now) for row in merged}
     return assemble(idea, merged, note_rows, labels,
                     {"index": len(index_rows), "live": len(live_rows)}, live_state, live_detail,
@@ -1769,7 +1774,8 @@ def main(argv):
                                 lambda name, at: label_one(name, at, token),
                                 lookup=lambda key: repo_row(db_path, key),
                                 clock=lambda: datetime.now(timezone.utc),
-                                meaning=meaning, queries=queries, phrase_method=phrase_method)
+                                meaning=meaning, queries=queries, phrase_method=phrase_method,
+                                limit=options["limit"])
         print(render_json(answer) if options["json"] else render_markdown(answer))
         return 0
     try:

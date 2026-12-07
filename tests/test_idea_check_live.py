@@ -312,3 +312,15 @@ class MergeSourceDuplicationTests(LiveCase):
         answer, _ = self.answer(idea="one, two", github=github)
         self.assertEqual([r["full_name"] for r in answer["parts"]["exists"]], ["acme/tool"])
         self.assertEqual(answer["parts"]["exists"][0]["sources"], "live search")
+
+
+class RowCapTests(LiveCase):
+    """The answer shows -n rows, and only those rows are looked up."""
+
+    def test_twenty_live_hits_make_ten_rows_and_ten_lookups(self):
+        items = [item(f"acme/tool-{number:02d}") for number in range(20)]
+        github = FakeGitHub(search=(200, {"items": items, "total_count": 20}))
+        answer, _ = self.answer(github=github)
+        shown = sum(len(answer["parts"][bucket]) for bucket in ("exists", "dead", "unchecked"))
+        self.assertEqual(shown, 10)
+        self.assertEqual(len([url for url in github.urls if "/repos/" in url]), 10)
