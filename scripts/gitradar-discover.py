@@ -1036,6 +1036,7 @@ def reset_acquisition():
     _acquisition["calls"] = 0
     _acquisition["counts"] = {}
     _acquisition["detail"] = ""
+    reset_search_budget()
 
 
 def record_acquisition(outcome, detail=""):
@@ -1080,7 +1081,32 @@ def _set_outcome(outcome, detail=""):
     record_acquisition(outcome, detail)
 
 
+# One run's searches. The cap is a budget, not a rate limit: when it is spent
+# the run stops searching on purpose, keeps what it found and says so. The
+# counter is reset by reset_acquisition, which every run calls first.
+_search_uses = {"used": 0}
+
+
+def reset_search_budget():
+    _search_uses["used"] = 0
+
+
+def search_budget_reached():
+    return bool(SEARCH_CAP) and _search_uses["used"] >= SEARCH_CAP
+
+
+def search_budget():
+    """What the run may report: the cap, what it spent, and whether it hit it."""
+    used = _search_uses["used"]
+    return {"cap": SEARCH_CAP, "used": used, "reached": bool(SEARCH_CAP) and used >= SEARCH_CAP}
+
+
 def github_search(query, sort="stars", order="desc", per_page=100, page=1):
+    if search_budget_reached():
+        print(f"SEARCH BUDGET: cap of {SEARCH_CAP} searches reached; not searching: {query}",
+              file=sys.stderr)
+        return [], 0
+    _search_uses["used"] += 1
     token = gh_auth_token()
     if not token:
         _set_outcome(ACQ_NO_AUTH, "no GitHub token")
@@ -1993,7 +2019,7 @@ def collect_daily(queries):
 
     # Phase 1: GitHub Search API (dedup'd against cache)
     for query_def in queries:
-        if rate_limited:
+        if rate_limited or search_budget_reached():
             break
         q = query_def["q"]
         sort = query_def.get("sort", "stars")
@@ -2078,7 +2104,7 @@ def collect_weekly(queries):
 
     # Phase 1: Full API scan — find ALL matching repos, including cached ones
     for query_def in queries:
-        if rate_limited:
+        if rate_limited or search_budget_reached():
             break
         q = query_def["q"]
         sort = query_def.get("sort", "stars")
@@ -2454,6 +2480,10 @@ def build_discord_summary(repos, stats, extra_stats=None):
     if extra_stats and MODE == "daily":
         lines.append(f"`{extra_stats.get('total',0)} cached · {extra_stats.get('new_trending',0)} trending`")
 
+    budget = stats.get("search_budget") or {}
+    if budget.get("reached"):
+        lines.append(f"`search budget reached: {budget['used']} of {budget['cap']} searches`")
+
     lines.append("")
     lines.append(f"**Full detail:** {ATTACH_TAG}{HTML_FILE}")
     return "\n".join(lines)
@@ -2478,8 +2508,13 @@ def build_text_summary(repos, stats, extra_stats, filter_reasons=None):
         f"  Mode: {MODE}",
         f"  Star threshold: {stats['active_threshold']}",
         f"  Queries: {stats['collection_queries']}",
-        "",
     ]
+    budget = stats.get("search_budget") or {}
+    if budget.get("reached"):
+        # A short list must never read as a quiet day: this line says the run
+        # stopped itself on purpose, and names the budget that stopped it.
+        lines.append(f"  Search budget reached: {budget['used']} of {budget['cap']} searches")
+    lines.append("")
 
     # Mode-aware collection section
     if MODE == "weekly" and extra_stats:
@@ -2609,6 +2644,7 @@ def main():
         "partial": acquisition["partial"],
         "tuning_committed": tuning_committed,
         "cache_committed": extra_stats.get("cache_committed"),
+        "search_budget": search_budget(),
     }
 
     # Write JSON output
@@ -2699,6 +2735,7 @@ def main():
             "repos_text_blocks": repos_txt.count("[REPO]"),
             "repos_text_sha256": text_sha,
             "discoveries_sha256": json_sha,
+            "search_budget": search_budget(),
         }
         atomic_write_json(MANIFEST_FILE, manifest)
         manifest_sha = hashlib.sha256(
