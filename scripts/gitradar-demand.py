@@ -311,10 +311,36 @@ CREATE TABLE IF NOT EXISTS coverage (
     PRIMARY KEY (source, phrase, window_start, window_end)
 );
 CREATE TABLE IF NOT EXISTS budget (
-    day TEXT PRIMARY KEY,
-    used INTEGER NOT NULL DEFAULT 0
+    day TEXT NOT NULL,
+    pool TEXT NOT NULL DEFAULT 'github',
+    used INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, pool)
 );
 """
+
+
+POOL_GITHUB = "github"
+POOL_HN = "hacker_news"
+
+
+def _migrate_budget(path):
+    """A file written before pools existed: its one count becomes the GitHub pool."""
+    if not os.path.exists(path):
+        return
+    raw = sqlite3.connect(path, timeout=30)
+    try:
+        columns = {row[1] for row in raw.execute("PRAGMA table_info(budget)")}
+        if columns and "pool" not in columns:
+            raw.executescript(
+                "BEGIN;"
+                "ALTER TABLE budget RENAME TO budget_before_pools;"
+                "CREATE TABLE budget (day TEXT NOT NULL, pool TEXT NOT NULL DEFAULT 'github',"
+                " used INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, pool));"
+                "INSERT INTO budget (day, pool, used) SELECT day, 'github', used FROM budget_before_pools;"
+                "DROP TABLE budget_before_pools;"
+                "COMMIT;")
+    finally:
+        raw.close()
 
 
 def open_store(path):
@@ -325,6 +351,7 @@ def open_store(path):
     conn = sqlite3.connect(path, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.isolation_level = None  # explicit transactions, so a reservation is one step
+    _migrate_budget(path)
     conn.executescript(SCHEMA)
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(found)")}
     if "withdrawn" not in columns:  # a file written before withdrawal existed
@@ -421,20 +448,20 @@ def record_coverage(conn, source, phrase, window, state, reason, requests, rows,
     )
 
 
-def reserve(conn, day, count, per_day):
-    """Take ``count`` from the day's budget, or say no. One transaction, no race."""
+def reserve(conn, day, count, per_day, pool=POOL_GITHUB):
+    """Take ``count`` from the day's budget in ``pool``, or say no. One transaction, no race."""
     if per_day <= 0:  # 0 means no cap
         return True
     conn.execute("BEGIN IMMEDIATE")
     try:
-        row = conn.execute("SELECT used FROM budget WHERE day = ?", (day,)).fetchone()
+        row = conn.execute("SELECT used FROM budget WHERE day = ? AND pool = ?", (day, pool)).fetchone()
         used = row["used"] if row else 0
         if used + count > per_day:
             conn.execute("COMMIT")
             return False
         conn.execute(
-            "INSERT INTO budget (day, used) VALUES (?, ?)"
-            " ON CONFLICT(day) DO UPDATE SET used = used + excluded.used", (day, count)
+            "INSERT INTO budget (day, pool, used) VALUES (?, ?, ?)"
+            " ON CONFLICT(day, pool) DO UPDATE SET used = used + excluded.used", (day, pool, count)
         )
         conn.execute("COMMIT")
         return True
