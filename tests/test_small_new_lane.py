@@ -103,6 +103,18 @@ class SmallNewLaneTests(SmallNewCase):
         self.assertEqual([r["full_name"] for r in rows], ["acme/new"])
         self.assertEqual(extra["small_new"]["skipped"], 1)
 
+    def test_a_row_with_no_creation_date_is_not_listed(self):
+        """A repo with no creation date cannot be shown to be new, so it is not new."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d")
+        query = f"topic:mcp created:>{cutoff} stars:>5"
+        undated = item("acme/undated", created_days_ago=2)
+        undated["created_at"] = ""
+        module = self.module_with({"enabled": True, "topics": ["mcp"], "created_days": 30})
+        repos, extra, searches = self.collect(module, {query: [undated]})
+        self.assertEqual([r for r in repos if r.get("source") == "small_new"], [],
+                         "a row with no creation date was listed as new")
+        self.assertEqual(extra["small_new"]["skipped"], 1)
+
     def test_a_repo_already_found_by_the_main_lanes_is_not_listed_twice(self):
         cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d")
         query = f"topic:mcp created:>{cutoff} stars:>5"

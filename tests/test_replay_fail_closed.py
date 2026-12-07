@@ -440,24 +440,28 @@ class ShippedScriptsNeedNoResponseHeaders(unittest.TestCase):
 
     def test_every_header_the_search_reads_is_kept_by_the_harness(self):
         from test_gitradar import ROOT
-        from test_settings import SettingsCase  # noqa: F401  (import order parity)
 
         text = (ROOT / "scripts" / "gitradar-discover.py").read_text(encoding="utf-8")
         section = text[text.index("def _refusal_outcome"):text.index("def github_search")]
         named = set(re.findall(r'["\']([a-z0-9-]+)["\']', section))
         headers = {"retry-after", "x-ratelimit-remaining"}
         self.assertTrue(headers & named, "the refusal label names no header at all")
-        kept = self.harness_kept_headers()
+        kept, prefixes = self.harness_kept_headers(ROOT)
         for name in sorted(headers & named):
-            self.assertIn(name, kept, f"the harness does not keep {name}, so a replay cannot label the refusal")
+            self.assertTrue(name in kept or name.startswith(prefixes),
+                            f"the harness does not keep {name}, so a replay cannot label the refusal")
 
-    def harness_kept_headers(self):
-        from test_gitradar import ROOT
+    def harness_kept_headers(self, root):
+        """The header names the harness keeps: the exact set and the prefix rules."""
+        text = (root / "scripts" / "gitradar-replay.py").read_text(encoding="utf-8")
+        set_start = text.index("KEPT_RESPONSE_HEADERS")
+        set_end = text.index("})", set_start) + 2
+        kept = set(re.findall(r'"([a-z0-9-]+)"', text[set_start:set_end]))
+        prefix_start = text.index("KEPT_RESPONSE_HEADER_PREFIXES")
+        prefix_end = text.index(")", prefix_start) + 1
+        prefixes = tuple(re.findall(r'"([a-z0-9-]+)"', text[prefix_start:prefix_end]))
+        return kept, prefixes
 
-        text = (ROOT / "scripts" / "gitradar-replay.py").read_text(encoding="utf-8")
-        start = text.index("KEPT_RESPONSE_HEADERS")
-        end = text.index("})", start) + 2
-        return set(re.findall(r'"([a-z0-9-]+)"', text[start:end]))
 
 
 class ScanTests(unittest.TestCase):

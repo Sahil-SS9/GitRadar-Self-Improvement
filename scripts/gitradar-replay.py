@@ -76,11 +76,11 @@ SECRET_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "s
 # can only act on what it reads: the status, the body and a few plain headers. Anything else (cookies, ids,
 # scopes, account details) is dropped before it is written, so it cannot leak. The caller sees the same set
 # while recording as it will on every replay.
-# `x-ratelimit-remaining` is kept because the search reads it to tell a spent
-# quota (a rate limit) from a refusal to act (a permission problem); without it
-# a replayed refusal would carry a different label than the real one did.
+# ``x-ratelimit-remaining`` is kept because the search reads it to tell a spent
+# quota (a rate limit) from a refusal to act (a permission problem); the prefix
+# rule below covers it and any other counter the API adds.
 KEPT_RESPONSE_HEADERS = frozenset({"content-type", "content-encoding", "link", "etag",
-                                   "last-modified", "retry-after", "x-ratelimit-remaining"})
+                                   "last-modified", "retry-after"})
 KEPT_RESPONSE_HEADER_PREFIXES = ("x-ratelimit-",)
 SECRET_NAME = re.compile(r"(?i)(token|secret|password|api[_-]?key|credential)")
 MIN_SECRET_LENGTH = 8  # shorter values are not learned: they would mask ordinary words
