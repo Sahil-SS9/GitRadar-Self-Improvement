@@ -268,6 +268,14 @@ SETTING_SPECS = {
     "rerank.timeout": Setting(_is_count, 3, "a whole number, 0 or more"),
     "rerank.max_texts": Setting(_is_count, 100, "a whole number, 0 or more"),
     "rerank.candidates": Setting(_is_count, 100, "a whole number, 0 or more"),
+    # Stage 3C: the web lane. The settings carry the environment variable's
+    # NAME; the token is read at use and never written here or anywhere else.
+    "web.enabled": Setting(_is_flag, False, "true or false"),
+    "web.url": Setting(_is_text, "http://127.0.0.1:8088/mcp", "an http(s) address"),
+    "web.token_env": Setting(_is_text, None, "an environment variable name"),
+    "web.timeout": Setting(_is_count, 15, "a whole number, 0 or more"),
+    "web.max_searches": Setting(_is_count, 5, "a whole number, 0 or more"),
+    "web.limit": Setting(_is_count, 10, "a whole number, 0 or more"),
 }
 
 # A value here may be a pasted secret or hold credentials, so it is never echoed back.

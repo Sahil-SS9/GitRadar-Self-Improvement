@@ -416,7 +416,11 @@ class ShippedScriptsNeedNoResponseHeaders(unittest.TestCase):
     # permission refusal, because the status code alone cannot. That is allowed
     # only while every header it names is kept by the harness, so a replay sees
     # the same refusal the recording saw.
-    ALLOWED = {"gitradar-discover.py": "_refusal_outcome"}
+    # One function per script may read headers, and only the headers it needs:
+    # the discovery refusal label needs the rate-limit ones, and the MCP client
+    # needs the session id the server hands out at initialize. Nothing else does.
+    ALLOWED = {"gitradar-discover.py": {"_refusal_outcome"},
+               "gitradar-web.py": {"_open_session"}}
 
     def test_no_shipped_script_reads_a_response_header(self):
         from test_gitradar import ROOT
@@ -433,7 +437,7 @@ class ShippedScriptsNeedNoResponseHeaders(unittest.TestCase):
                     stripped = line.strip()
                     if stripped.startswith("def "):
                         current = stripped[4:].split("(")[0]
-                    if READS_HEADERS.search(line) and current != allowed_function:
+                    if READS_HEADERS.search(line) and current not in (allowed_function or set()):
                         offending.append(stripped)
                 self.assertEqual(offending, [],
                                  f"only {allowed_function or 'no function'} may read headers in {path.name}")

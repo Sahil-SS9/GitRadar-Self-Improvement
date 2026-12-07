@@ -51,6 +51,7 @@ SCRIPT_NAME = os.path.basename(__file__)
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _RADAR_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-discover.py")
 _MEANING_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-meaning.py")
+_WEB_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-web.py")
 
 
 def _load_meaning():
@@ -75,6 +76,23 @@ pack_vector = MEANING.pack_vector
 unpack_vector = MEANING.unpack_vector
 cosine = MEANING.cosine
 fuse = MEANING.fuse
+
+
+def _load_web():
+    spec = importlib.util.spec_from_file_location("gitradar_web", _WEB_SCRIPT)
+    if spec is None or spec.loader is None:
+        raise IndexToolError(f"cannot load the web module at {_WEB_SCRIPT}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+WEB = _load_web()
+WebSearch = WEB.WebSearch
+repo_from_url = WEB.repo_from_url
+web_token = WEB.token_from
+WebUnavailable = WEB.WebUnavailable
+WebRefused = WEB.WebRefused
 
 SOURCE_LIBRARY = "library"
 SOURCE_RADAR_LISTS = "radar_lists"
@@ -944,6 +962,18 @@ def open_reranker(settings):
                     max_texts=settings["rerank.max_texts"])
 
 
+def open_web(settings, environ=None):
+    """The web lane from the settings, or None when it is off.
+
+    The settings name the environment variable that holds the token; the token
+    itself is read here, at use, and never written anywhere.
+    """
+    if not settings["web.enabled"]:
+        return None
+    return WebSearch(settings["web.url"], token=web_token(settings, environ),
+                     timeout=settings["web.timeout"], limit=settings["web.limit"])
+
+
 def open_phrases(settings):
     """The phrase maker from the settings, or None when it is off."""
     if not settings["phrases.enabled"]:
@@ -1321,6 +1351,22 @@ def search_github(radar, query, per_page=10):
     return payload.get("items") or [], {"state": "ok", "detail": ""}
 
 
+def summarise_web(outcomes):
+    """One line for the web lane: ok, partial, refused, failed or unavailable."""
+    if not outcomes:
+        return "unavailable", "no web search was made"
+    states = [outcome.get("state", "failed") for outcome in outcomes]
+    reasons = [outcome.get("detail", "") for outcome in outcomes if outcome.get("detail")]
+    for state in ("unavailable", "refused", "failed"):
+        if state in states:
+            count = states.count(state)
+            return state, f"{count} of {len(states)} web searches {state}" + \
+                (f" ({'; '.join(sorted(set(reasons))[:3])})" if reasons else "")
+    if "ok" in states and states.count("ok") != len(states):
+        return "partial", f"{states.count('ok')} of {len(states)} web searches answered"
+    return "ok", f"{len(states)} web searches answered"
+
+
 def summarise_live(outcomes):
     """(state, detail) for the live half: ok, partial, refused or failed.
 
@@ -1344,7 +1390,8 @@ def summarise_live(outcomes):
 
 
 def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
-             meaning=None, phrases=None, phrase_method="sentence", budget=None, rerank=None):
+             meaning=None, phrases=None, phrase_method="sentence", budget=None, rerank=None,
+             web=None):
     """The four parts, every row linked to its source."""
     exists, dead, unchecked, ours = [], [], [], []
     for repo in repos:
@@ -1379,6 +1426,7 @@ def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
         "budget": dict(budget or {"seconds": int(ANSWER_SECONDS), "elapsed": 0.0,
                                   "searches_cut_short": 0, "rows_left_unchecked": 0}),
         "rerank": dict(rerank or {"state": "off", "detail": "", "candidates": 0, "shown": 0}),
+        **({"web": dict(web)} if web is not None else {}),
         "parts": {
             "exists": exists,
             "dead": dead,
@@ -1416,13 +1464,14 @@ def merge_live(index_rows, live_rows, lookup=None):
     for row in live_rows:
         key = row["full_name"].lower()
         held = seen.get(key) or (lookup(key) if lookup else None)
+        source = "web search" if (row.get("sources") or "").startswith("web search") else "live search"
         if key in seen:
-            seen[key]["sources"] = _sources_with(seen[key], "live search")
+            seen[key]["sources"] = _sources_with(seen[key], source)
             continue
         if held:
             row = {"full_name": held["full_name"], "description": held.get("description") or "",
                    "stars": held.get("stars"), "sources": held.get("sources") or ""}
-        row["sources"] = _sources_with(row, "live search")
+        row["sources"] = _sources_with(row, source)
         seen[key] = row
         merged.append(row)
     return merged
@@ -1441,7 +1490,8 @@ def _elapsed(started, clock):
 
 def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, sleeper=None,
                    lookup=None, clock=None, meaning=None, phrases=None, queries=None,
-                   phrase_method="sentence", limit=None, reranker=None, candidates=100):
+                   phrase_method="sentence", limit=None, reranker=None, candidates=100,
+                   web_searcher=None, web_queries=None, web_max=5):
     """Search the index and, when the clock allows, GitHub; label every row."""
     sleeper = sleeper or time.sleep
     live_state, live_detail, live_rows = "ok", "", []
@@ -1478,6 +1528,25 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                 f" the {int(ANSWER_SECONDS)}-second time budget")
             if live_state == "ok":
                 live_state = "partial"
+    web = None
+    if web_searcher is not None:
+        web_outcomes, web_rows, web_searches, web_cut = [], [], 0, False
+        for query in (web_queries or queries)[:web_max]:
+            if _elapsed(now, clock) > ANSWER_SECONDS - LOOKUP_RESERVE:
+                web_cut = True
+                break
+            rows, outcome = web_searcher(query)
+            web_outcomes.append(outcome)
+            web_rows.extend(rows or [])
+            web_searches += 1
+        web_state, web_detail = summarise_web(web_outcomes)
+        if web_cut:
+            web_detail = (web_detail + "; " if web_detail else "") + "stopped early on the time budget"
+            if web_state == "ok":
+                web_state = "partial"
+        web = {"state": web_state, "detail": web_detail, "searches": web_searches,
+               "rows": len(web_rows)}
+        live_rows.extend(web_rows)
     merged = merge_live(index_rows, live_rows, lookup)
     if reranker is not None and merged:
         candidates = merged[:candidates]
@@ -1518,7 +1587,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     return assemble(idea, merged, note_rows, labels,
                     {"index": len(index_rows), "live": len(live_rows)}, live_state, live_detail,
                     meaning=meaning, phrases=queries, phrase_method=phrase_method,
-                    budget=budget, rerank=rerank)
+                    budget=budget, rerank=rerank, web=web)
 
 
 def render_json(answer):
@@ -1848,13 +1917,17 @@ def main(argv):
             return rows, outcome
 
         reranker = open_reranker(settings)
+        web = open_web(settings)
         answer = run_idea_check(options["idea"], now, options["wait"], repos, notes, searcher,
                                 lambda name, at: label_one(name, at, token),
                                 lookup=lambda key: repo_row(db_path, key),
                                 clock=lambda: datetime.now(timezone.utc),
                                 meaning=meaning, queries=queries, phrase_method=phrase_method,
                                 limit=options["limit"], reranker=reranker,
-                                candidates=settings["rerank.candidates"])
+                                candidates=settings["rerank.candidates"],
+                                web_searcher=(lambda query: web.search("site:github.com " + query))
+                                if web is not None else None,
+                                web_queries=queries, web_max=settings["web.max_searches"])
         print(render_json(answer) if options["json"] else render_markdown(answer))
         return 0
     try:
