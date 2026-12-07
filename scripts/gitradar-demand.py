@@ -117,6 +117,8 @@ Options:
   --idea TEXT       The idea, as one line.
   --idea-file PATH  A file holding the idea.
   --settings PATH   The settings file; the same one the radar script takes.
+  report [--days N] [--json] [--settings PATH]
+                    T1: does each source earn its place. Reads only.
   --wait            Inside a radar quiet window, sleep until it ends, then search.
   -h, --help        This text.
 
@@ -1086,6 +1088,202 @@ def render_whos_asking(asking):
     return lines
 
 
+# ── The T1 report ─────────────────────────────────────────────────────────
+#
+# T1 (approved design): a source earns its place only if, over the period, it
+# produced a useful find that no other source produced and the radar did not
+# already know. "Useful" is Sahil's own mark (source idea-check, state useful)
+# and "produced" means the source's stored posts name the repo. Nothing is
+# judged on too little: the bar is stated, and a source that was not answering
+# is never switched off for its silence. The report only reads.
+
+REPORT_DAYS = 28
+MIN_SEARCHES = 5
+MIN_USEFUL_MARKS = 3
+MARK_SOURCE = "idea-check"
+RADAR_SOURCES = ("library", "radar_lists", "radar_state")  # the catalogue alone is not "the radar knew"
+
+
+def _when(text):
+    try:
+        moment = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def useful_marks(radar, since):
+    """The repos Sahil marked useful himself, inside the period. Seeded or imported marks never count."""
+    names = []
+    for event in radar.read_outcomes(state="useful"):
+        moment = _when(event.get("last_at"))
+        if event.get("source") == MARK_SOURCE and moment is not None and moment >= since:
+            names.append(str(event["finding"]).lower())
+    return sorted(set(names))
+
+
+def radar_knew(index_path, names):
+    """{name: True/False} from the idea index, or None when there is no index to ask."""
+    if not index_path or not os.path.exists(index_path):
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{index_path}?mode=ro", uri=True, timeout=30)
+    except sqlite3.Error:
+        return None
+    try:
+        known = {}
+        for name in names:
+            row = conn.execute("SELECT sources FROM repos WHERE full_name = ?", (name,)).fetchone()
+            sources = []
+            if row:
+                try:
+                    sources = json.loads(row[0])
+                except (TypeError, json.JSONDecodeError):
+                    sources = str(row[0]).split("; ")
+            known[name] = any(source in RADAR_SOURCES for source in sources)
+        return known
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
+def _names_in(text, names):
+    """The marked repos this text names: owner/name on its own, or inside a github.com link."""
+    lowered = text.lower()
+    return {name for name in names
+            if re.search(r"(?<![a-z0-9_.-])" + re.escape(name) + r"(?![a-z0-9_.-])", lowered)}
+
+
+def report(radar, settings, now, days=REPORT_DAYS):
+    """What each source found, against Sahil's useful marks, and what T1 says about it."""
+    since = now - timedelta(days=days)
+    window = {"start": (now - timedelta(days=settings["window_days"])).strftime("%Y-%m-%d"),
+              "end": now.strftime("%Y-%m-%d")}
+    marks = useful_marks(radar, since)
+    knew = radar_knew(radar.SETTINGS.get("index.db_path"), marks)
+    sources = [name for name in SOURCE_ORDER if settings["sources"].get(name)]
+    counts, stored = {}, {}
+    if settings["db_path"] and os.path.exists(settings["db_path"]):
+        conn = sqlite3.connect(f"file:{settings['db_path']}?mode=ro", uri=True, timeout=30)
+        conn.row_factory = sqlite3.Row
+        try:
+            for name in SOURCE_ORDER:
+                rows = conn.execute("SELECT state FROM coverage WHERE source = ? AND attempted_at >= ?",
+                                    (name, since.strftime("%Y-%m-%dT%H:%M:%SZ"))).fetchall()
+                counts[name] = rows
+                if rows and name not in sources:
+                    sources.append(name)
+            for name in sources:
+                evidence = conn.execute(
+                    "SELECT DISTINCT e.raw_sha256, e.link, e.text, e.links FROM evidence e"
+                    " JOIN found f ON f.raw_sha256 = e.raw_sha256"
+                    " WHERE f.source = ? AND f.withdrawn = 0 AND substr(e.published_at, 1, 10) >= ?",
+                    (name, window["start"])).fetchall()
+                stored[name] = evidence
+        finally:
+            conn.close()
+    sources.sort(key=SOURCE_ORDER.index)
+    result = {"days": days, "window": window, "searches_needed": MIN_SEARCHES, "marks_needed": MIN_USEFUL_MARKS,
+              "useful_marks": len(marks), "index_available": knew is not None, "sources": {}, "note": ""}
+    found = {}
+    for name in sources:
+        posts, people, names = 0, set(), set()
+        for row in stored.get(name, []):
+            posts += 1
+            for link in json.loads(row["links"]):
+                if link.get("source") == name and link.get("author_key", "unknown") != "unknown":
+                    people.add(link["author_key"])
+            names |= _names_in(f"{row['link']} {row['text']}", marks)
+        found[name] = names
+        states = [row["state"] for row in counts.get(name, [])]
+        result["sources"][name] = {
+            "searches_answered": sum(1 for state in states if state in (STATE_OK, STATE_PARTIAL)),
+            "searches_unanswered": sum(1 for state in states if state in (STATE_REFUSED, STATE_FAILED)),
+            "posts": posts, "people": len(people), "useful_found": sorted(names),
+        }
+    for name, info in result["sources"].items():
+        others = set().union(*[found[other] for other in found if other != name]) if len(found) > 1 else set()
+        info["radar_knew"] = sorted(n for n in info["useful_found"] if knew and knew.get(n))
+        info["unique_useful_missed"] = sorted(
+            n for n in info["useful_found"] if n not in others and knew is not None and not knew.get(n))
+        info["verdict"] = _verdict(info, len(marks), knew is not None)
+    verdicts = [info["verdict"] for info in result["sources"].values()]
+    if len(verdicts) > 1 and all(v.startswith("switch off") for v in verdicts) \
+            and all(info["useful_found"] for info in result["sources"].values()):
+        result["note"] = ("every source overlaps the others on every useful find: keep at least one."
+                          " Which one is a decision, not a default.")
+    return result
+
+
+def _verdict(info, marks, index_available):
+    answered, unanswered = info["searches_answered"], info["searches_unanswered"]
+    if unanswered and unanswered >= answered:
+        return (f"no verdict: not answering ({unanswered} searches refused or failed,"
+                f" {answered} answered); a silent source is not a useless one")
+    if not index_available:
+        return "no verdict: the index is not built, so what the radar already knew cannot be judged"
+    short = []
+    if answered < MIN_SEARCHES:
+        short.append(f"{MIN_SEARCHES - answered} more searches")
+    if marks < MIN_USEFUL_MARKS:
+        short.append(f"{MIN_USEFUL_MARKS - marks} more useful marks")
+    if short:
+        return "no verdict yet: needs " + " and ".join(short)
+    if info["unique_useful_missed"]:
+        return "earns its place"
+    return ("switch off: no useful find that no other source made and the radar did not already know"
+            f" in {answered} searches")
+
+
+def report_lines(data):
+    lines = [f"T1: does each source earn its place (last {data['days']} days, window {data['window']['start']}"
+             f" to {data['window']['end']})",
+             f"Bar: at least {data['searches_needed']} searches per source and at least {data['marks_needed']}"
+             " useful marks before any source is judged.",
+             f"Marks considered: {data['useful_marks']} useful marks (your own, source {MARK_SOURCE})."]
+    if not data["index_available"]:
+        lines.append("The idea index is not built: the radar's own knowledge cannot be judged yet.")
+    for name, info in data["sources"].items():
+        lines.append(f"{name}: {info['verdict']}")
+        lines.append(f"  {info['searches_answered']} searches answered, {info['searches_unanswered']} not;"
+                     f" {info['posts']} posts, {info['people']} people")
+        for repo in info["useful_found"]:
+            tags = []
+            if repo in info["unique_useful_missed"]:
+                tags.append("only this source; the radar did not know it")
+            if repo in info["radar_knew"]:
+                tags.append("the radar already knew it")
+            lines.append(f"  useful find: {repo}" + (f" ({'; '.join(tags)})" if tags else " (also found elsewhere)"))
+    if data["note"]:
+        lines.append(f"Note: {data['note']}")
+    if not data["sources"]:
+        lines.append("No source is switched on and none has answered a search yet.")
+    return lines
+
+
+def run_report(argv):
+    days = REPORT_DAYS
+    if "--days" in argv:
+        index = argv.index("--days")
+        try:
+            days = int(argv[index + 1])
+            if days < 1:
+                raise ValueError
+        except (IndexError, ValueError):
+            raise DemandError("--days needs a whole number of days, 1 or more") from None
+    radar = load_radar_module(settings_path_from(argv))
+    settings = settings_from(radar)
+    if not settings["db_path"]:
+        raise DemandError("demand.db_path is not set; there is nothing to report on")
+    data = report(radar, settings, datetime.now(timezone.utc), days)
+    if "--json" in argv:
+        print(json.dumps(data, indent=2, sort_keys=True))
+    else:
+        print("\n".join(report_lines(data)))
+    return 0
+
+
 def _idea_from(argv):
     if "--idea-file" in argv:
         index = argv.index("--idea-file")
@@ -1108,9 +1306,15 @@ def main(argv):
     if "--help" in argv or "-h" in argv:
         print(USAGE)
         return 0
+    if argv and argv[0] == "report":
+        try:
+            return run_report(argv)
+        except DemandError as exc:
+            print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
+            return 2
     try:
         if not argv or argv[0] != "check":
-            raise DemandError("the only command is 'check'")
+            raise DemandError("the only commands are 'check' and 'report'")
         idea = _idea_from(argv)
         phrases = phrases_from_idea(idea)
         if not phrases:

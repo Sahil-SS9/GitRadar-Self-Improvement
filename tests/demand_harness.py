@@ -86,11 +86,23 @@ class CommandCase(unittest.TestCase):
 
     def write_settings(self, issues, discussions, per_phrase=2, per_day=40, hn=False, hn_per_day=40):
         with open(self.settings_path, "w", encoding="utf-8") as handle:
-            json.dump({"demand": {
+            json.dump({"paths": {"data_dir": os.path.join(self.folder, "data"),
+                                 "output_dir": os.path.join(self.folder, "out")},
+                       "demand": {
                 "db_path": self.db, "window_days": 365,
                 "requests": {"per_phrase": per_phrase, "per_check": 6, "per_day": per_day, "hn_per_day": hn_per_day},
                 "sources": {"github_issues": issues, "github_discussions": discussions,
                             "hacker_news": hn}}}, handle)
+
+    def report(self, extra=(), at=None):
+        """Run the report command. Returns (exit code, stdout, stderr)."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "test-token", "DRY_RUN": ""}), \
+                mock.patch.object(self.module, "datetime", clock_at(*at) if at else _Clock), \
+                mock.patch.object(self.module, "_open", side_effect=AssertionError("the report made a request")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.module.main(["report", "--settings", self.settings_path, *extra])
+        return code, out.getvalue(), err.getvalue()
 
     def command(self, replies, idea="agent memory store", at=None, extra=(), sleeps=None):
         """Run the check command. Returns (exit code, stdout, stderr, requests)."""

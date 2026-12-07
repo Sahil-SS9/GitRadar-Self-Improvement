@@ -217,6 +217,8 @@ The file is checked before the run does anything. An unknown key (the message su
 
 With `demand.db_path` set and at least one demand source on, `idea-check` ends with a **Who's asking** section (and a `whos_asking` key in `--json`): per source its honest state (ok, partial, refused, failed), the dated, linked posts it holds for the idea's phrases (ten shown, the rest counted), and the distinct people across sources. A name on two sources counts as two people. Inside a radar quiet window the section says it was skipped; a demand failure is shown in the answer and never changes what the idea check found. With everything off the answer is byte for byte what it was.
 
+`scripts/gitradar-demand.py report [--days N] [--json]` answers T1, "does each source earn its place", from what the demand file already holds and your own useful marks (`source` `idea-check`, state `useful`, inside the last 28 days by default). A source's useful finds are marked repos its stored posts name; a find counts for the source only if no other source made it and the idea index says the radar did not already know it (the catalogue alone does not count as the radar knowing). A source is judged only after at least 5 searches and 3 useful marks, and never on its silence: if it refused or failed at least as often as it answered, the verdict is "not answering". Otherwise it either earns its place or is switched off in the plan. The report reads only: it asks nothing, writes nothing and opens the demand file read-only.
+
 Words that describe your own projects belong in this file, not in the script: the defaults for the scoring words are short and generic.
 
 ## Output Format
