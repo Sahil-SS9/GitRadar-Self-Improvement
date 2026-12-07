@@ -247,6 +247,17 @@ SETTING_SPECS = {
     "index.radar_state_dir": Setting(_is_text, None, "a folder path", True),
     "index.catalog_path": Setting(_is_text, None, "a JSON file path", True),
     "index.note_paths": Setting(_is_path_list, [], "a list of file, folder or glob paths (no blanks)"),
+    # Stage 3: meaning search and phrase making. Both off by default; with them
+    # off the idea check behaves exactly as before.
+    "meaning.enabled": Setting(_is_flag, False, "true or false"),
+    "meaning.socket": Setting(_is_text, None, "a socket path", True),
+    "meaning.model": Setting(_is_text, None, "a model name", True),
+    "meaning.revision": Setting(_is_text, None, "a revision", True),
+    "meaning.timeout": Setting(_is_count, 5, "a whole number, 0 or more"),
+    "phrases.enabled": Setting(_is_flag, False, "true or false"),
+    "phrases.endpoint": Setting(_is_text, "http://127.0.0.1:8091/v1/chat/completions", "an http(s) address"),
+    "phrases.model": Setting(_is_text, "auto", "a model name"),
+    "phrases.timeout": Setting(_is_count, 30, "a whole number, 0 or more"),
 }
 
 # A value here may be a pasted secret or hold credentials, so it is never echoed back.

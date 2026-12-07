@@ -204,6 +204,15 @@ The file is checked before the run does anything. An unknown key (the message su
 | `index.radar_state_dir` | not set | Folder of the radar's state files (its cache and discoveries results) that the index reads. |
 | `index.catalog_path` | not set | The plugin catalogue JSON file that the index reads. |
 | `index.note_paths` | no paths by default: see `config/settings.example.json` for the shape | Files, folders or glob patterns of idea notes that the index reads. Relative paths and `~` resolve from the settings file's folder, like every other path setting. |
+| `meaning.enabled` | `false` | When on, the index build stores a meaning vector per repo and the idea check searches by meaning as well as by words. When off, the index holds no vectors and the idea check behaves exactly as before. |
+| `meaning.socket` | not set: see `config/settings.example.json` | The Unix socket of the local embedding service that makes the vectors. Relative paths resolve from the settings file's folder. |
+| `meaning.model` | not set | The embedding model's name, recorded in the index with every vector. A query from a different model or revision is refused rather than mixed; the index then needs a rebuild. |
+| `meaning.revision` | not set | The embedding model's revision, recorded and compared with the query in the same way as the name. |
+| `meaning.timeout` | `5` | Seconds allowed for one embedding call before the answer says meaning search is unavailable. |
+| `phrases.enabled` | `false` | When on, the idea is first turned into up to five short search phrases for the live GitHub search instead of sending GitHub the whole description. |
+| `phrases.endpoint` | `"http://127.0.0.1:8091/v1/chat/completions"` | The local chat endpoint that makes the phrases, OpenAI-style, at temperature 0. When it cannot answer, the idea check uses its own words and says which it used. |
+| `phrases.model` | `"auto"` | The model name sent to that endpoint. `"auto"` lets the local server pick its own. |
+| `phrases.timeout` | `30` | Seconds allowed for one phrase call before the idea check falls back to its own words. |
 
 Words that describe your own projects belong in this file, not in the script: the defaults for the scoring words are short and generic.
 

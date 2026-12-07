@@ -295,7 +295,7 @@ class EmptyIndexTests(LiveCase):
     def test_a_live_hit_with_an_unbuilt_index_file_still_answers(self):
         with open(os.path.join(self.folder, "index.sqlite"), "w", encoding="utf-8"):
             pass  # a zero-byte file, as the probe leaves it
-        self.module.idea_rows = lambda db, query, limit: ([], [])
+        self.module.idea_rows = lambda db, query, limit, *rest: ([], [])
         github = FakeGitHub(search=(200, {"items": [item("acme/tool", stars=7)], "total_count": 1}))
         code, out, err, _ = self.run_main(github=github)
         self.assertEqual(code, 0, err)

@@ -124,5 +124,18 @@
       "../notes/ideas/*.md",
       "../notes/idea-reviews/*.html"
     ]
+  },
+  "meaning": {
+    "enabled": false,
+    "socket": "/run/severian/embed.sock",
+    "model": "Qwen/Qwen3-Embedding-0.6B",
+    "revision": "qwen3-embedding-0.6b-384",
+    "timeout": 5
+  },
+  "phrases": {
+    "enabled": false,
+    "endpoint": "http://127.0.0.1:8091/v1/chat/completions",
+    "model": "auto",
+    "timeout": 30
   }
 }

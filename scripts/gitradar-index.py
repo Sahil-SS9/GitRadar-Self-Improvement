@@ -50,6 +50,30 @@ from datetime import datetime, timedelta, timezone
 SCRIPT_NAME = os.path.basename(__file__)
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _RADAR_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-discover.py")
+_MEANING_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-meaning.py")
+
+
+def _load_meaning():
+    spec = importlib.util.spec_from_file_location("gitradar_meaning", _MEANING_SCRIPT)
+    if spec is None or spec.loader is None:
+        raise IndexToolError(f"cannot load the meaning module at {_MEANING_SCRIPT}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# The embedding and phrase adapters live in their own small file so a different
+# model is a settings change, not a code change. Their error types are re-raised
+# from here so callers have one import.
+MEANING = _load_meaning()
+MeaningUnavailable = MEANING.MeaningUnavailable
+MeaningStale = MEANING.MeaningStale
+Embedder = MEANING.Embedder
+Phrases = MEANING.Phrases
+pack_vector = MEANING.pack_vector
+unpack_vector = MEANING.unpack_vector
+cosine = MEANING.cosine
+fuse = MEANING.fuse
 
 SOURCE_LIBRARY = "library"
 SOURCE_RADAR_LISTS = "radar_lists"
@@ -119,6 +143,14 @@ CREATE TABLE notes (
     text TEXT NOT NULL
 );
 CREATE VIRTUAL TABLE items_fts USING fts5(kind UNINDEXED, key UNINDEXED, name, body);
+CREATE TABLE repo_vectors (
+    key TEXT PRIMARY KEY,
+    vector BLOB NOT NULL
+);
+CREATE TABLE meta (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 # The name column carries four times the weight of the body: a repo whose name
@@ -894,7 +926,48 @@ def build_from_notes(notes, note_paths, warnings):
     notes.sort(key=lambda note: note["source"])
 
 
-def write_index(db_path, repos, notes):
+def open_embedder(settings):
+    """The embedding service from the settings, or None when meaning search is off."""
+    if not settings["meaning.enabled"]:
+        return None
+    return Embedder(settings["meaning.socket"], model=settings["meaning.model"] or "",
+                    revision=settings["meaning.revision"] or "",
+                    timeout=settings["meaning.timeout"])
+
+
+def open_phrases(settings):
+    """The phrase maker from the settings, or None when it is off."""
+    if not settings["phrases.enabled"]:
+        return None
+    return Phrases(settings["phrases.endpoint"], model=settings["phrases.model"],
+                   timeout=settings["phrases.timeout"])
+
+
+def repo_text(record, key):
+    """What a repo is, in the words the embedder sees: name, description, topics, library."""
+    parts = [record.get("display_name") or key]
+    if record.get("description"):
+        parts.append(record["description"])
+    if record.get("topics"):
+        parts.append(record["topics"])
+    for library in record.get("library_descriptions") or []:
+        parts.append(library)
+        break
+    return ". ".join(part for part in parts if part)
+
+
+def write_vectors(conn, vectors, describe):
+    """Store one vector per repo key, and the model that made them, in one place."""
+    for key, vector in vectors.items():
+        conn.execute("INSERT OR REPLACE INTO repo_vectors (key, vector) VALUES (?, ?)",
+                     (key, pack_vector(vector)))
+    meta = {"embed_model": describe.get("model", ""), "embed_revision": describe.get("revision", ""),
+            "embed_dim": str(describe.get("dim") or 0), "embed_count": str(len(vectors))}
+    for name, value in meta.items():
+        conn.execute("INSERT OR REPLACE INTO meta (name, value) VALUES (?, ?)", (name, value))
+
+
+def write_index(db_path, repos, notes, embedder=None):
     """Write the rebuilt index atomically: a unique temp file beside, then replace.
 
     The temp name is unique per build, so two builds never share or delete
@@ -931,6 +1004,18 @@ def write_index(db_path, repos, notes):
                     "INSERT INTO items_fts (kind, key, name, body) VALUES ('repo', ?, ?, ?)",
                     (key, display, repo_body(record)),
                 )
+            if embedder is not None:
+                vectors = {}
+                for key in sorted(repos):
+                    try:
+                        vectors[key] = embedder.encode(repo_text(repos[key], key))
+                    except MeaningUnavailable:
+                        raise
+                write_vectors(conn, vectors, embedder.describe())
+            else:
+                conn.execute("INSERT OR REPLACE INTO meta (name, value) VALUES "
+                             "('embed_model', ''), ('embed_revision', ''), "
+                             "('embed_dim', '0'), ('embed_count', '0')")
             for note_id, note in enumerate(notes, start=1):
                 conn.execute("INSERT INTO notes VALUES (?, ?, ?, ?)", (note_id, note["source"], note["title"], note["text"]))
                 conn.execute(
@@ -995,7 +1080,22 @@ def run_build(settings, settings_dir):
     note_paths = [resolve_note_path(pattern, settings_dir) for pattern in settings["index.note_paths"]]
     build_from_notes(notes, note_paths, warnings)
 
-    write_index(settings["index.db_path"], repos, notes)
+    embedder = None
+    if settings["meaning.enabled"]:
+        # The vectors take a while and need a live service; if it is not there,
+        # the build still produces a word-searchable index and says so, rather
+        # than failing with nothing usable.
+        try:
+            warm = open_embedder(settings)
+            assert warm is not None
+            warm.encode("warm-up")
+            embedder = warm
+        except MeaningUnavailable as error:
+            warnings.append(f"meaning search is on but the service is unavailable ({error});"
+                            " this build has no vectors")
+            embedder = None
+
+    write_index(settings["index.db_path"], repos, notes, embedder=embedder)
 
     per_source = {source: sum(1 for record in repos.values() if source in record["sources"]) for source in SOURCE_ORDER}
     return {
@@ -1207,7 +1307,8 @@ def summarise_live(outcomes):
     return state, f"{tally}: {why}"
 
 
-def assemble(idea, repos, notes, labels, searched, live_state, live_detail=""):
+def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
+             meaning=None, phrases=None):
     """The four parts, every row linked to its source."""
     exists, dead, unchecked, ours = [], [], [], []
     for repo in repos:
@@ -1236,7 +1337,9 @@ def assemble(idea, repos, notes, labels, searched, live_state, live_detail=""):
                   "name": note.get("name", "")} for note in notes]
     return {
         "idea": idea,
-        "live": {"state": live_state, "detail": live_detail},
+        "live": {"state": live_state, "detail": live_detail,
+                 "phrases": list(phrases or [])},
+        "meaning": dict(meaning or {"state": "off", "detail": ""}),
         "parts": {
             "exists": exists,
             "dead": dead,
@@ -1287,12 +1390,12 @@ def merge_live(index_rows, live_rows, lookup=None):
 
 
 def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, sleeper=None,
-                   lookup=None, clock=None):
+                   lookup=None, clock=None, meaning=None, phrases=None, queries=None):
     """Search the index and, when the clock allows, GitHub; label every row."""
     sleeper = sleeper or time.sleep
     live_state, live_detail, live_rows = "ok", "", []
     window = busy_window(now)
-    queries = live_queries(idea)
+    queries = list(queries) if queries else live_queries(idea)
     if window is not None:
         if not wait:
             live_state = "skipped"
@@ -1315,7 +1418,8 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     merged = merge_live(index_rows, live_rows, lookup)
     labels = {row["full_name"]: labeller(row["full_name"], now) for row in merged}
     return assemble(idea, merged, note_rows, labels,
-                    {"index": len(index_rows), "live": len(live_rows)}, live_state, live_detail)
+                    {"index": len(index_rows), "live": len(live_rows)}, live_state, live_detail,
+                    meaning=meaning, phrases=queries)
 
 
 def render_json(answer):
@@ -1350,6 +1454,13 @@ def render_markdown(answer):
     lines.append("")
     gap = parts["gap"]
     lines.append("## Evidence for the gap")
+    meaning = answer.get("meaning") or {"state": "off", "detail": ""}
+    if meaning["state"] == "unavailable":
+        lines.append("- meaning search unavailable" + (f" ({meaning['detail']})" if meaning.get("detail") else ""))
+    elif meaning["state"] == "stale":
+        lines.append(f"- meaning search needs a rebuild: {meaning.get('detail', '')}")
+    else:
+        lines.append(f"- meaning search: {meaning['state']}")
     lines.append(f"- index rows searched: {gap['searched']['index']}")
     lines.append(f"- live search: {gap['live_search']}")
     if gap.get("detail"):
@@ -1435,24 +1546,58 @@ def parse_args(args):
     raise IndexToolError(f"unknown command {command!r}; run with --help")
 
 
-def idea_rows(db_path, query, limit):
-    """The index rows for an idea: repos with what they hold, and notes."""
+def meaning_rank(conn, query_vector, describe, limit):
+    """The repos whose stored vectors are nearest the idea, nearest first."""
+    meta = dict(conn.execute("SELECT name, value FROM meta").fetchall())
+    stored = (meta.get("embed_model", ""), meta.get("embed_revision", ""), meta.get("embed_dim", "0"))
+    wanted = (describe.get("model", ""), describe.get("revision", ""), str(len(query_vector)))
+    if stored[0] != wanted[0] or stored[1] != wanted[1] or stored[2] != wanted[2]:
+        raise MeaningStale(
+            f"the index holds vectors from {stored[0] or 'no model'} ({stored[1] or 'no revision'}, "
+            f"{stored[2]} dimensions) and the query came from {wanted[0]} ({wanted[1]}, "
+            f"{wanted[2]} dimensions); rebuild the index")
+    if stored[2] == "0":
+        return []
+    scored = []
+    for key, blob in conn.execute("SELECT key, vector FROM repo_vectors"):
+        scored.append((cosine(query_vector, unpack_vector(blob)), key))
+    scored.sort(key=lambda pair: (-pair[0], pair[1]))
+    return [key for score, key in scored[:limit] if score > 0]
+
+
+def idea_rows(db_path, query, limit, embedder=None):
+    """The index rows for an idea: word search, meaning search, fused.
+
+    The word search keeps its every-word rule - it is precise when the words are
+    right - and the meaning search reaches the repos whose words never matched.
+    Reciprocal-rank fusion puts a repo both halves agree on above one only a
+    single half found. Notes stay word-only: there are few of them, and a note
+    is a pointer, not a subject.
+    """
     if not os.path.exists(db_path):
         raise IndexToolError(f"no index at {db_path}; run the build command first")
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     try:
         hits = conn.execute(RANK_SQL, (fts_escape(query), limit)).fetchall()
-        repos, notes = [], []
+        word_repos, notes = [], []
         for kind, key, name, _snippet, _rank in hits:
             if kind == REPO_KIND:
-                row = conn.execute("SELECT * FROM repos WHERE full_name = ?", (key,)).fetchone()
-                if row is None:
-                    continue
-                repos.append({"full_name": row["full_name"], "description": row["description"],
-                              "sources": row["sources"], "stars": row["stars"]})
+                word_repos.append(key)
             else:
                 notes.append({"kind": kind, "key": key, "name": name})
+        keys = list(word_repos)
+        if embedder is not None:
+            query_vector = embedder.encode_query(query)
+            nearby = meaning_rank(conn, query_vector, embedder.describe(), max(limit, 100))
+            keys = fuse([word_repos, nearby], limit)
+        repos = []
+        for key in keys[:limit]:
+            row = conn.execute("SELECT * FROM repos WHERE full_name = ?", (key,)).fetchone()
+            if row is None:
+                continue
+            repos.append({"full_name": row["full_name"], "description": row["description"],
+                          "sources": row["sources"], "stars": row["stars"]})
         return repos, notes
     finally:
         conn.close()
@@ -1544,7 +1689,19 @@ def main(argv):
         print_build_summary(summary, db_path, time.monotonic() - started, settings)
         return 0
     if command == "idea-check":
+        meaning = {"state": "off", "detail": ""}
+        embedder = None
+        if settings["meaning.enabled"]:
+            embedder = open_embedder(settings)
+            meaning = {"state": "ok", "detail": "", "model": settings["meaning.model"]}
         try:
+            repos, notes = idea_rows(db_path, options["idea"], options["limit"], embedder)
+        except MeaningUnavailable as error:
+            meaning = {"state": "unavailable",
+                       "detail": f"meaning search unavailable: {error}"}
+            repos, notes = idea_rows(db_path, options["idea"], options["limit"])
+        except MeaningStale as error:
+            meaning = {"state": "stale", "detail": f"{error}; rebuild the index"}
             repos, notes = idea_rows(db_path, options["idea"], options["limit"])
         except IndexToolError as exc:
             print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
@@ -1566,7 +1723,8 @@ def main(argv):
         answer = run_idea_check(options["idea"], now, options["wait"], repos, notes, searcher,
                                 lambda name, at: label_one(name, at, token),
                                 lookup=lambda key: repo_row(db_path, key),
-                                clock=lambda: datetime.now(timezone.utc))
+                                clock=lambda: datetime.now(timezone.utc),
+                                meaning=meaning)
         print(render_json(answer) if options["json"] else render_markdown(answer))
         return 0
     try:
