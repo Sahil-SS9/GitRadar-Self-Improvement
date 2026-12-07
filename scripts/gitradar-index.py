@@ -1145,6 +1145,37 @@ def _fetch_repo(full_name, token):
     return payload
 
 
+def search_github(radar, query, per_page=10):
+    """One plain GitHub search for an idea: (items, outcome).
+
+    The radar's own github_search appends its discovery window (pushed since
+    last week, created in the last 90 days). What "already exists" means is the
+    opposite - most of it is older than that - so this asks the same API
+    without a date filter, at the radar's pace, and returns what happened with
+    the request rather than only its results.
+    """
+    token = radar.gh_auth_token()
+    if not token:
+        return [], {"state": "failed", "detail": "no GitHub token"}
+    params = urllib.parse.urlencode({"q": query, "sort": "stars", "order": "desc",
+                                     "per_page": per_page})
+    request = urllib.request.Request(f"https://api.github.com/search/repositories?{params}",
+                                     headers={"Accept": "application/vnd.github+json",
+                                              "User-Agent": "GitRadar/1.0"})
+    request.add_header("Authorization", f"Bearer {token}")
+    radar.wait_for_rate_limit()
+    try:
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            payload = json.loads(answer.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        return [], {"state": "failed", "detail": f"HTTP {error.code}: {error.reason}"}
+    except Exception as error:
+        return [], {"state": "failed", "detail": type(error).__name__}
+    if not isinstance(payload, dict):
+        return [], {"state": "failed", "detail": "the answer was not an object"}
+    return payload.get("items") or [], {"state": "ok", "detail": ""}
+
+
 def assemble(idea, repos, notes, labels, searched, live_state, live_detail=""):
     """The four parts, every row linked to its source."""
     exists, dead, ours = [], [], []
@@ -1196,9 +1227,15 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
         else:
             sleeper(max(1, int((window[1] - now).total_seconds())))
     if live_state == "ok":
+        outcomes = []
         for query in queries:
-            for found in searcher(query) or []:
-                live_rows.append(found)
+            rows, outcome = searcher(query)
+            outcomes.append(outcome)
+            live_rows.extend(rows or [])
+        if any(outcome["state"] != "ok" for outcome in outcomes):
+            live_state = "failed"
+            live_detail = "; ".join(f"{o['state']}: {o['detail']}" for o in outcomes
+                                    if o["state"] != "ok")
     known = {row["full_name"] for row in index_rows}
     merged = list(index_rows)
     for row in live_rows:
@@ -1422,17 +1459,18 @@ def main(argv):
             print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
             return 2
         now = datetime.now(timezone.utc)
-        token = radar.gh_auth_token() if hasattr(radar, "gh_auth_token") else ""
+        token = radar.gh_auth_token()
 
         def searcher(query):
-            found, _total = radar.github_search(query, sort="stars", per_page=10)
+            found, outcome = search_github(radar, query)
             rows = []
             for item in found or []:
                 name = item.get("full_name") or item.get("fullName") or ""
                 if name:
                     rows.append({"full_name": name, "description": item.get("description") or "",
-                                 "sources": "live search", "stars": item.get("stars")})
-            return rows
+                                 "sources": "live search",
+                                 "stars": item.get("stars")})
+            return rows, outcome
 
         answer = run_idea_check(options["idea"], now, options["wait"], repos, notes, searcher,
                                 lambda name: label_one(name, now, token))

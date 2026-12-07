@@ -1,0 +1,139 @@
+"""The live half of the idea check, driven end to end through ``main()``.
+
+Everything here runs the real command line, the real radar module and the real
+labeller; only ``urllib.request.urlopen`` is replaced by a fake GitHub that
+records every URL it is asked for and answers with invented bodies. No network,
+no token beyond an invented value in the environment.
+"""
+
+import io
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from contextlib import redirect_stderr, redirect_stdout
+from email.message import Message
+from unittest import mock
+
+from test_gitradar import ROOT, load_module
+
+INDEX = "scripts/gitradar-index.py"
+FRESH = "2026-12-01T00:00:00Z"
+
+
+class Answer(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return None
+
+
+class FakeGitHub:
+    """Records every URL; answers searches and one-repo lookups from fixtures."""
+
+    def __init__(self, search=(200, {"items": [], "total_count": 0}), repo=None):
+        self.search = search
+        self.repo = repo or (lambda url: (200, {"full_name": url.split("/repos/")[1],
+                                                "pushed_at": FRESH, "archived": False}))
+        self.urls = []
+
+    def search_urls(self):
+        return [u for u in self.urls if "/search/repositories" in u]
+
+    def queries(self):
+        return [urllib.parse.parse_qs(urllib.parse.urlsplit(u).query)["q"][0]
+                for u in self.search_urls()]
+
+    def __call__(self, request, timeout=None):
+        url = request.full_url if hasattr(request, "full_url") else request
+        self.urls.append(url)
+        status, body = self.search if "/search/repositories" in url else self.repo(url)
+        if status != 200:
+            headers = Message()
+            headers["x-ratelimit-remaining"] = "0" if status in (403, 429) else "10"
+            raise urllib.error.HTTPError(url, status, "fake", headers, io.BytesIO(b"{}"))
+        return Answer(json.dumps(body).encode())
+
+
+def item(full_name, description="memory", stars=10, **extra):
+    body = {"full_name": full_name, "description": description, "stargazers_count": stars}
+    body.update(extra)
+    return body
+
+
+class LiveCase(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="gitradar-idea-live-")
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.settings = os.path.join(self.folder, "settings.json")
+        with open(ROOT / "config" / "settings.example.json", encoding="utf-8") as handle:
+            settings = json.load(handle)
+        settings["paths"] = {"data_dir": os.path.join(self.folder, "data"),
+                             "output_dir": os.path.join(self.folder, "out")}
+        settings["index"]["db_path"] = os.path.join(self.folder, "index.sqlite")
+        with open(self.settings, "w", encoding="utf-8") as handle:
+            json.dump(settings, handle)
+        os.makedirs(os.path.join(self.folder, "data"), exist_ok=True)
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "invented-test-value"}):
+            self.module = load_module("live_probe", INDEX,
+                                      argv=["probe", "--settings", self.settings], testcase=self)
+        self.make_index([])
+
+    def make_index(self, repos):
+        conn = sqlite3.connect(os.path.join(self.folder, "index.sqlite"))
+        conn.executescript(self.module.SCHEMA)
+        for repo in repos:
+            key = repo["full_name"].lower()
+            conn.execute("INSERT INTO repos (full_name, display_name, description, topics, stars,"
+                         " sources) VALUES (?, ?, ?, ?, ?, ?)",
+                         (key, repo["full_name"], repo.get("description", ""), "",
+                          repo.get("stars"), repo.get("sources", "radar_lists")))
+            conn.execute("INSERT INTO items_fts (kind, key, name, body) VALUES ('repo', ?, ?, ?)",
+                         (key, key, repo.get("description", "")))
+        conn.commit()
+        conn.close()
+
+    def run_main(self, idea="local memory store", extra=(), github=None):
+        github = github or FakeGitHub()
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(urllib.request, "urlopen", github), \
+             mock.patch.object(sys, "argv", [str(ROOT / INDEX), "--settings", self.settings]), \
+             mock.patch.dict(os.environ, {"GITHUB_TOKEN": "invented-test-value"}), \
+             redirect_stdout(out), redirect_stderr(err):
+            code = self.module.main([str(ROOT / INDEX), "idea-check", idea,
+                                     "--json", "--settings", self.settings, *extra])
+        return code, out.getvalue(), err.getvalue(), github
+
+    def answer(self, idea="local memory store", extra=(), github=None):
+        code, out, err, github = self.run_main(idea, extra, github)
+        self.assertEqual(code, 0, err)
+        return json.loads(out), github
+
+
+class PlainSearchTests(LiveCase):
+    def test_the_live_search_asks_github_without_a_date_window(self):
+        answer, github = self.answer()
+        self.assertTrue(github.queries(), "no live search was made")
+        for query in github.queries():
+            self.assertNotIn("pushed:", query, query)
+            self.assertNotIn("created:", query, query)
+        self.assertEqual(github.queries(), ["local memory store"])
+
+    def test_an_old_repo_is_still_found_live(self):
+        github = FakeGitHub(search=(200, {"items": [item("acme/old-crate", created_at="2019-03-02T00:00:00Z")],
+                                          "total_count": 1}))
+        answer, _ = self.answer(github=github)
+        names = [row["full_name"] for row in answer["parts"]["exists"]]
+        self.assertEqual(names, ["acme/old-crate"])
+
+    def test_the_live_search_is_still_capped_at_five(self):
+        answer, github = self.answer(idea="one, two, three, four, five, six, seven")
+        self.assertEqual(len(github.queries()), 5)
+        self.assertEqual(github.queries()[0], "one")
