@@ -141,7 +141,7 @@ class BusyWindowTests(IdeaCheckCase):
         answer = self.module.run_idea_check(
             idea="t", now=NOW.replace(hour=5, minute=0), wait=False,
             index_rows=[], note_rows=[], searcher=lambda query: (calls.append(query) or [], {"state": "ok", "detail": ""}),
-            labeller=lambda name: self.label(name),
+            labeller=lambda name, at: self.label(name),
         )
         self.assertEqual(calls, [], "a live search was made inside the busy window")
         self.assertEqual(answer["live"]["state"], "skipped")
@@ -157,7 +157,7 @@ class BusyWindowTests(IdeaCheckCase):
         answer = self.module.run_idea_check(
             idea="t", now=NOW.replace(hour=5, minute=0), wait=True,
             index_rows=[], note_rows=[], searcher=lambda query: (calls.append(query) or [], {"state": "ok", "detail": ""}),
-            labeller=lambda name: self.label(name), sleeper=sleeper,
+            labeller=lambda name, at: self.label(name), sleeper=sleeper,
         )
         self.assertTrue(calls, "the live search was never made after waiting")
         self.assertEqual(len(waited), 1)
@@ -171,7 +171,7 @@ class LiveSearchCapTests(IdeaCheckCase):
         self.module.run_idea_check(
             idea="one, two, three, four, five, six, seven", now=NOW, wait=False,
             index_rows=[], note_rows=[], searcher=lambda query: (calls.append(query) or [], {"state": "ok", "detail": ""}),
-            labeller=lambda name: self.label(name),
+            labeller=lambda name, at: self.label(name),
         )
         self.assertEqual(len(calls), 5)
 
@@ -180,7 +180,7 @@ class LiveSearchCapTests(IdeaCheckCase):
         self.module.run_idea_check(
             idea="a local memory store", now=NOW, wait=False,
             index_rows=[], note_rows=[], searcher=lambda query: (calls.append(query) or [], {"state": "ok", "detail": ""}),
-            labeller=lambda name: self.label(name),
+            labeller=lambda name, at: self.label(name),
         )
         self.assertEqual(len(calls), 1)
 
@@ -190,7 +190,7 @@ class LiveSearchCapTests(IdeaCheckCase):
             index_rows=[self.repo("acme/x")], note_rows=[],
             searcher=lambda query: ([self.repo("acme/x"), self.repo("acme/y")],
                                     {"state": "ok", "detail": ""}),
-            labeller=lambda name: self.label(name),
+            labeller=lambda name, at: self.label(name),
         )
 
 

@@ -264,3 +264,26 @@ class MatchLiveToIndexTests(LiveCase):
         row = answer["parts"]["exists"][0]
         self.assertIn("library", row["sources"])
         self.assertIn("live search", row["sources"])
+
+
+class StarCountTests(LiveCase):
+    def test_a_live_row_carries_its_star_count(self):
+        github = FakeGitHub(search=(200, {"items": [item("acme/tool", stars=4321)], "total_count": 1}))
+        answer, _ = self.answer(github=github)
+        self.assertEqual(answer["parts"]["exists"][0]["stars"], 4321)
+
+
+class WaitClockTests(LiveCase):
+    def test_after_waiting_the_labels_use_the_time_after_the_wait(self):
+        from datetime import datetime, timezone
+        from test_idea_check import NOW
+        later = NOW.replace(hour=6, minute=50)
+        seen = []
+        self.module.run_idea_check(
+            idea="t", now=NOW.replace(hour=6, minute=20), wait=True,
+            index_rows=[{"full_name": "acme/x", "description": "", "sources": "", "stars": 1}], note_rows=[],
+            searcher=lambda query: ([], {"state": "ok", "detail": ""}),
+            labeller=lambda name, at: seen.append(at) or {"state": "active", "detail": ""},
+            sleeper=lambda seconds: None, clock=lambda: later,
+        )
+        self.assertEqual(seen, [later])

@@ -1283,7 +1283,7 @@ def merge_live(index_rows, live_rows, lookup=None):
 
 
 def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, sleeper=None,
-                   lookup=None):
+                   lookup=None, clock=None):
     """Search the index and, when the clock allows, GitHub; label every row."""
     sleeper = sleeper or time.sleep
     live_state, live_detail, live_rows = "ok", "", []
@@ -1295,7 +1295,12 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
             live_detail = (f"busy window {window[0].strftime('%H:%M')}-{window[1].strftime('%H:%M')} UTC;"
                            " no live search was made")
         else:
-            sleeper(max(1, int((window[1] - now).total_seconds())))
+            waited = max(1, int((window[1] - now).total_seconds()))
+            sleeper(waited)
+            # The labels must be judged at the time the search runs, not at the
+            # time the command was typed, or a repo pushed during the wait is
+            # measured against a clock that stopped.
+            now = clock() if clock else now + timedelta(seconds=waited)
     if live_state == "ok":
         outcomes = []
         for query in queries:
@@ -1304,7 +1309,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
             live_rows.extend(rows or [])
         live_state, live_detail = summarise_live(outcomes)
     merged = merge_live(index_rows, live_rows, lookup)
-    labels = {row["full_name"]: labeller(row["full_name"]) for row in merged}
+    labels = {row["full_name"]: labeller(row["full_name"], now) for row in merged}
     return assemble(idea, merged, note_rows, labels,
                     {"index": len(index_rows), "live": len(live_rows)}, live_state, live_detail)
 
@@ -1547,12 +1552,13 @@ def main(argv):
                 if name:
                     rows.append({"full_name": name, "description": item.get("description") or "",
                                  "sources": "live search",
-                                 "stars": item.get("stars")})
+                                 "stars": item.get("stargazers_count")})
             return rows, outcome
 
         answer = run_idea_check(options["idea"], now, options["wait"], repos, notes, searcher,
-                                lambda name: label_one(name, now, token),
-                                lookup=lambda key: repo_row(db_path, key))
+                                lambda name, at: label_one(name, at, token),
+                                lookup=lambda key: repo_row(db_path, key),
+                                clock=lambda: datetime.now(timezone.utc))
         print(render_json(answer) if options["json"] else render_markdown(answer))
         return 0
     try:
