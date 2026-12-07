@@ -612,7 +612,7 @@ def _in_window(record, window):
 
 # ── The check ─────────────────────────────────────────────────────────────
 
-def _fetch_one(source, phrase, window, token, per_phrase, spend):
+def _fetch_one(source, phrase, window, token, per_phrase, spend, throttle=None):
     """Fetch one phrase, trying again once when the answer never arrived.
 
     ``spend()`` reserves one request against the per-check and per-day budgets
@@ -621,6 +621,8 @@ def _fetch_one(source, phrase, window, token, per_phrase, spend):
     """
     attempts = 1
     while True:
+        if throttle is not None and source == SOURCE_ISSUES:
+            throttle()  # the radar's own 30-a-minute search limit, retries included
         try:
             records, unreadable, note = FETCHERS[source](phrase, window, token)
             state = STATE_PARTIAL if unreadable or note else STATE_OK
@@ -660,7 +662,7 @@ def _settle(info, good, bad, skipped):
         info["reason"] = REASON_SOME_SKIPPED
 
 
-def run_check(settings, phrases, now, conn, token):
+def run_check(settings, phrases, now, conn, token, throttle=None):
     """Search every enabled source for every phrase, inside the budgets."""
     summary = {"sources": {}, "skipped": [], "requests": 0, "window": {}}
     enabled = enabled_sources(settings)
@@ -691,7 +693,7 @@ def run_check(settings, phrases, now, conn, token):
                 summary["skipped"].append({"source": source, "phrase": phrase, "why": refused_by})
                 continue
             records, unreadable, state, reason, attempts = _fetch_one(
-                source, phrase, window, token, max(1, settings["per_phrase"]), spend
+                source, phrase, window, token, max(1, settings["per_phrase"]), spend, throttle
             )
             inside = [record for record in records if _in_window(record, window)]
             dropped = len(records) - len(inside)
@@ -837,7 +839,7 @@ def main(argv):
     token = radar.gh_auth_token() if hasattr(radar, "gh_auth_token") else os.environ.get("GITHUB_TOKEN", "")
     conn = open_store(settings["db_path"])
     try:
-        summary = run_check(settings, phrases, now, conn, token)
+        summary = run_check(settings, phrases, now, conn, token, getattr(radar, "wait_for_rate_limit", None))
     finally:
         conn.close()
     print_summary(summary)
