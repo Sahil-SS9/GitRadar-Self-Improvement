@@ -143,6 +143,23 @@ class RerankTests(RerankCase):
         self.assertIn("rerank unavailable", answer["rerank"]["detail"])
         self.assertTrue(answer["parts"]["exists"], "the answer lost its rows")
 
+    def test_the_rerank_reports_how_many_rows_it_actually_put_in_the_answer(self):
+        answer = self.run_main(FakeReranker(), rows=40)
+        shown = sum(len(answer["parts"][bucket]) for bucket in ("exists", "dead", "unchecked"))
+        self.assertEqual(answer["rerank"]["shown"], shown, answer["rerank"])
+        self.assertEqual(answer["rerank"]["shown"], 20, answer["rerank"])
+
+    def test_the_shown_order_is_the_rerank_order(self):
+        scores = {number: float(40 - number) for number in range(40)}
+        scores[35] = 99.0
+        reranker = FakeReranker(scores=scores)
+        answer = self.run_main(reranker, rows=40)
+        shown = [row["full_name"] for row in answer["parts"]["exists"]]
+        best = sorted(scores.items(), key=lambda item: -item[1])[:5]
+        expected = [f"acme/tool-{number:03d}" for number, _score in best]
+        self.assertEqual(shown[:5], expected, f"shown {shown[:5]} expected {expected}")
+        self.assertGreater(answer["rerank"]["top_score"], 90.0, answer["rerank"])
+
     def test_with_rerank_off_nothing_is_asked_of_it(self):
         settings = json.load(open(self.settings, encoding="utf-8"))
         settings["rerank"]["enabled"] = False

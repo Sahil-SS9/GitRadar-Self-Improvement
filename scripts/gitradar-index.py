@@ -1794,6 +1794,9 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
         # check that looks up fifty repos to show ten is both slower than the
         # bar and asking GitHub questions nobody reads.
         merged = merged[:limit]
+    if reranker is not None and rerank["state"] == "ok":
+        # What the reranker put in front of the reader, not what it was given.
+        rerank["shown"] = len(merged)
     labels, late = {}, 0
     for row in merged:
         if _elapsed(now, clock) >= ANSWER_SECONDS:
