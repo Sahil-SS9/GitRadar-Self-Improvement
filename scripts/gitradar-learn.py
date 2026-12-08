@@ -15,6 +15,7 @@ import importlib.util
 import json
 import math
 import os
+import random
 import re
 import sys
 from datetime import datetime, timedelta, timezone
@@ -38,6 +39,7 @@ WEIGHT_BOUND = 0.10         # no single weight may leave this
 TOTAL_BOUND = 0.25          # no repo's total adjustment may leave this
 SUPPORT = 5                 # training marks a feature needs before its weight may move off zero
 FIT_STEPS, FIT_RATE, FIT_SHRINK = 300, 0.5, 0.1   # fixed: same marks in, same weights out
+RESAMPLES, RESAMPLE_SEED = 1000, 20261207   # the report's interval: fixed, so it never changes between runs
 JOIN_DAYS = 30             # a mark joins a list shown no more than this long before it
 DAILY_CANDIDATES = 50       # the top lines of a saved daily list that count as shown
 IMPRESSION_DAYS = 180       # older impressions are dropped on the next write
@@ -304,6 +306,50 @@ def rerank(candidates, weights):
     return [row for _score, _pos, row in sorted(scored, key=lambda item: item[:2])]
 
 
+# ── The offline report: new ranking against old, on unseen marks only ──
+
+def evaluate(weights, test_marks):
+    """Score a set of weights on the marks given, which must be marks it was never tuned on.
+
+    Each mark's repo has a place in the list as it was shown and a place under
+    the weights, in the same recorded list. The gain is the change in reciprocal
+    place, signed so a useful repo moving up and a not-useful one moving down
+    are both positive.
+    """
+    gains = []
+    for mark in test_marks:
+        order = [row["repo"] for row in rerank(mark["list"]["candidates"], weights)]
+        change = 1.0 / (order.index(mark["repo"]) + 1) - 1.0 / (mark["position"] + 1)
+        gains.append(change if mark["label"] == 1 else -change)
+    mean = sum(gains) / len(gains) if gains else 0.0
+    low = high = 0.0
+    if gains:
+        picker = random.Random(RESAMPLE_SEED)
+        means = sorted(sum(picker.choice(gains) for _ in gains) / len(gains) for _ in range(RESAMPLES))
+        low, high = means[int(RESAMPLES * 0.025)], means[int(RESAMPLES * 0.975) - 1]
+    low, high, mean = (round(value, 6) + 0.0 for value in (low, high, mean))
+    verdict = "better" if low > 0 else "worse" if high < 0 else "cannot tell yet"
+    useful = sum(1 for mark in test_marks if mark["label"] == 1)
+    return {"n": len(gains), "useful": useful, "not_useful": len(gains) - useful,
+            "wins": sum(1 for g in gains if g > 1e-9), "losses": sum(1 for g in gains if g < -1e-9),
+            "ties": sum(1 for g in gains if abs(g) <= 1e-9), "mean_gain": mean,
+            "ci_low": low, "ci_high": high, "verdict": verdict}
+
+
+def report_lines(version):
+    report = version.get("report")
+    if not report:
+        return [f"v{version['id']} has no report."]
+    held = version["held_out"]
+    return [f"Report for v{version['id']} (offline, on unseen marks only)",
+            f"Held-back marks: {report['n']} ({report['useful']} useful, {report['not_useful']} not useful), "
+            f"first marked {held['from']} to {held['to']}",
+            f"Wins {report['wins']}, losses {report['losses']}, ties {report['ties']}",
+            f"Mean gain {report['mean_gain']:+.4f} (95% interval {report['ci_low']:+.4f} to {report['ci_high']:+.4f})",
+            f"Verdict: {report['verdict']}",
+            "Nothing was activated. The model can only learn from marks Sahil chose to mark."]
+
+
 # ── The marks bar ──────────────────────────────────────────────────────
 
 def split(joined):
@@ -452,6 +498,7 @@ def train_command(radar, now):
                    "trained_on": {"n": len(train), "from": train[0]["at"], "to": train[-1]["at"]},
                    "held_out": {"n": len(test), "from": test[0]["at"], "to": test[-1]["at"]},
                    "report": None}
+        version["report"] = evaluate(version["weights"], test)
         version["hash"] = version_hash(version)
         data["versions"].append(version)
         data["events"].append({"at": stamp(now), "action": "train", "from": None, "to": number})
@@ -508,7 +555,7 @@ def on_idea_check(radar, idea, answer, now):
     return None
 
 
-COMMANDS = ("status", "train", "versions", "activate", "rollback")
+COMMANDS = ("status", "train", "report", "versions", "activate", "rollback")
 
 
 def parse(argv):
@@ -548,6 +595,16 @@ def main(argv):
             version = train_command(radar, now)
             print(f"Trained v{version['id']} on the oldest {version['trained_on']['n']} marks and held back the newest "
                   f"{version['held_out']['n']}. It is not active: nothing changes until you run activate v{version['id']}.")
+            print("\n".join(report_lines(version)))
+        elif command == "report":
+            data = load_versions(radar)
+            if not data["versions"]:
+                raise LearnError("there is no version to report on yet; train one first")
+            target = [a for a in args[1:]]
+            number = parse_version(target[0], data) if target else (
+                data["active"] if data["active"] is not None else data["versions"][-1]["id"])
+            version = next(v for v in data["versions"] if v["id"] == number)
+            print(json.dumps(version["report"], indent=2, sort_keys=True) if as_json else "\n".join(report_lines(version)))
         elif command == "versions":
             data = load_versions(radar)
             for version in data["versions"]:
