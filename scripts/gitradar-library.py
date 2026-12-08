@@ -772,18 +772,23 @@ def _lost_lines(survivor_text, dropped_text):
     return [l.strip() for l in _lost_raw(survivor_text, dropped_text)]
 
 
-def _join_extra(survivor, dropped):
-    """Append each dropped page's extra lines under "## Merged from <page>". Returns (text, joined names)."""
+def _join_extra(survivor, dropped, removed):
+    """Append each dropped page's extra lines under "## Merged from <removed page>". Returns (text, headings).
+
+    A dropped page that is itself the surviving file (its text lost to a newer page) is labelled with the
+    removed page(s) of the group, never with its own name.
+    """
     joined = []
     for name, text in dropped:
+        label = name if name in removed else ", ".join(removed)
         extra, seen = [], set()
         for line in _lost_raw(survivor, text):
             if line.strip() not in seen:
                 seen.add(line.strip())
                 extra.append(line)
         if extra:
-            survivor = survivor.rstrip("\n") + f"\n\n## Merged from {name}\n\n" + "\n".join(extra) + "\n"
-            joined.append(name)
+            survivor = survivor.rstrip("\n") + f"\n\n## Merged from {label}\n\n" + "\n".join(extra) + "\n"
+            joined.append(label)
     return survivor, joined
 
 
@@ -892,7 +897,8 @@ def plan_merge(wiki_dir, now, limit=None, min_age_days=MIN_AGE_DAYS):
                 survivor = _set_field(survivor, field, _raw_field(fixed[donor], field))
         joined = []
         if reason is None:
-            survivor, joined = _join_extra(survivor, [(n, fixed[n]) for n in sorted(pages) if n != source])
+            survivor, joined = _join_extra(survivor, [(n, fixed[n]) for n in sorted(pages) if n != source],
+                                           [n for n in pages if n != canonical])
         if reason:
             review.append({"key": key, "pages": pages, "reason": reason})
             continue
@@ -965,6 +971,10 @@ def _merge_plan_check(plan, wiki_dir, originals):
         names = sorted(os.path.basename(p) for p in group["removed"])
         if _field_value(survivor, "merged_from") != "[" + ", ".join(names) + "]":
             bad(f"{group['survivor']} does not name the pages it came from")
+        own = os.path.basename(group["survivor"])
+        for label in re.findall(r"^## Merged from (.+)$", survivor, re.M):
+            if own in label.split(", ") or any(part not in names for part in label.split(", ")):
+                bad(f"{group['survivor']} has a heading that does not name a removed page: {label}")
         olds = [_text(originals[p]) for p in group["removed"] + [group["survivor"]]]
         olds = [repair_header(t) for t in olds]
         for old_text in olds:

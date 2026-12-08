@@ -169,10 +169,10 @@ class SurvivorCase(MergeBase):
         self.richer()
         plan = self.plan()
         self.assertEqual(plan["review"], [])
-        self.assertEqual(plan["groups"][0]["joined"], ["acme-widget.md"])
+        self.assertEqual(plan["groups"][0]["joined"], ["widget.md"])
         self.run_flow()
         text = self.read("repos/acme-widget.md")
-        self.assertIn("## Merged from acme-widget.md\n", text)
+        self.assertIn("## Merged from widget.md\n", text)
         for line in ("## Our notes", "- A hand-made note worth keeping", "- [[ai-memory]] related"):
             self.assertEqual(text.count(line), 1, line)
 
@@ -193,8 +193,9 @@ class SurvivorCase(MergeBase):
         self.run_flow()
         text = self.read("repos/acme-widget.md")
         self.assertEqual(text.count("- shared note"), 1)
-        self.assertIn("## Merged from acme-widget.md\n", text)
+        self.assertIn("## Merged from widget-old.md, widget.md\n", text)  # the canonical's own old text
         self.assertIn("## Merged from widget-old.md\n", text)
+        self.assertNotIn("## Merged from acme-widget.md", text)
         self.assertEqual(text.count("- only on old"), 1)
         self.assertEqual(text.count("- only on canonical"), 1)
 
@@ -205,6 +206,56 @@ class SurvivorCase(MergeBase):
         self.assertEqual(self.plan()["groups"][0]["joined"], [])
         self.run_flow()
         self.assertNotIn("## Merged from", self.read("repos/acme-widget.md"))
+
+    def headings(self, rel):
+        return re.findall(r"^## Merged from (.+)$", self.read(rel), re.M)
+
+    def test_the_heading_names_the_removed_page_when_the_survivor_is_the_older_canonical_page(self):
+        # widget.md is updated last (the source) and is removed; the canonical page holds the extras
+        self.richer()
+        plan = self.plan()
+        self.run_flow()
+        self.assertEqual(self.headings("repos/acme-widget.md"), ["widget.md"])
+        self.assertEqual(plan["groups"][0]["joined"], ["widget.md"])
+
+    def test_a_case_variant_group_never_has_a_self_named_heading(self):
+        self.make(**{"repos/zed-thing.md": repo_page("zed/thing", created="2026-06-01", updated="2026-06-01",
+                                                     extra="- only on the canonical"),
+                     "repos/Zed-Thing.md": repo_page("zed/thing", created="2026-07-01", updated="2026-08-01")})
+        self.run_flow()
+        self.assertEqual(self.headings("repos/zed-thing.md"), ["Zed-Thing.md"])
+
+    def test_a_short_name_group_names_the_short_page(self):
+        self.make(**{"repos/zed-thing.md": repo_page("zed/thing", created="2026-07-01", updated="2026-08-01"),
+                     "repos/thing.md": repo_page("zed/thing", created="2026-06-01", updated="2026-06-01",
+                                                 extra="- only on the short page")})
+        self.run_flow()
+        self.assertEqual(self.headings("repos/zed-thing.md"), ["thing.md"])
+
+    def test_no_heading_ever_names_its_own_page(self):
+        self.richer()
+        self.run_flow()
+        for heading in self.headings("repos/acme-widget.md"):
+            self.assertNotIn("acme-widget.md", heading.split(", "))
+
+    def test_the_check_refuses_a_heading_that_names_its_own_page(self):
+        self.richer()
+        plan = self.plan()
+        key = "repos/acme-widget.md"
+        bad_text = plan["_after"][key].replace(b"## Merged from widget.md", b"## Merged from acme-widget.md")
+        self.assertNotEqual(bad_text, plan["_after"][key])
+        changes = {e["path"]: (None if e["action"] == "delete" else plan["_after"][e["path"]]) for e in plan["entries"]}
+        changes[key] = bad_text
+        bad = self.lib.make_plan(self.wiki, ["merge"], changes, plan["skipped"], units=plan["units"],
+                                 groups=plan["groups"])
+        out = os.path.join(self.work, "selfnamed")
+        self.lib.write_plan(out, self.wiki, bad)
+        self.lib.approve_plan(out, "Reviewer", now=NOW)
+        before = snapshot(self.wiki)
+        with self.assertRaises(self.lib.LibraryToolError) as caught:
+            self.lib.apply_plan(out, self.wiki, self.backups, now=NOW)
+        self.assertEqual(caught.exception.reason, "validation_failed")
+        self.assertEqual(snapshot(self.wiki), before)
 
     def test_a_page_with_nothing_extra_gets_no_heading(self):
         self.make()
