@@ -12,6 +12,7 @@ no network code and no way to write a mark.
 
 import importlib.util
 import json
+import math
 import os
 import re
 import sys
@@ -32,10 +33,16 @@ IMPRESSION_LINES = 5000     # the most lines the impression file keeps
 TRAIN_SHARE = 0.7          # the oldest share of the usable marks tunes; the rest is held back to test
 MIN_EACH_CLASS = 25         # useful and not useful marks needed, each
 MIN_TEST_MARKS = 20         # marks the held-back slice must hold
+WEIGHT_BOUND = 0.10         # no single weight may leave this
+TOTAL_BOUND = 0.25          # no repo's total adjustment may leave this
+SUPPORT = 5                 # training marks a feature needs before its weight may move off zero
+FIT_STEPS, FIT_RATE, FIT_SHRINK = 300, 0.5, 0.1   # fixed: same marks in, same weights out
 JOIN_DAYS = 30             # a mark joins a list shown no more than this long before it
 DAILY_CANDIDATES = 50       # the top lines of a saved daily list that count as shown
 IMPRESSION_DAYS = 180       # older impressions are dropped on the next write
 KNOWN_SOURCES = ("library", "radar_lists", "radar_state", "catalog")
+FEATURES = tuple(sorted(["name_match", "stars:0", "stars:1-9", "stars:10-99", "stars:100-999", "stars:1000+",
+                         "source:other", *(f"source:{name}" for name in KNOWN_SOURCES)]))
 STAR_BUCKETS = ((1000, "stars:1000+"), (100, "stars:100-999"), (10, "stars:10-99"), (1, "stars:1-9"))
 
 
@@ -234,6 +241,66 @@ def join_marks(radar, settings, marks):
             continue
         joined.append(dict(mark, position=best[1], list=best[0]))
     return joined, lost
+
+
+# ── The trainer and the nudge ────────────────────────────────────────
+
+def _vector(names):
+    return [1.0 if feature in names else 0.0 for feature in FEATURES]
+
+
+def _centred(mark):
+    """The marked repo's features minus the mean of the list it was shown in."""
+    candidates = mark["list"]["candidates"]
+    rows = [_vector(set(c["f"])) for c in candidates]
+    own = next(c for c in candidates if c["repo"] == mark["repo"])
+    mean = [sum(column) / len(rows) for column in zip(*rows)]
+    return [a - b for a, b in zip(_vector(set(own["f"])), mean)], own["f"]
+
+
+def fit(rows):
+    """The raw fit: a plain logistic fit pulled towards zero, a fixed number of steps in a fixed order."""
+    weights = [0.0] * len(FEATURES)
+    for _ in range(FIT_STEPS):
+        gradient = [FIT_SHRINK * w for w in weights]
+        for x, _names, label in rows:
+            z = max(-30.0, min(30.0, sum(w * v for w, v in zip(weights, x))))
+            error = 1.0 / (1.0 + math.exp(-z)) - label
+            for index, value in enumerate(x):
+                gradient[index] += error * value / len(rows)
+        weights = [w - FIT_RATE * g for w, g in zip(weights, gradient)]
+    return weights
+
+
+def fit_rows(marks):
+    return [(*_centred(mark), mark["label"]) for mark in sorted(marks, key=lambda m: (m["at"], m["repo"]))]
+
+
+def train_weights(marks):
+    """Fit one weight per feature on the marks given, and nothing else.
+
+    The label is fitted on the marked repo's features measured against its own
+    list. A feature with fewer than SUPPORT marks behind it stays at zero.
+    Every weight is then held inside WEIGHT_BOUND.
+    """
+    rows = [(*_centred(mark), mark["label"]) for mark in sorted(marks, key=lambda m: (m["at"], m["repo"]))]
+    weights = fit(rows)
+    support = {feature: sum(1 for _x, names, _l in rows if feature in names) for feature in FEATURES}
+    return {feature: round(max(-WEIGHT_BOUND, min(WEIGHT_BOUND, w if support[feature] >= SUPPORT else 0.0)), 6) + 0.0
+            for feature, w in zip(FEATURES, weights)}
+
+
+def adjustment(row, weights):
+    """The nudge for one shown repo: its features' weights, summed, held inside TOTAL_BOUND."""
+    total = sum(weights.get(feature, 0.0) for feature in row["f"] if feature in FEATURES)
+    return max(-TOTAL_BOUND, min(TOTAL_BOUND, total))
+
+
+def rerank(candidates, weights):
+    """The same repos in the learned order: text relevance (by rank) plus the nudge; ties keep their place."""
+    count = max(len(candidates), 1)
+    scored = [(-((1.0 - row["pos"] / count) + adjustment(row, weights)), row["pos"], row) for row in candidates]
+    return [row for _score, _pos, row in sorted(scored, key=lambda item: item[:2])]
 
 
 # ── The marks bar ──────────────────────────────────────────────────────
