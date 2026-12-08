@@ -10,6 +10,7 @@ imported or inferred from pages, plugins, notes or stars, and this script has
 no network code and no way to write a mark.
 """
 
+import hashlib
 import importlib.util
 import json
 import math
@@ -355,8 +356,127 @@ def status_lines(report):
             f"Without a recorded list: {report['lost']}",
             f"Useful {report['useful']} / not useful {report['not_useful']}",
             f"Unseen test slice: {report['test']} marks (the newest {round((1 - TRAIN_SHARE) * 100)}%)",
+            f"Active version: {'none' if report.get('active') is None else 'v%d' % report['active']}",
             f"Ready to train: {'yes' if report['ready'] else 'no'}",
             *([report["message"]] if report["message"] else [])]
+
+
+# ── Versions: kept for good, activated only on request, undone in one step ──
+
+def versions_path(radar):
+    return os.path.join(learning_dir(radar), "versions.json")
+
+
+def version_hash(version):
+    """The hash of a version's content, which is everything except the hash itself."""
+    body = {key: value for key, value in version.items() if key != "hash"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def check_version(version):
+    """Refuse a version whose content was changed, or whose weights break the bounds."""
+    name = f"v{version.get('id')}"
+    if version.get("hash") != version_hash(version):
+        raise LearnError(f"{name} does not match its hash: it was edited, so it is refused")
+    if version.get("features") != list(FEATURES):
+        raise LearnError(f"{name} was trained on a different list of features and is refused")
+    weights = version.get("weights")
+    if not isinstance(weights, dict) or set(weights) != set(FEATURES):
+        raise LearnError(f"{name} has the wrong weights and is refused")
+    for feature, value in weights.items():
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or abs(value) > WEIGHT_BOUND:
+            raise LearnError(f"{name} breaks the weight bound (+-{WEIGHT_BOUND}) at {feature} and is refused")
+    return version
+
+
+def load_versions(radar):
+    """The versions file, every version checked. No file is an empty, inactive history."""
+    path = versions_path(radar)
+    if not os.path.exists(path):
+        return {"schema": 1, "versions": [], "active": None, "events": []}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        if not isinstance(data, dict) or not isinstance(data.get("versions"), list) \
+                or not isinstance(data.get("events"), list):
+            raise ValueError("wrong shape")
+    except (OSError, ValueError) as exc:
+        raise LearnError(f"cannot read {path} ({exc}); nothing was changed") from exc
+    for version in data["versions"]:
+        check_version(version)
+    if data.get("active") is not None and data["active"] not in [v.get("id") for v in data["versions"]]:
+        raise LearnError("versions.json names an active version that does not exist")
+    return data
+
+
+def save_versions(radar, data):
+    os.makedirs(learning_dir(radar), mode=0o700, exist_ok=True)
+    radar.atomic_write_json(versions_path(radar), data)
+
+
+def stamp(now):
+    return now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_version(word, data):
+    """'v2' or '2' to a version number that exists."""
+    text = str(word or "").lower().removeprefix("v")
+    number = int(text) if text.isdigit() else 0
+    if number not in [v["id"] for v in data["versions"]]:
+        raise LearnError(f"there is no version {word!r}; the versions are "
+                         f"{', '.join('v%d' % v['id'] for v in data['versions']) or 'none yet'}")
+    return number
+
+
+def active_weights(radar):
+    """(number, weights) of the active version, or (None, None). A damaged one raises LearnError."""
+    data = load_versions(radar)
+    if data["active"] is None:
+        return None, None
+    version = next(v for v in data["versions"] if v["id"] == data["active"])
+    return version["id"], version["weights"]
+
+
+def train_command(radar, now):
+    """Train a new version if the bar is met. Never activates it."""
+    real, joined, lost = gather(radar)
+    report = assess(real, joined, lost, radar.SETTINGS["learning.min_marks"])
+    with radar.StateLock():
+        data = load_versions(radar)
+        if not report["ready"]:
+            raise LearnError(report["message"])
+        train, test = split(joined)
+        number = max([v["id"] for v in data["versions"]], default=0) + 1
+        version = {"id": number, "created": stamp(now), "parent": number - 1 if number > 1 else None,
+                   "features": list(FEATURES), "weights": train_weights(train),
+                   "trained_on": {"n": len(train), "from": train[0]["at"], "to": train[-1]["at"]},
+                   "held_out": {"n": len(test), "from": test[0]["at"], "to": test[-1]["at"]},
+                   "report": None}
+        version["hash"] = version_hash(version)
+        data["versions"].append(version)
+        data["events"].append({"at": stamp(now), "action": "train", "from": None, "to": number})
+        save_versions(radar, data)
+    return version
+
+
+def move_pointer(radar, action, target, now):
+    """The one write that activates or rolls back: the pointer and an event, nothing else."""
+    with radar.StateLock():
+        data = load_versions(radar)
+        previous = data["active"]
+        if action == "rollback" and target is None:
+            moves = [e for e in data["events"] if e["action"] in ("activate", "rollback")]
+            if not moves:
+                raise LearnError("there is nothing to roll back to: no version was ever activated")
+            number = moves[-1]["from"]
+        elif target == "none":
+            number = None
+        else:
+            number = parse_version(target, data)
+        data["active"] = number
+        data["events"].append({"at": stamp(now), "action": action, "from": previous, "to": number})
+        save_versions(radar, data)
+    return number
 
 
 # ── The command line ───────────────────────────────────────────────────
@@ -388,7 +508,7 @@ def on_idea_check(radar, idea, answer, now):
     return None
 
 
-COMMANDS = ("status",)
+COMMANDS = ("status", "train", "versions", "activate", "rollback")
 
 
 def parse(argv):
@@ -406,6 +526,10 @@ def parse(argv):
     return args, settings, as_json
 
 
+def name_of(number):
+    return "the text ranking" if number is None else f"v{number}"
+
+
 def main(argv):
     args, settings_path, as_json = parse(argv)
     command = args[0] if args else ""
@@ -413,12 +537,36 @@ def main(argv):
         print(f"{SCRIPT_NAME}: unknown command {command!r}; the commands are {', '.join(COMMANDS)}", file=sys.stderr)
         return 2
     radar = load_radar(settings_path)
-    if command == "status":
-        real, joined, lost = gather(radar)
-        report = assess(real, joined, lost, radar.SETTINGS["learning.min_marks"])
-        print(json.dumps(report, indent=2, sort_keys=True) if as_json else "\n".join(status_lines(report)))
-        return 0
-    return 2
+    now = datetime.now(timezone.utc)
+    try:
+        if command == "status":
+            real, joined, lost = gather(radar)
+            report = assess(real, joined, lost, radar.SETTINGS["learning.min_marks"])
+            report["active"] = load_versions(radar)["active"]
+            print(json.dumps(report, indent=2, sort_keys=True) if as_json else "\n".join(status_lines(report)))
+        elif command == "train":
+            version = train_command(radar, now)
+            print(f"Trained v{version['id']} on the oldest {version['trained_on']['n']} marks and held back the newest "
+                  f"{version['held_out']['n']}. It is not active: nothing changes until you run activate v{version['id']}.")
+        elif command == "versions":
+            data = load_versions(radar)
+            for version in data["versions"]:
+                tag = "  (active)" if version["id"] == data["active"] else ""
+                print(f"v{version['id']}{tag}  trained {version['created']}  on {version['trained_on']['n']} marks, "
+                      f"held back {version['held_out']['n']}")
+            if not data["versions"]:
+                print("No versions yet.")
+        elif command in ("activate", "rollback"):
+            target = args[1] if len(args) > 1 else None
+            if command == "activate" and target is None:
+                raise LearnError("activate needs a version, for example: activate v2")
+            number = move_pointer(radar, command, target, now)
+            print(f"Now ranking with {name_of(number)}." if number is not None
+                  else "Now ranking with the text ranking, as before learning.")
+    except LearnError as exc:
+        print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
+        return 3
+    return 0
 
 
 if __name__ == "__main__":

@@ -128,11 +128,15 @@ def write_daily(folder, day, names, stars=10, daily=True, prefix="gitradar"):
 
 
 def write_impressions(learn_dir, entries):
+    """entries: (time, idea, repos) or (time, idea, repos, {repo: features})."""
     os.makedirs(learn_dir, exist_ok=True)
     with open(os.path.join(learn_dir, "impressions.jsonl"), "w", encoding="utf-8") as handle:
-        for at, idea, repos in entries:
+        for entry in entries:
+            at, idea, repos = entry[:3]
+            feats = entry[3] if len(entry) > 3 else {}
             handle.write(json.dumps({"v": 1, "kind": "idea-check", "at": iso(at), "idea": idea,
-                                     "candidates": [{"repo": r, "pos": i, "f": ["source:library", "stars:1-9"]}
+                                     "candidates": [{"repo": r, "pos": i,
+                                                     "f": feats.get(r, ["source:library", "stars:1-9"])}
                                                     for i, r in enumerate(repos)]}) + "\n")
 
 
@@ -147,18 +151,28 @@ def run_learn(settings, *args):
     return code, out.getvalue(), err.getvalue()
 
 
-def fill(case, useful, irrelevant, lost=0, start=NOON, gap=timedelta(hours=1)):
+def fill(case, useful, irrelevant, lost=0, start=NOON, gap=timedelta(hours=1), features=None):
     """Fixture marks and the list each was made from: one idea check per mark, `lost` marks with none.
 
+    Marks alternate useful / not useful so the oldest and newest marks hold both.
     Marks are spaced an hour apart so the bulk-write tripwire stays quiet.
+    `features(index, label)` names the features of the marked repo in its list.
     """
     fixture = case.marks()
     entries, at = [], start
-    labels = [("useful", i) for i in range(useful)] + [("irrelevant", i) for i in range(irrelevant)]
-    for state, number in labels:
+    queue = []
+    pools = {"useful": useful, "irrelevant": irrelevant}
+    counts = {"useful": 0, "irrelevant": 0}
+    while any(counts[k] < pools[k] for k in pools):
+        for state in ("useful", "irrelevant"):
+            if counts[state] < pools[state]:
+                queue.append((state, counts[state]))
+                counts[state] += 1
+    for index, (state, number) in enumerate(queue):
         repo = f"fix/{state}-{number}"
         fixture.add(repo, state, at + timedelta(minutes=30))
-        entries.append((at, f"idea {state} {number}", ["x/first", repo, "x/last"]))
+        mine = (features or (lambda i, label: ["source:library", "stars:1-9"]))(index, 1 if state == "useful" else 0)
+        entries.append((at, f"idea {state} {number}", ["x/first", repo, "x/last"], {repo: mine}))
         at += gap
     for number in range(lost):
         fixture.add(f"fix/lost-{number}", "useful", at + timedelta(minutes=30))
