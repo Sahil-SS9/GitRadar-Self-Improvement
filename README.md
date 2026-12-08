@@ -384,6 +384,17 @@ python3 scripts/gitradar-demand.py check --idea "a local memory store for agents
 
 One record per repo, keyed by the lower-cased owner/name: description, topics, stars, language, first and last seen, the sources that know it, and its library pages. Duplicate pages fold into one record listing every page. Each idea note is one record, searchable side by side. The index is built from local files only: no network calls and no model calls.
 
+## Learning From Marks
+
+Off by default and inert. `scripts/gitradar-learn.py` learns a small, bounded nudge to the idea check's order from your own marks, and nothing else.
+
+- **Real marks only.** A label is a mark you made yourself (`source` `idea-check`) as useful or not useful. Nothing is seeded, imported or inferred from pages, plugins, notes or stars, and the script has no import command, no network code and no way to write a mark.
+- **What a mark is tested against.** A mark says "useful", not "it came seventh", so each mark is joined to the most recent list that showed that repo before it, within 30 days: the idea checks recorded with `learning.record_impressions` (a private file beside the outcomes, mode 600, 180 days and 5000 lines at most, holding the idea text and the repos in order), or the daily radar lists already saved in the lists folder, where position is the line order in the file. A mark with no list to join is counted as unusable, not guessed.
+- **The bar.** `gitradar-learn.py status` shows the numbers and `train` refuses, saying what is short and "Nothing was changed.", until there are at least `learning.min_marks` usable marks (100 by default, never below 50), 25 useful and 25 not useful, 20 in the held-back slice, and no bulk write (10 or more marks within 10 seconds).
+- **Train and test apart.** `train` fits eleven weights on the oldest 70% of the marks, each held to +-0.10 (+-0.25 in total on one repo), a feature needing 5 marks behind it, and scores the result on the newest 30% it never saw: wins, losses, ties, the mean gain, a 95% interval and a verdict of better, worse or cannot tell yet. The same marks always give the same weights.
+- **Versions.** Each `train` adds a numbered version, never active by itself. `activate vN` and `rollback [vN|none]` only move a pointer; no version is edited, and a version whose hash or bounds do not hold is refused. `versions` lists them and `report [vN]` shows a stored report.
+- **The idea check.** With `learning.enabled` off, or on with no active version, output is byte for byte unchanged and the learning script is not even read. With a version active the exists list is reordered and says which version was applied; a damaged version leaves the text order and says why.
+
 ## Requirements
 
 - Python 3.11 or newer. The tests run on 3.11 and 3.14; older versions have not been tried
