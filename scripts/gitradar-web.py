@@ -18,7 +18,11 @@ import urllib.parse
 import urllib.request
 
 DEFAULT_TIMEOUT = 15.0
-TOOL = "slopsearx_search"
+# The engine is asked for directly. A "site:github.com" prefix makes SlopSearX's
+# github engine answer nothing at all (measured 08/12/2026: 0 results with the
+# prefix, 5 without), so the phrase goes as written and the engine does the work.
+TOOL = "slopsearx_search_targeted"
+ENGINE = "github"
 
 # github.com paths whose first segment is not an owner.
 NOT_AN_OWNER = frozenset("""
@@ -137,7 +141,8 @@ class WebSearch:
             self._open_session()
             with self._post({
                     "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                    "params": {"name": TOOL, "arguments": {"query": query, "limit": self.limit}}},
+                    "params": {"name": TOOL, "arguments": {"query": query, "engines": [ENGINE],
+                                                           "limit": self.limit}}},
                     {"Mcp-Session-Id": self.session} if self.session else None) as answer:
                 raw = answer.read().decode("utf-8", "replace")
         except WebUnavailable as error:
@@ -148,19 +153,46 @@ class WebSearch:
         if body.get("error"):
             return [], {"state": "failed", "detail": str(body["error"])[:160]}
         try:
-            text = body["result"]["content"][0]["text"]
-            results = json.loads(text).get("results", [])
-        except (KeyError, IndexError, TypeError, ValueError):
-            return [], {"state": "failed", "detail": "the answer was not the expected shape"}
-        rows, seen = [], set()
-        for result in results:
-            name = repo_from_url(result.get("url") or "")
-            if not name or name in seen:
-                continue
-            seen.add(name)
-            rows.append({"full_name": name, "description": (result.get("snippet") or "")[:200],
-                         "stars": None, "sources": "web search"})
+            rows = rows_from_answer(raw)
+        except WebUnavailable as error:
+            return [], {"state": "failed", "detail": str(error)}
         return rows, {"state": "ok", "detail": f"{len(rows)} repositories"}
+
+
+def rows_from_answer(raw):
+    """Repository rows out of one recorded MCP answer.
+
+    The text block holds JSON as a *string* - escaped quotes and \n inside it -
+    so it is parsed a second time rather than scraped. An answer with no result
+    content is an error: it says nothing about the search, and an empty list
+    would read as "the web has nothing".
+    """
+    body = WebSearch._payload(raw)
+    if body.get("error"):
+        raise WebUnavailable(str(body["error"])[:160])
+    try:
+        text = body["result"]["content"][0]["text"]
+    except (KeyError, IndexError, TypeError):
+        raise WebUnavailable("the answer had no content block")
+    try:
+        payload = json.loads(text)
+    except (TypeError, ValueError) as error:
+        raise WebUnavailable("the content block was not JSON") from error
+    results = payload.get("results")
+    if not isinstance(results, list):
+        raise WebUnavailable("the answer had no results list")
+    rows, seen = [], set()
+    for result in results:
+        if not isinstance(result, dict):
+            continue
+        name = repo_from_url(result.get("url") or "")
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        rows.append({"full_name": name,
+                     "description": (result.get("snippet") or "")[:200],
+                     "stars": None, "sources": "web search"})
+    return rows
 
 
 def token_from(settings, environ=None):

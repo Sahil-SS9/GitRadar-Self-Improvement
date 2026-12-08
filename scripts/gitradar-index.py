@@ -95,6 +95,7 @@ WEB = _load_web()
 WebSearch = WEB.WebSearch
 repo_from_url = WEB.repo_from_url
 web_token = WEB.token_from
+web_rows_from_answer = WEB.rows_from_answer
 WebUnavailable = WEB.WebUnavailable
 WebRefused = WEB.WebRefused
 
@@ -2136,7 +2137,7 @@ def main(argv):
                                 meaning=meaning, queries=queries, phrase_method=phrase_method,
                                 limit=options["limit"], reranker=reranker,
                                 candidates=settings["rerank.candidates"],
-                                web_searcher=(lambda query: web.search("site:github.com " + query))
+                                web_searcher=(lambda query: web.search(query))
                                 if web is not None else None,
                                 web_queries=queries, web_max=settings["web.max_searches"])
         print(render_json(answer) if options["json"] else render_markdown(answer))

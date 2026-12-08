@@ -134,12 +134,13 @@ class WebLaneTests(WebCase):
         self.assertEqual(names, ["acme/tool"])
         self.assertIn("web search", answer["parts"]["exists"][0]["sources"])
 
-    def test_each_phrase_is_searched_with_site_github(self):
+    def test_each_phrase_is_searched_as_written_on_the_github_engine(self):
         mcp = FakeMCP(results=[])
         self.run_main(mcp, idea="local files, semantic view")
         self.assertTrue(mcp.calls)
         for call in mcp.calls:
-            self.assertTrue(call["query"].startswith("site:github.com "), call["query"])
+            self.assertNotIn("site:", call["query"], call["query"])
+            self.assertEqual(call.get("engines"), ["github"], call)
         self.assertLessEqual(len(mcp.calls), 5)
 
     def test_the_session_header_is_sent_after_initialize(self):
