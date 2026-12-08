@@ -8,7 +8,7 @@ radar's real one, and never produced by any learning code.
 import json
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from test_idea_check_live import INDEX, LiveCase
 
@@ -45,6 +45,14 @@ class LearnCase(LiveCase):
     def shown(self, answer):
         return [row["full_name"] for row in answer["parts"]["exists"]]
 
+    def radar(self):
+        from unittest import mock
+        with mock.patch.object(sys, "argv", ["probe", "--settings", self.settings]):
+            return self.module.load_radar_module()
+
+    def marks(self):
+        return FixtureMarks(self.radar(), self.folder)
+
     @property
     def data_dir(self):
         return os.path.join(self.folder, "data")
@@ -52,3 +60,40 @@ class LearnCase(LiveCase):
     @property
     def learn_dir(self):
         return os.path.join(self.data_dir, "learning")
+
+
+def load_learn(testcase):
+    """The learning script, loaded the way the idea check loads it."""
+    import importlib.util
+    from test_gitradar import ROOT
+    spec = importlib.util.spec_from_file_location("gitradar_learn_under_test", ROOT / LEARN)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class FixtureMarks:
+    """Marks written straight into a temporary outcomes file, as the recorder would.
+
+    Never the real file: the path comes from the radar module a test case built
+    over its own temporary data folder, and a test fails if it is not inside it.
+    """
+
+    def __init__(self, radar, folder):
+        assert os.path.realpath(radar.OUTCOMES_FILE).startswith(os.path.realpath(folder)), radar.OUTCOMES_FILE
+        self.radar = radar
+        self.events = {}
+
+    def add(self, repo, state, at, source="idea-check", count=1):
+        key = f"{repo.lower()}|{state}"
+        self.events[key] = {"finding": repo.lower(), "state": state, "count": count,
+                            "first_at": at if isinstance(at, str) else iso(at),
+                            "last_at": at if isinstance(at, str) else iso(at),
+                            "source": source, "note": ""}
+        return self
+
+    def write(self):
+        os.makedirs(os.path.dirname(self.radar.OUTCOMES_FILE), exist_ok=True)
+        with open(self.radar.OUTCOMES_FILE, "w", encoding="utf-8") as handle:
+            json.dump({"schema": 1, "events": self.events}, handle)
+        return self
