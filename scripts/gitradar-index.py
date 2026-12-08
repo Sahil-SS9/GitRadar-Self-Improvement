@@ -38,6 +38,7 @@ import glob
 import hashlib
 import html
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -1526,7 +1527,7 @@ _last_search = [0.0]          # when the last search started; 0.0 means none yet
 
 
 def search_github(radar, query, per_page=LIVE_ROWS_PER_SEARCH, token=None,
-                  clock=None, sleep=None):
+                  clock=None, sleep=None, timeout=30):
     """One plain GitHub search for an idea: (rows, outcome).
 
     The radar's own github_search appends its discovery window (pushed since
@@ -1553,7 +1554,7 @@ def search_github(radar, query, per_page=LIVE_ROWS_PER_SEARCH, token=None,
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(request, timeout=30) as answer:
+        with urllib.request.urlopen(request, timeout=timeout) as answer:
             payload = json.loads(answer.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         if error.code in (403, 429):
@@ -1598,11 +1599,12 @@ class Search:
                 "detail": "no search token (set GITRADAR_GITHUB_TOKEN); anonymous search, "
                           f"10 calls a minute, {self.made} searches made"}
 
-    def __call__(self, query):
+    def __call__(self, query, timeout=None):
         if self.deadline is not None and self.clock() >= self.deadline():
             return [], {"state": "stopped", "detail": "the search window closed"}
         self.made += 1
-        return search_github(self.radar, query, per_page=self.per_page, token=self.token)
+        return search_github(self.radar, query, per_page=self.per_page, token=self.token,
+                             timeout=timeout or 30)
 
 
 def summarise_web(outcomes):
@@ -1783,19 +1785,32 @@ def merge_live(index_rows, live_rows, lookup=None):
 # Each phase also gets a share of its own: the clock deadlines alone starved the
 # searches on any answer where the phrase model was slow to answer first, and the
 # search phase is the one that finds things.
+# The clock, staged. Sixteen terms at the two seconds a search token buys is thirty-two
+# seconds of searching, so the window has to be wide enough to use them and every call
+# is given what is left of it as its timeout - a hanging call must not spend the minute
+# on its own. Meaning ranking and the twenty lookups follow, inside the deadline.
 ANSWER_SECONDS = 55.0
-SEARCH_SECONDS = 20.0
+SEARCH_SECONDS = 36.0
 WEB_SECONDS = 8.0
-SEARCH_DEADLINE = 40.0
-WEB_DEADLINE = 48.0
-LOOKUP_DEADLINE = 50.0
-RANK_DEADLINE = 48.0
+SEARCH_DEADLINE = 44.0
+WEB_DEADLINE = 44.0
+LOOKUP_DEADLINE = 52.0
+RANK_DEADLINE = 50.0
+LOOKUP_SECONDS = 2.0        # a lookup that cannot finish inside the deadline must not start
 
 # The measured ranking: what the idea means decides, what the searches agree on
 # breaks the near-ties. Equal weights would let a popular-but-irrelevant repo tie
 # with the right one and win on its vote position.
 MEANING_WEIGHT = 0.7
 VOTES_WEIGHT = 0.3
+
+
+def takes_timeout(callable_):
+    """Whether a searcher accepts a timeout: the built-in ones do, a test's may not."""
+    try:
+        return "timeout" in inspect.signature(callable_).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 def _scaled(values):
@@ -1840,6 +1855,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
             now = clock() if clock else now + timedelta(seconds=waited)
     if live_state == "ok":
         outcomes = []
+        can_time_out = takes_timeout(searcher)
         search_started = _elapsed(now, clock)
         for position, query in enumerate(queries, start=1):
             # A slow model or slow search must not eat the whole answer: search
@@ -1848,12 +1864,19 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                     or _elapsed(now, clock) > SEARCH_DEADLINE):
                 cut_short = len(queries) - position + 1
                 break
-            rows, outcome = searcher(query)
+            left = max(1.0, min(30.0, SEARCH_DEADLINE - _elapsed(now, clock)))
+            rows, outcome = (searcher(query, timeout=left) if can_time_out
+                             else searcher(query))
             outcomes.append(outcome)
             live_rows.extend(rows or [])
             live_lists.append([row["full_name"].lower() for row in rows or []])
         live_searches = len(outcomes)
         phases["searches"] = round(_elapsed(now, clock) - search_started, 1)
+        if not cut_short and (_elapsed(now, clock) - search_started > SEARCH_SECONDS
+                              or _elapsed(now, clock) > SEARCH_DEADLINE):
+            # The last call ran past the window: the terms it did not reach were
+            # cut short, whether or not the loop got to notice before trying them.
+            cut_short = 1
         live_state, live_detail = summarise_live(outcomes)
         if cut_short:
             live_detail = (live_detail + "; " if live_detail else "") + (
@@ -1870,13 +1893,16 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     web = None
     if web_searcher is not None:
         web_outcomes, web_rows, web_searches, web_cut = [], [], 0, False
+        web_time_out = takes_timeout(web_searcher)
         web_started = _elapsed(now, clock)
         for query in (web_queries or queries)[:web_max]:
             if (_elapsed(now, clock) - web_started > WEB_SECONDS
                     or _elapsed(now, clock) > WEB_DEADLINE):
                 web_cut = True
                 break
-            rows, outcome = web_searcher(query)
+            left = max(1.0, min(WEB_SECONDS, WEB_DEADLINE - _elapsed(now, clock)))
+            rows, outcome = (web_searcher(query, timeout=left) if web_time_out
+                             else web_searcher(query))
             web_outcomes.append(outcome)
             web_rows.extend(rows or [])
             web_searches += 1
@@ -1956,7 +1982,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     lookups_started = _elapsed(now, clock)
     labels, late = {}, 0
     for row in merged:
-        if _elapsed(now, clock) >= LOOKUP_DEADLINE:
+        if _elapsed(now, clock) >= LOOKUP_DEADLINE - LOOKUP_SECONDS:
             # No time left: say so, rather than guess or spend more.
             labels[row["full_name"]] = {"state": "unchecked",
                                         "detail": "no time left to check this one"}

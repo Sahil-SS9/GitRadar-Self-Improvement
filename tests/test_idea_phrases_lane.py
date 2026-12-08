@@ -75,7 +75,7 @@ class PhrasesCase(unittest.TestCase):
         self.seed(rows, embedder)
         searched = []
 
-        def searcher(radar, query, per_page=10, token=None):
+        def searcher(radar, query, per_page=10, token=None, timeout=None):
             searched.append(query)
             return [], {"state": "ok", "detail": ""}
 

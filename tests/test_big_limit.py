@@ -64,7 +64,7 @@ class BigLimitTests(unittest.TestCase):
         conn.commit()
         conn.close()
 
-        def searcher(radar, query, per_page=30, token=None):
+        def searcher(radar, query, per_page=30, token=None, timeout=None):
             return [item("acme/live-one")], {"state": "ok", "detail": ""}
 
         def labeller(name, at, token=None):

@@ -104,9 +104,9 @@ class BudgetCase(unittest.TestCase):
             clock.burn(chat_seconds)
             raise OSError("slow model")
 
-        def searcher(radar, query, per_page=10, token=None):
+        def searcher(radar, query, per_page=10, token=None, timeout=None):
             searches.append(query)
-            clock.burn(search_seconds)
+            clock.burn(min(search_seconds, timeout or search_seconds))
             return ([], {"state": "ok", "detail": ""})
 
         def labeller(name, at, token=None):
@@ -137,6 +137,47 @@ class BudgetCase(unittest.TestCase):
         code, answer, searches, lookups = self.run_main(search_seconds=8.0, lookup_seconds=5.0)
         self.assertEqual(answer["live"]["state"], "partial")
         self.assertIn("time budget", answer["live"]["detail"])
+
+    def test_sixteen_terms_are_all_searched_inside_the_answer(self):
+        """Ten keywords and six phrases at two seconds a call still fit the window."""
+        clock = Clock(datetime(2026, 12, 8, 1, 0, tzinfo=timezone.utc))
+        rows = [{"full_name": f"acme/tool-{number:02d}", "state": "active", "detail": "",
+                 "description": "a filesystem for local notes", "stars": 1, "sources": "catalog"}
+                for number in range(20)]
+        terms = [f"term {number}" for number in range(16)]
+        seen = []
+
+        def searcher(query, timeout=None):
+            seen.append(query)
+            clock.burn(2.0)                     # the pace a search token buys
+            return [], {"state": "ok", "detail": ""}
+
+        def labeller(name, at, token=None):
+            clock.burn(0.3)
+            return {"state": "active", "detail": "", "description": "", "stars": 1,
+                    "sources": "catalog"}
+
+        answer = self.module.run_idea_check(
+            "filesystem local notes memory recall", clock.now(), False, rows, [], searcher,
+            labeller, clock=clock.now, queries=terms, limit=20)
+        self.assertEqual(len(seen), 16, answer["budget"])
+        self.assertLessEqual(answer["budget"]["elapsed"], 55, answer["budget"])
+
+    def test_a_search_is_given_what_is_left_of_its_window_as_its_timeout(self):
+        clock = Clock(datetime(2026, 12, 8, 1, 0, tzinfo=timezone.utc))
+        seen = []
+
+        def searcher(query, timeout=None):
+            seen.append(timeout)
+            clock.burn(min(8.0, timeout or 8.0))
+            return [], {"state": "ok", "detail": ""}
+
+        self.module.run_idea_check("filesystem local notes", clock.now(), False, [], [], searcher,
+                                   lambda name, at, token=None: {"state": "active", "detail": ""},
+                                   clock=clock.now, queries=[f"term {n}" for n in range(16)],
+                                   limit=20)
+        self.assertTrue(all(given is not None for given in seen), seen)
+        self.assertLessEqual(max(seen), 30.0)
 
     def test_rows_that_run_out_of_time_are_not_checked_rather_than_invented(self):
         code, answer, searches, lookups = self.run_main(search_seconds=8.0, lookup_seconds=5.0, rows=30)
@@ -180,15 +221,15 @@ class WorstCaseDirectTests(unittest.TestCase):
                  "description": "a filesystem for local notes", "stars": 1, "sources": "catalog"}
                 for number in range(20)]
 
-        def searcher(query):
-            clock.burn(8.0)
+        def searcher(query, timeout=None):
+            clock.burn(min(8.0, timeout or 8.0))
             return [], {"state": "ok", "detail": ""}
 
-        def web_searcher(query):
-            clock.burn(28.0)          # a web call that hangs to its timeout and beyond
+        def web_searcher(query, timeout=None):
+            clock.burn(min(28.0, timeout or 28.0))   # a call that hangs to its timeout
             return [], {"state": "ok", "detail": ""}
 
-        def labeller(name, at):
+        def labeller(name, at, token=None):
             clock.burn(5.0)
             return {"state": "active", "detail": "", "description": "", "stars": 1, "sources": "catalog"}
 

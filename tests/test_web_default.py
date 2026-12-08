@@ -48,7 +48,7 @@ class WebDefaultTests(unittest.TestCase):
     def test_an_answer_on_the_default_settings_never_calls_it(self):
         called = []
 
-        def searcher(radar, query, per_page=100, token=None):
+        def searcher(radar, query, per_page=100, token=None, timeout=None):
             return [], {"state": "ok", "detail": ""}
 
         def web(*args, **kwargs):

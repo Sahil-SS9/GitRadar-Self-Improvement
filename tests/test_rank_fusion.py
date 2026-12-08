@@ -79,7 +79,7 @@ class RankCase(unittest.TestCase):
     def run_main(self, idea, live, embedder=None, limit=20):
         seen = []
 
-        def searcher(radar, query, per_page=100, token=None):
+        def searcher(radar, query, per_page=100, token=None, timeout=None):
             rows = live.get(query, [])
             seen.append(query)
             return rows, {"state": "ok", "detail": ""}

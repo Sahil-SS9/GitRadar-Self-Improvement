@@ -79,7 +79,7 @@ class MeaningCase(unittest.TestCase):
         embedder = embedder or self.embedder
         out, err = io.StringIO(), io.StringIO()
 
-        def no_live(radar, query, per_page=100, token=None):
+        def no_live(radar, query, per_page=100, token=None, timeout=None):
             return [], {"state": "ok", "detail": ""}
 
         with mock.patch.object(self.module, "open_embedder", return_value=embedder), \

@@ -81,7 +81,7 @@ class WebSearch:
         self.opener = opener or urllib.request.urlopen
         self.session = ""
 
-    def _post(self, body, extra=None):
+    def _post(self, body, extra=None, timeout=None):
         """The open answer, or a typed refusal; the caller reads what it needs."""
         request = urllib.request.Request(self.url, data=json.dumps(body).encode(), method="POST")
         request.add_header("Content-Type", "application/json")
@@ -91,7 +91,7 @@ class WebSearch:
         for name, value in (extra or {}).items():
             request.add_header(name, value)
         try:
-            return self.opener(request, timeout=self.timeout)
+            return self.opener(request, timeout=timeout or self.timeout)
         except urllib.error.HTTPError as error:
             if error.code in (401, 403, 429):
                 raise WebRefused(f"HTTP {error.code}") from error
@@ -116,11 +116,12 @@ class WebSearch:
                 continue
         return {}
 
-    def _open_session(self):
+    def _open_session(self, timeout=None):
         with self._post({
                 "jsonrpc": "2.0", "id": 1, "method": "initialize",
                 "params": {"protocolVersion": "2025-06-18", "capabilities": {},
-                           "clientInfo": {"name": "gitradar", "version": "1"}}}) as answer:
+                           "clientInfo": {"name": "gitradar", "version": "1"}}},
+                timeout=timeout) as answer:
             # The one header this program reads: the session id the server hands
             # out, needed to address the same session on the next request.
             lowered = {name.lower(): value for name, value in dict(answer.headers).items()}
@@ -130,20 +131,25 @@ class WebSearch:
             raise WebUnavailable(f"initialize answered without a result: {str(body)[:120]}")
         if self.session:
             with self._post({"jsonrpc": "2.0", "method": "notifications/initialized"},
-                            {"Mcp-Session-Id": self.session}):
+                            {"Mcp-Session-Id": self.session}, timeout=timeout):
                 pass
 
-    def search(self, query):
-        """(rows, outcome) for one query; never an empty list dressed as success."""
+    def search(self, query, timeout=None):
+        """(rows, outcome) for one query; never an empty list dressed as success.
+
+        ``timeout`` is what is left of the answer's clock, so a call that would
+        overrun it is cut at the window rather than after it.
+        """
         if not self.token:
             return [], {"state": "unavailable", "detail": "no token in the environment"}
         try:
-            self._open_session()
+            self._open_session(timeout)
             with self._post({
                     "jsonrpc": "2.0", "id": 2, "method": "tools/call",
                     "params": {"name": TOOL, "arguments": {"query": query, "engines": [ENGINE],
                                                            "limit": self.limit}}},
-                    {"Mcp-Session-Id": self.session} if self.session else None) as answer:
+                    {"Mcp-Session-Id": self.session} if self.session else None,
+                    timeout=timeout) as answer:
                 raw = answer.read().decode("utf-8", "replace")
         except WebUnavailable as error:
             return [], {"state": "unavailable", "detail": str(error)}

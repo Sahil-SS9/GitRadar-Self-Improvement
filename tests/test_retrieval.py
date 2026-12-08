@@ -70,7 +70,7 @@ class RetrievalCase(unittest.TestCase):
         self.seed(index_rows)
         calls = []
 
-        def searcher(radar, query, per_page=30, token=None):
+        def searcher(radar, query, per_page=30, token=None, timeout=None):
             calls.append((query, per_page))
             return rows.get(query, []), {"state": "ok", "detail": ""}
 
