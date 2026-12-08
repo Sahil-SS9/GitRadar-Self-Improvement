@@ -689,7 +689,7 @@ LINK = re.compile(r"\[\[([^\]\|#\n]+?)([|#][^\]\n]*)?\]\]")
 TOTAL = re.compile(r"(Total repository briefs:[ \t]*)[\d,]+")
 INDEX_FILES = ("repos/index.md", "_meta/repo-index.md")
 _LABEL = re.compile(r"^\*\*[^*\n]{1,40}:?\*\*:?")
-_HEAD = re.compile(r"^#{1,3} ")
+_HEAD = re.compile(r"^(# |## (Summary|Why it matters|Classification rationale|Links|Description)$)")
 _TEMPLATE = re.compile(r"^(Why it matters|Classification|Description|Source|Score|Upstream|Index)\b"
                        r"|^- (Upstream|Index):|^\(Description truncated|^\*\*(ADOPT|EXTRACT|INSPIRATION|FORK/PRODUCT|PLUGIN/SKILL)")
 
@@ -751,7 +751,7 @@ def _generated(lines):
             out.add(s)
             prev_generated = True
             continue
-        if prev_generated and not s.startswith(("- ", "[[")):
+        if prev_generated and not s.startswith(("- ", "[[", "#")):
             out.add(s)  # the one value line after a generated label or heading
         elif not seen_prose and not s.startswith(("- ", "[[")):
             out.add(s)  # the description paragraph: a field, kept as the newest version
@@ -760,11 +760,31 @@ def _generated(lines):
     return out
 
 
-def _lost_lines(survivor_text, dropped_text):
+def _lost_raw(survivor_text, dropped_text):
+    """The dropped page's own lines (as written) that the survivor lacks and no template writes."""
     have = {l.strip() for l in _body_lines(survivor_text) if l.strip()}
     skip = _generated(_body_lines(dropped_text))
-    return [l.strip() for l in _body_lines(dropped_text)
+    return [l.rstrip() for l in _body_lines(dropped_text)
             if l.strip() and l.strip() not in have and l.strip() not in skip]
+
+
+def _lost_lines(survivor_text, dropped_text):
+    return [l.strip() for l in _lost_raw(survivor_text, dropped_text)]
+
+
+def _join_extra(survivor, dropped):
+    """Append each dropped page's extra lines under "## Merged from <page>". Returns (text, joined names)."""
+    joined = []
+    for name, text in dropped:
+        extra, seen = [], set()
+        for line in _lost_raw(survivor, text):
+            if line.strip() not in seen:
+                seen.add(line.strip())
+                extra.append(line)
+        if extra:
+            survivor = survivor.rstrip("\n") + f"\n\n## Merged from {name}\n\n" + "\n".join(extra) + "\n"
+            joined.append(name)
+    return survivor, joined
 
 
 def _stem(path):
@@ -870,10 +890,9 @@ def plan_merge(wiki_dir, now, limit=None, min_age_days=MIN_AGE_DAYS):
             if values and _field_value(survivor, field) in DEFAULTS[field]:
                 donor = next(n for n in pages if _field_value(fixed[n], field) in values)
                 survivor = _set_field(survivor, field, _raw_field(fixed[donor], field))
+        joined = []
         if reason is None:
-            dropped = [n for n in pages if n != source]
-            if any(_lost_lines(fixed[source], fixed[n]) for n in dropped):
-                reason = "body_content"
+            survivor, joined = _join_extra(survivor, [(n, fixed[n]) for n in sorted(pages) if n != source])
         if reason:
             review.append({"key": key, "pages": pages, "reason": reason})
             continue
@@ -882,7 +901,7 @@ def plan_merge(wiki_dir, now, limit=None, min_age_days=MIN_AGE_DAYS):
                               if any(days) else _raw_field(survivor, "created") or "created: ")
         survivor = _set_field(survivor, "merged_from", f"merged_from: [{', '.join(removed)}]")
         plans[key] = {"key": key, "survivor": f"repos/{canonical}", "source": f"repos/{source}",
-                      "removed": [f"repos/{n}" for n in removed], "text": survivor}
+                      "removed": [f"repos/{n}" for n in removed], "joined": joined, "text": survivor}
     keys = sorted(plans)
     # A removed stem that some page staying in the library also answers to would change what its links mean.
     while True:
@@ -922,7 +941,7 @@ def plan_merge(wiki_dir, now, limit=None, min_age_days=MIN_AGE_DAYS):
                 changes[path] = _bytes(new) if isinstance(new, str) else new
     changes = {p: (_bytes(v) if isinstance(v, str) else v) for p, v in changes.items()}
     groups = [{"key": k, "survivor": plans[k]["survivor"], "removed": sorted(plans[k]["removed"]),
-               "source": plans[k]["source"]} for k in keys]
+               "source": plans[k]["source"], "joined": plans[k]["joined"]} for k in keys]
     plan = make_plan(wiki_dir, ["merge"], changes, skipped, units=len(keys), groups=groups)
     plan["review"] = sorted(review, key=lambda r: (r["reason"], r["key"]))
     plan["stats"] = {"groups": len(keys), "removed": len(removed_paths), "links_rewritten": links}
@@ -937,6 +956,7 @@ def _merge_plan_check(plan, wiki_dir, originals):
         raise LibraryToolError(message, "validation_failed")
 
     removed_stems = {}
+    link_map = {_stem(p).lower(): _stem(g["survivor"]) for g in plan.get("groups", []) for p in g["removed"]}
     for group in plan.get("groups", []):
         survivor = _text(_read_bytes(os.path.join(wiki_dir, group["survivor"])))
         fields, closed = index.front_matter(survivor)
@@ -947,6 +967,10 @@ def _merge_plan_check(plan, wiki_dir, originals):
             bad(f"{group['survivor']} does not name the pages it came from")
         olds = [_text(originals[p]) for p in group["removed"] + [group["survivor"]]]
         olds = [repair_header(t) for t in olds]
+        for old_text in olds:
+            for line in _lost_raw(survivor, old_text):
+                if _rewrite_links(line, link_map)[0].strip() not in {l.strip() for l in _body_lines(survivor)}:
+                    bad(f"{group['survivor']} lost this line from a merged page: {line.strip()[:80]}")
         created = [_field_value(t, "created") for t in olds if _field_value(t, "created")]
         if created and fields.get("created", "") != min(created):
             bad(f"{group['survivor']} did not keep the earliest created date")

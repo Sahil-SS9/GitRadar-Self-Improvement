@@ -159,11 +159,82 @@ class SurvivorCase(MergeBase):
         self.assertTrue(self.exists("repos/Zed-Thing.md"))
         self.assertFalse(self.exists("repos/thing.md"))
 
-    def test_a_dropped_page_with_content_the_survivor_lacks_goes_to_review(self):
-        self.make(**{"repos/acme-widget.md": repo_page("acme/widget", created="2026-08-10", updated="2026-08-10",
-                                                       extra="## What it is\n- A hand-made note worth keeping")})
+    def richer(self, **kw):
+        # the canonical page is older and carries a hand-made section; the later page is the source
+        self.make(**{"repos/acme-widget.md": repo_page(
+            "acme/widget", created="2026-08-10", updated="2026-08-10",
+            extra="## What it is\n- A hand-made note worth keeping\n- [[ai-memory]] related", **kw)})
+
+    def test_a_dropped_page_with_extra_body_text_is_joined_not_sent_to_review(self):
+        self.richer()
         plan = self.plan()
-        self.assertEqual(self.review_reasons(plan), [("acme/widget", "body_content")])
+        self.assertEqual(plan["review"], [])
+        self.assertEqual(plan["groups"][0]["joined"], ["acme-widget.md"])
+        self.run_flow()
+        text = self.read("repos/acme-widget.md")
+        self.assertIn("## Merged from acme-widget.md\n", text)
+        for line in ("## What it is", "- A hand-made note worth keeping", "- [[ai-memory]] related"):
+            self.assertEqual(text.count(line), 1, line)
+
+    def test_the_joined_lines_come_after_the_survivors_own_body_in_their_old_order(self):
+        self.richer()
+        self.run_flow()
+        text = self.read("repos/acme-widget.md")
+        self.assertLess(text.index("**Why it matters:**"), text.index("## Merged from"))
+        self.assertLess(text.index("- A hand-made note"), text.index("- [[ai-memory]] related"))
+
+    def test_two_dropped_pages_each_get_their_own_heading_and_a_shared_line_is_kept_once(self):
+        self.make(**{
+            "repos/acme-widget.md": repo_page("acme/widget", created="2026-08-10", updated="2026-08-10",
+                                              extra="- shared note\n- only on canonical"),
+            "repos/widget-old.md": repo_page("acme/widget", created="2026-07-02", updated="2026-07-02",
+                                             extra="- shared note\n- only on old"),
+        })
+        self.run_flow()
+        text = self.read("repos/acme-widget.md")
+        self.assertEqual(text.count("- shared note"), 1)
+        self.assertIn("## Merged from acme-widget.md\n", text)
+        self.assertIn("## Merged from widget-old.md\n", text)
+        self.assertEqual(text.count("- only on old"), 1)
+        self.assertEqual(text.count("- only on canonical"), 1)
+
+    def test_a_page_with_nothing_extra_gets_no_heading(self):
+        self.make()
+        self.run_flow()
+        self.assertNotIn("## Merged from", self.read("repos/acme-widget.md"))
+
+    def test_joined_links_to_removed_pages_are_rewritten_too(self):
+        self.make(**{"repos/acme-widget.md": repo_page("acme/widget", created="2026-08-10", updated="2026-08-10",
+                                                       extra="- see [[widget]] for more")})
+        self.run_flow()
+        self.assertIn("- see [[acme-widget]] for more", self.read("repos/acme-widget.md"))
+
+    def test_after_joining_a_second_plan_is_empty_and_undo_restores_everything(self):
+        self.richer()
+        before = snapshot(self.wiki)
+        plan, _ = self.run_flow()
+        again = self.plan()
+        self.assertEqual((again["entries"], again["review"]), ([], []))
+        self.lib.undo_plan(plan["plan_id"], self.wiki, self.backups, now=NOW, dry_run=False)
+        self.assertEqual(snapshot(self.wiki), before)
+
+    def test_the_check_catches_a_join_that_dropped_a_line(self):
+        self.richer()
+        plan = self.plan()
+        key = "repos/acme-widget.md"
+        cut = plan["_after"][key].replace(b"- A hand-made note worth keeping\n", b"")
+        changes = {e["path"]: (None if e["action"] == "delete" else plan["_after"][e["path"]]) for e in plan["entries"]}
+        changes[key] = cut
+        bad = self.lib.make_plan(self.wiki, ["merge"], changes, plan["skipped"], units=plan["units"],
+                                 groups=plan["groups"])
+        out = os.path.join(self.work, "cut")
+        self.lib.write_plan(out, self.wiki, bad)
+        self.lib.approve_plan(out, "Reviewer", now=NOW)
+        before = snapshot(self.wiki)
+        with self.assertRaises(self.lib.LibraryToolError) as caught:
+            self.lib.apply_plan(out, self.wiki, self.backups, now=NOW)
+        self.assertEqual(caught.exception.reason, "validation_failed")
+        self.assertEqual(snapshot(self.wiki), before)
 
     def test_a_different_description_alone_does_not_block_the_merge(self):
         self.make(**{"repos/acme-widget.md": repo_page("acme/widget", created="2026-08-10", updated="2026-08-10",
