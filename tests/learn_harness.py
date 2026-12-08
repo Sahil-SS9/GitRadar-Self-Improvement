@@ -134,3 +134,35 @@ def write_impressions(learn_dir, entries):
             handle.write(json.dumps({"v": 1, "kind": "idea-check", "at": iso(at), "idea": idea,
                                      "candidates": [{"repo": r, "pos": i, "f": ["source:library", "stars:1-9"]}
                                                     for i, r in enumerate(repos)]}) + "\n")
+
+
+def run_learn(settings, *args):
+    """The learning command through its real main(), with output captured."""
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+    module = load_learn(None)
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = module.main(["gitradar-learn.py", *args, "--settings", settings])
+    return code, out.getvalue(), err.getvalue()
+
+
+def fill(case, useful, irrelevant, lost=0, start=NOON, gap=timedelta(hours=1)):
+    """Fixture marks and the list each was made from: one idea check per mark, `lost` marks with none.
+
+    Marks are spaced an hour apart so the bulk-write tripwire stays quiet.
+    """
+    fixture = case.marks()
+    entries, at = [], start
+    labels = [("useful", i) for i in range(useful)] + [("irrelevant", i) for i in range(irrelevant)]
+    for state, number in labels:
+        repo = f"fix/{state}-{number}"
+        fixture.add(repo, state, at + timedelta(minutes=30))
+        entries.append((at, f"idea {state} {number}", ["x/first", repo, "x/last"]))
+        at += gap
+    for number in range(lost):
+        fixture.add(f"fix/lost-{number}", "useful", at + timedelta(minutes=30))
+        at += gap
+    write_impressions(case.learn_dir, entries)
+    fixture.write()
+    return fixture

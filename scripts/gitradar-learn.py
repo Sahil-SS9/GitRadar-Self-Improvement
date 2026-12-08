@@ -10,6 +10,7 @@ imported or inferred from pages, plugins, notes or stars, and this script has
 no network code and no way to write a mark.
 """
 
+import importlib.util
 import json
 import os
 import re
@@ -28,6 +29,9 @@ BULK_SECONDS = 10
 
 CANDIDATES = 20             # the most repos one impression keeps
 IMPRESSION_LINES = 5000     # the most lines the impression file keeps
+TRAIN_SHARE = 0.7          # the oldest share of the usable marks tunes; the rest is held back to test
+MIN_EACH_CLASS = 25         # useful and not useful marks needed, each
+MIN_TEST_MARKS = 20         # marks the held-back slice must hold
 JOIN_DAYS = 30             # a mark joins a list shown no more than this long before it
 DAILY_CANDIDATES = 50       # the top lines of a saved daily list that count as shown
 IMPRESSION_DAYS = 180       # older impressions are dropped on the next write
@@ -232,6 +236,80 @@ def join_marks(radar, settings, marks):
     return joined, lost
 
 
+# ── The marks bar ──────────────────────────────────────────────────────
+
+def split(joined):
+    """(train, test): the oldest TRAIN_SHARE of the marks, and the newest rest, never overlapping."""
+    ordered = sorted(joined, key=lambda mark: (parse_time(mark["at"]), mark["repo"]))
+    cut = int(len(ordered) * TRAIN_SHARE)
+    return ordered[:cut], ordered[cut:]
+
+
+def assess(real, joined, lost, min_marks):
+    """Whether there is enough to learn from, and if not exactly what is short."""
+    train, test = split(joined)
+    useful = sum(1 for mark in joined if mark["label"] == 1)
+    report = {"real": len(real), "usable": len(joined), "lost": lost, "useful": useful,
+              "not_useful": len(joined) - useful, "train": len(train), "test": len(test),
+              "min_marks": min_marks, "bulk": looks_bulk_written(real), "reasons": []}
+    if len(joined) < min_marks:
+        report["reasons"].append("marks")
+    if min(report["useful"], report["not_useful"]) < MIN_EACH_CLASS:
+        report["reasons"].append("classes")
+    if len(test) < MIN_TEST_MARKS:
+        report["reasons"].append("slice")
+    if report["bulk"]:
+        report["reasons"].append("bulk")
+    report["ready"] = not report["reasons"]
+    message = []
+    if not report["ready"]:
+        message.append(f"Not enough to learn: {len(joined)} usable real marks ({len(real)} marks, {lost} without a "
+                       f"recorded list); need {min_marks}. Useful {report['useful']} / not useful "
+                       f"{report['not_useful']} (need {MIN_EACH_CLASS} of each). The unseen slice would hold "
+                       f"{len(test)} (need {MIN_TEST_MARKS}).")
+        if report["bulk"]:
+            message.append(f"Refusing: {BULK_COUNT} or more marks were made within {BULK_SECONDS} seconds of each "
+                           "other, which looks like a bulk write, not marking by hand.")
+        message.append("Nothing was changed.")
+    report["message"] = " ".join(message)
+    return report
+
+
+def gather(radar):
+    """Every mark and the lists they join: (real, joined, lost)."""
+    real = real_marks(radar)
+    joined, lost = join_marks(radar, radar.SETTINGS, real)
+    return real, joined, lost
+
+
+def status_lines(report):
+    return [f"Real marks: {report['real']}",
+            f"Usable (made from a list that was recorded or saved): {report['usable']}",
+            f"Without a recorded list: {report['lost']}",
+            f"Useful {report['useful']} / not useful {report['not_useful']}",
+            f"Unseen test slice: {report['test']} marks (the newest {round((1 - TRAIN_SHARE) * 100)}%)",
+            f"Ready to train: {'yes' if report['ready'] else 'no'}",
+            *([report["message"]] if report["message"] else [])]
+
+
+# ── The command line ───────────────────────────────────────────────────
+
+_RADAR_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-discover.py")
+
+
+def load_radar(settings_path):
+    """Import the radar script, which reads --settings and refuses a bad file."""
+    spec = importlib.util.spec_from_file_location("gitradar_discover_for_learn", _RADAR_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    real_argv = sys.argv
+    try:
+        sys.argv = [SCRIPT_NAME, *(["--settings", settings_path] if settings_path else [])]
+        spec.loader.exec_module(module)
+    finally:
+        sys.argv = real_argv
+    return module
+
+
 def on_idea_check(radar, idea, answer, now):
     """Called by the idea check. Returns a note for the answer, or None."""
     settings = radar.SETTINGS
@@ -243,8 +321,36 @@ def on_idea_check(radar, idea, answer, now):
     return None
 
 
+COMMANDS = ("status",)
+
+
+def parse(argv):
+    args, settings, as_json, index = [], None, False, 0
+    rest = list(argv[1:])
+    while index < len(rest):
+        word = rest[index]
+        if word == "--settings" and index + 1 < len(rest):
+            settings, index = rest[index + 1], index + 1
+        elif word == "--json":
+            as_json = True
+        else:
+            args.append(word)
+        index += 1
+    return args, settings, as_json
+
+
 def main(argv):
-    print(f"{SCRIPT_NAME}: nothing to do yet", file=sys.stderr)
+    args, settings_path, as_json = parse(argv)
+    command = args[0] if args else ""
+    if command not in COMMANDS:
+        print(f"{SCRIPT_NAME}: unknown command {command!r}; the commands are {', '.join(COMMANDS)}", file=sys.stderr)
+        return 2
+    radar = load_radar(settings_path)
+    if command == "status":
+        real, joined, lost = gather(radar)
+        report = assess(real, joined, lost, radar.SETTINGS["learning.min_marks"])
+        print(json.dumps(report, indent=2, sort_keys=True) if as_json else "\n".join(status_lines(report)))
+        return 0
     return 2
 
 
