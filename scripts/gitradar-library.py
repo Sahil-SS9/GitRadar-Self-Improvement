@@ -950,12 +950,22 @@ def plan_merge(wiki_dir, now, limit=None, min_age_days=MIN_AGE_DAYS):
         plans[key] = {"key": key, "survivor": f"repos/{canonical}", "source": f"repos/{source}",
                       "removed": [f"repos/{n}" for n in removed], "joined": joined, "text": survivor}
     keys = sorted(plans)
-    # A removed stem that some page staying in the library also answers to would change what its links mean.
+    if limit is not None and len(keys) > limit:
+        skipped["over_limit"] = len(keys) - limit
+        keys = keys[:limit]
+    # Checked on the batch actually chosen: a page whose own group falls outside the limit stays.
+    # A removed stem that some page staying in the library also answers to would change what its links mean,
+    # and two groups removing pages that answer to the same name would fight over one link.
     while True:
         removed_paths = {p for k in keys for p in plans[k]["removed"]}
         staying = {_stem(p).lower() for p in _wiki_pages(wiki_dir) if p not in removed_paths}
-        clash = [k for k in keys if any(_stem(p).lower() in staying
-                                        and _stem(p).lower() != _stem(plans[k]["survivor"]).lower()
+        owners = {}
+        for k in keys:
+            for p in plans[k]["removed"]:
+                owners.setdefault(_stem(p).lower(), set()).add(k)
+        clash = [k for k in keys if any((_stem(p).lower() in staying
+                                         and _stem(p).lower() != _stem(plans[k]["survivor"]).lower())
+                                        or len(owners[_stem(p).lower()]) > 1
                                         for p in plans[k]["removed"])]
         if not clash:
             break
@@ -964,9 +974,6 @@ def plan_merge(wiki_dir, now, limit=None, min_age_days=MIN_AGE_DAYS):
                                                        plans[k]["removed"] + [plans[k]["survivor"]]),
                            "reason": "link_collision"})
         keys = [k for k in keys if k not in clash]
-    if limit is not None and len(keys) > limit:
-        skipped["over_limit"] = len(keys) - limit
-        keys = keys[:limit]
     targets = {_stem(p).lower(): _stem(plans[k]["survivor"]) for k in keys for p in plans[k]["removed"]}
     removed_paths = {p for k in keys for p in plans[k]["removed"]}
     changes = {p: None for p in removed_paths}

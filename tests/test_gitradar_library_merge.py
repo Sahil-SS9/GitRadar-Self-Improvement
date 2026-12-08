@@ -372,6 +372,26 @@ class LinkCase(MergeBase):
         self.assertEqual(self.review_reasons(plan), [("acme/widget", "link_collision")])
         self.assertEqual(plan["entries"], [])
 
+    def test_a_page_whose_own_group_falls_outside_the_limit_still_counts_as_staying(self):
+        # zed/thing's copy Widget.md answers to [[widget]] too. Its group sorts after acme/widget, so with a
+        # limit of 1 Widget.md stays, and acme/widget removing widget.md would repoint zed/thing's links.
+        self.make(**{"repos/Widget.md": repo_page("zed/thing", created="2026-06-01"),
+                     "repos/zed-thing.md": repo_page("zed/thing", created="2026-07-01"),
+                     "concepts/z.md": b"See [[Widget]].\n"})
+        plan = self.plan(limit=1)
+        self.assertIn(("acme/widget", "link_collision"), self.review_reasons(plan))
+        self.assertNotIn("concepts/z.md", {e["path"] for e in plan["entries"]})
+
+    def test_two_groups_whose_removed_pages_share_a_name_are_not_merged_together(self):
+        self.make(**{"repos/Widget.md": repo_page("zed/thing", created="2026-06-01"),
+                     "repos/zed-thing.md": repo_page("zed/thing", created="2026-07-01")})
+        plan = self.plan()
+        reasons = self.review_reasons(plan)
+        self.assertTrue({("acme/widget", "link_collision"), ("zed/thing", "link_collision")} & set(reasons),
+                        reasons)
+        removed = {e["path"] for e in plan["entries"] if e["action"] == "delete"}
+        self.assertFalse({"repos/widget.md", "repos/Widget.md"} <= removed, removed)
+
     def test_a_link_with_another_folder_prefix_is_not_taken_for_a_repo_link(self):
         self.make(**{"concepts/ui.md": b"See [[vendor/widget]] for the vendor's own.\n"})
         self.run_flow()
