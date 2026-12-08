@@ -1828,7 +1828,11 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     rerank_started = _elapsed(now, clock)
     if reranker is not None and merged:
         candidates = merged[:POOL_CAP]
-        texts = [f"{row['full_name']}: {row.get('description') or ''}" for row in candidates]
+        # Name, description and topics together: a repo whose description is one
+        # vague line but whose topics are the thing itself is otherwise ranked on
+        # the vague line. Stars are not in the text - a small or new repo must win
+        # on what it is, not lose on how many stars it has.
+        texts = [rerank_text(row) for row in candidates]
         try:
             scores = reranker.rerank(idea, texts)
         except MeaningUnavailable as error:
@@ -2072,10 +2076,19 @@ def idea_rows(db_path, query, limit, embedder=None, report=None):
             if row is None:
                 continue
             repos.append({"full_name": row["full_name"], "description": row["description"],
-                          "sources": row["sources"], "stars": row["stars"]})
+                          "topics": row["topics"] or "", "sources": row["sources"],
+                          "stars": row["stars"]})
         return repos, notes
     finally:
         conn.close()
+
+
+def rerank_text(row):
+    """The one line the reranker reads for a repo: its name, its description, its topics."""
+    tail = [part for part in (row.get("description") or "",
+                              f"topics: {row['topics']}" if row.get("topics") else "") if part]
+    name = row.get("full_name") or ""
+    return f"{name}: {', '.join(tail)}" if tail else name
 
 
 def repo_row(db_path, key):
@@ -2093,7 +2106,7 @@ def repo_row(db_path, key):
     if row is None:
         return None
     return {"full_name": row["full_name"], "description": row["description"],
-            "sources": row["sources"], "stars": row["stars"]}
+            "topics": row["topics"] or "", "sources": row["sources"], "stars": row["stars"]}
 
 
 def run_mark(radar, name, mark, note):

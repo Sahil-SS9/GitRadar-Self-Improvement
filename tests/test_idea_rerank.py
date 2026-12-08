@@ -115,6 +115,79 @@ class RerankCase(unittest.TestCase):
         return json.loads(out.getvalue())
 
 
+class WordReranker:
+    """Scores by how many of the idea's words the text carries, so the text matters."""
+
+    error_type = None
+
+    def __init__(self, words):
+        self.words = list(words)
+        self.texts = []
+
+    def rerank(self, query, texts):
+        self.texts.extend(texts)
+        return [float(sum(1 for word in self.words if word in text.lower())) for text in texts]
+
+
+class RerankTextTests(RerankCase):
+    """What the reranker is shown decides what it can rank."""
+
+    def seed_rows(self, rows):
+        import sqlite3
+        conn = sqlite3.connect(os.path.join(self.folder, "index.sqlite"))
+        for name, description, topics, stars in rows:
+            conn.execute("INSERT OR REPLACE INTO repos (full_name, display_name, description,"
+                         " topics, stars, sources) VALUES (?,?,?,?,?,?)",
+                         (name, name, description, topics, stars, "catalog"))
+            conn.executemany("DELETE FROM items_fts WHERE key = ?", [(name,)])
+            conn.execute("INSERT INTO items_fts (kind, key, name, body) VALUES ('repo', ?, ?, ?)",
+                         (name, name, f"{description} {topics}"))
+        conn.commit()
+        conn.close()
+
+    def answer_for(self, rows, words=("files", "folders", "search")):
+        self.seed_rows(rows)
+        reranker = WordReranker(words)
+        reranker.error_type = self.module.MeaningUnavailable
+
+        def searcher(radar, query, per_page=30):
+            return [], {"state": "ok", "detail": ""}
+
+        def labeller(name, at, token=None):
+            return {"state": "active", "detail": ""}
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(self.module, "search_github", searcher), \
+             mock.patch.object(self.module, "label_one", labeller), \
+             mock.patch.object(self.module, "open_reranker", return_value=reranker), \
+             mock.patch.object(sys, "argv", [str(ROOT / INDEX), "--settings", self.settings]), \
+             redirect_stdout(out), redirect_stderr(err):
+            code = self.module.main([str(ROOT / INDEX), "idea-check", "files folders search",
+                                     "--json", "--settings", self.settings])
+        self.assertEqual(code, 0, err.getvalue())
+        return json.loads(out.getvalue()), reranker
+
+    def test_the_rerank_text_carries_the_name_the_description_and_the_topics(self):
+        answer, reranker = self.answer_for(
+            [("acme/folder-search", "a plain description", "files folders", 3)])
+        text = reranker.texts[0]
+        self.assertIn("acme/folder-search", text)
+        self.assertIn("a plain description", text)
+        self.assertIn("files folders", text)
+
+    def test_a_repo_whose_only_match_is_its_topics_is_not_buried(self):
+        answer, reranker = self.answer_for(
+            [("acme/popular", "a spreadsheet for invoices", "", 90000),
+             ("acme/quiet", "a small tool", "files folders search", 0)])
+        shown = [row["full_name"] for row in answer["parts"]["exists"]]
+        self.assertEqual(shown[0], "acme/quiet", shown)
+
+    def test_stars_are_not_part_of_what_the_reranker_is_asked(self):
+        answer, reranker = self.answer_for(
+            [("acme/huge", "files folders search", "", 123456)])
+        self.assertNotIn("123456", reranker.texts[0])
+
+
 class RerankTests(RerankCase):
     def test_the_shown_order_follows_the_reranker_not_the_fused_order(self):
         reranker = FakeReranker(scores={7: 9.0, 3: 8.0})
