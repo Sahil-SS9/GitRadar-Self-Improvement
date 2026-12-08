@@ -689,7 +689,7 @@ LINK = re.compile(r"\[\[([^\]\|#\n]+?)([|#][^\]\n]*)?\]\]")
 TOTAL = re.compile(r"(Total repository briefs:[ \t]*)[\d,]+")
 INDEX_FILES = ("repos/index.md", "_meta/repo-index.md")
 _LABEL = re.compile(r"^\*\*[^*\n]{1,40}:?\*\*:?")
-_HEAD = re.compile(r"^(# |## (Summary|Why it matters|Classification rationale|Links|Description)$)")
+_HEAD = re.compile(r"^(# |## (Summary|What it is|Why it matters|Classification rationale|Links|Description)$)")
 _TEMPLATE = re.compile(r"^(Why it matters|Classification|Description|Source|Score|Upstream|Index)\b"
                        r"|^- (Upstream|Index):|^\(Description truncated|^\*\*(ADOPT|EXTRACT|INSPIRATION|FORK/PRODUCT|PLUGIN/SKILL)")
 

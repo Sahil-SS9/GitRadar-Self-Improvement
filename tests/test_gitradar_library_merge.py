@@ -163,7 +163,7 @@ class SurvivorCase(MergeBase):
         # the canonical page is older and carries a hand-made section; the later page is the source
         self.make(**{"repos/acme-widget.md": repo_page(
             "acme/widget", created="2026-08-10", updated="2026-08-10",
-            extra="## What it is\n- A hand-made note worth keeping\n- [[ai-memory]] related", **kw)})
+            extra="## Our notes\n- A hand-made note worth keeping\n- [[ai-memory]] related", **kw)})
 
     def test_a_dropped_page_with_extra_body_text_is_joined_not_sent_to_review(self):
         self.richer()
@@ -173,7 +173,7 @@ class SurvivorCase(MergeBase):
         self.run_flow()
         text = self.read("repos/acme-widget.md")
         self.assertIn("## Merged from acme-widget.md\n", text)
-        for line in ("## What it is", "- A hand-made note worth keeping", "- [[ai-memory]] related"):
+        for line in ("## Our notes", "- A hand-made note worth keeping", "- [[ai-memory]] related"):
             self.assertEqual(text.count(line), 1, line)
 
     def test_the_joined_lines_come_after_the_survivors_own_body_in_their_old_order(self):
@@ -197,6 +197,14 @@ class SurvivorCase(MergeBase):
         self.assertIn("## Merged from widget-old.md\n", text)
         self.assertEqual(text.count("- only on old"), 1)
         self.assertEqual(text.count("- only on canonical"), 1)
+
+    def test_a_differing_description_under_the_templates_what_it_is_heading_is_not_joined(self):
+        self.make(**{"repos/acme-widget.md": repo_page(
+            "acme/widget", created="2026-08-10", updated="2026-08-10",
+            extra="## What it is\nAn older wording of the description.")})
+        self.assertEqual(self.plan()["groups"][0]["joined"], [])
+        self.run_flow()
+        self.assertNotIn("## Merged from", self.read("repos/acme-widget.md"))
 
     def test_a_page_with_nothing_extra_gets_no_heading(self):
         self.make()
