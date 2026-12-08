@@ -9,6 +9,7 @@ run, anonymously, at a third of the pace, and the lane says so rather than readi
 import io
 import json
 import os
+import shutil
 import tempfile
 import unittest
 import urllib.parse
@@ -108,6 +109,7 @@ class SearchTests(unittest.TestCase):
 class SearchSettingTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.mkdtemp(prefix="gitradar-search-")
+        self.addCleanup(shutil.rmtree, self.folder, True)
         self.settings = os.path.join(self.folder, "settings.json")
         with open(os.path.join("config", "settings.example.json"), encoding="utf-8") as handle:
             self.settings_data = json.load(handle)
