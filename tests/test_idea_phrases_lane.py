@@ -101,15 +101,16 @@ class Maker:
         self.error = error
 
     def ask(self, idea):
-        return self.phrases
+        return {"keywords": [], "phrases": self.phrases}
 
 
 class PhrasesLaneTests(PhrasesCase):
     def test_a_model_that_answers_is_a_lane_that_says_so(self):
         answer, lanes = self.run_main(Maker(["local notes index", "file memory store"]))
         self.assertEqual(lanes["phrases"]["state"], "ok", lanes["phrases"])
-        self.assertIn("2", lanes["phrases"]["detail"])
-        self.assertEqual(self.searched[:2], ["local notes index", "file memory store in:readme"])
+        self.assertIn("0 keywords and 2 phrases", lanes["phrases"]["detail"])
+        self.assertEqual([query.split(" in:")[0] for query in self.searched[:2]],
+                         ["local notes index", "file memory store"])
 
     def test_a_model_that_cannot_answer_is_unavailable_with_its_reason(self):
         answer, lanes = self.run_main(Maker([], error="HTTP Error 503: Service Unavailable"))

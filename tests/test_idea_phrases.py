@@ -37,7 +37,8 @@ class PhrasesCase(unittest.TestCase):
         os.makedirs(os.path.join(self.folder, "data"), exist_ok=True)
         self.module = self.load()
         self.module.write_index(os.path.join(self.folder, "index.sqlite"), {}, [], embedder=None)
-        self.chat_reply = '["local file recall", "on device index"]'
+        self.chat_reply = json.dumps({"keywords": ["local file", "on device"],
+                                      "phrases": ["local file recall", "on device index"]})
         self.chat_calls = []
 
     def load(self):
@@ -71,30 +72,39 @@ class PhrasesCase(unittest.TestCase):
         self.assertEqual(code, 0, err.getvalue())
         return json.loads(out.getvalue()), github
 
-    def test_the_live_search_uses_the_model_phrases_not_the_sentence(self):
+    def test_the_live_search_uses_the_model_terms_not_the_sentence(self):
         answer, github = self.run_main()
-        self.assertEqual(github.queries(), ["local file recall", "on device index in:readme"])
-        self.assertEqual(answer["live"]["phrases"], ["local file recall", "on device index"])
+        self.assertEqual([query.split(" in:")[0] for query in github.queries()],
+                         ["local file", "on device", "local file recall", "on device index"])
+        self.assertEqual(answer["live"]["phrases"],
+                         ["local file", "on device", "local file recall", "on device index"])
         self.assertEqual(answer["live"]["phrase_method"], "model")
 
     def test_the_model_is_asked_at_temperature_zero_for_a_short_list(self):
         self.run_main()
         self.assertEqual(len(self.chat_calls), 1)
         self.assertEqual(self.chat_calls[0]["temperature"], 0)
-        self.assertIn("JSON array", self.chat_calls[0]["messages"][0]["content"])
+        self.assertIn("keywords", self.chat_calls[0]["messages"][0]["content"])
 
-    def test_more_phrases_than_the_cap_use_the_first_eight(self):
-        self.chat_reply = json.dumps([f"{word} alpha" for word in
-                                      ("one", "two", "three", "four", "five", "six", "seven", "eight",
-                                       "nine", "ten")])
+    def test_more_terms_than_the_caps_keep_the_first_ten_and_six(self):
+        self.chat_reply = json.dumps({
+            "keywords": [f"{word} alpha" for word in
+                         ("one", "two", "three", "four", "five", "six", "seven", "eight",
+                          "nine", "ten", "eleven", "twelve")],
+            "phrases": [f"{word} beta" for word in
+                        ("one", "two", "three", "four", "five", "six", "seven", "eight")]})
         answer, github = self.run_main()
-        self.assertEqual(len(github.queries()), 8)       # eight phrases, one call each
+        self.assertEqual(len(github.queries()), 16)      # ten keywords, six phrases
         self.assertEqual(github.queries()[0], "one alpha")
+        self.assertEqual(github.queries()[-1].split(" in:")[0], "six beta")
 
     def test_a_long_or_one_word_phrase_from_the_model_is_dropped(self):
-        self.chat_reply = '["this phrase is far too long to search", "single", "local file recall"]'
+        self.chat_reply = json.dumps({
+            "keywords": ["one two three four"],
+            "phrases": ["this phrase is far too long to search", "local file recall"]})
         answer, github = self.run_main()
-        self.assertEqual(github.queries(), ["local file recall"])
+        self.assertEqual([query.split(" in:")[0] for query in github.queries()],
+                         ["local file recall"])
 
     def test_when_the_model_is_down_the_own_words_are_used_and_the_answer_says_so(self):
         self.chat_reply = None

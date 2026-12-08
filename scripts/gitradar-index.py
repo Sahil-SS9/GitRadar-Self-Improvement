@@ -1383,8 +1383,9 @@ def print_search_results(rows):
 # The radar's own quiet windows, in UTC minutes: a live search would compete
 # with a scheduled run, so it is skipped inside them and the answer says so.
 BUSY_WINDOWS = ((4 * 60 + 25, 5 * 60 + 45), (6 * 60 + 10, 6 * 60 + 45), (9 * 60 + 35, 9 * 60 + 50))
-LIVE_SEARCH_CAP = 8
+LIVE_SEARCH_CAP = 8          # the word-pair fallback's own cap
 LIVE_ROWS_PER_SEARCH = 30
+MAX_QUERIES = 16            # ten keywords and six phrases, deduped, from one model call
 # The index's hundred is its own pool; a lane that brings rows makes the pool
 # bigger, up to a size the rerank and the clock can still take.
 POOL_CAP = 300
@@ -2240,14 +2241,18 @@ def main(argv):
         asked = time.monotonic()
         if settings["phrases.enabled"]:
             maker = open_phrases(settings)
-            phrases = maker.ask(options["idea"]) if maker else []
-            if phrases:
-                queries, phrase_method = phrases[:LIVE_SEARCH_CAP], "model"
+            terms = maker.ask(options["idea"]) if maker else {"keywords": [], "phrases": []}
+            keywords, phrases = terms.get("keywords") or [], terms.get("phrases") or []
+            queries = (keywords + phrases)[:MAX_QUERIES] or None
+            if queries:
+                phrase_method = "model"
                 phrases_lane = {"state": "ok",
-                                "detail": f"{len(queries)} phrases from the local model"}
+                                "detail": f"{len(keywords)} keywords and {len(phrases)} phrases"
+                                          " from the local model"}
             else:
-                queries, phrase_method = deterministic_phrases(options["idea"]), "words"
+                phrase_method = "words"
                 reason = getattr(maker, "error", "") or "no answer"
+                queries = deterministic_phrases(options["idea"])
                 phrases_lane = {"state": "unavailable",
                                 "detail": f"phrase model unavailable: {reason}"}
         phases["phrases"] = since(asked)

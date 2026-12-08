@@ -163,13 +163,15 @@ class Reranker:
 
 
 class Phrases:
-    """Short GitHub search phrases from the local chat model."""
+    """GitHub search terms from the local chat model: wide keywords and angled phrases."""
 
-    SYSTEM = ("You turn a product idea into GitHub search phrases, and GitHub matches every word "
-              "of a phrase, so a phrase must be short and each one must attack a different angle. "
-              "Answer with a JSON array of at most eight strings, each 2 to 4 lowercase words, no "
-              "punctuation, no quotes, nothing else, covering: what it does, who it is for, and other words for the same "
-              "thing - the plainest technical noun a repository author would use. No marketing.")
+    SYSTEM = ("You turn a product idea into GitHub search terms. GitHub matches every word of a "
+              "query and does not stem, so short terms win. Answer with one JSON object and nothing "
+              "else: {\"keywords\": [...], \"phrases\": [...]}. keywords: at most ten, each 1 to 3 "
+              "lowercase words - the concrete nouns, formats, protocols and short forms a repository "
+              "author puts in a name or one-line description, plus \"x to y\" or \"x converter\" "
+              "forms where they fit. phrases: at most six, each 2 to 4 lowercase words, covering what "
+              "it does, who it is for, and other words for the same thing. No marketing.")
 
     def __init__(self, endpoint, model="", timeout=CHAT_TIMEOUT, opener=None):
         self.endpoint = endpoint
@@ -179,7 +181,7 @@ class Phrases:
         self.error = ""          # why the last ask had no answer, for the lane to report
 
     def ask(self, idea):
-        """The model's phrases, or [] - never a guess dressed up as its answer."""
+        """The model's keywords and phrases, or nothing - never a guess dressed as its answer."""
         import urllib.request
 
         self.error = ""
@@ -199,48 +201,72 @@ class Phrases:
                 payload = json.loads(answer.read().decode("utf-8", "replace"))
         except Exception as error:                       # 503, refused, timeout
             self.error = str(error) or error.__class__.__name__
-            return []
+            return EMPTY_TERMS
         try:
             text = payload["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
             self.error = "the answer had no message"
-            return []
-        phrases = clean_phrases(text)
-        if not phrases:
-            self.error = "the answer held no usable phrases"
-        return phrases
+            return EMPTY_TERMS
+        terms = clean_terms(text)
+        if not (terms["keywords"] or terms["phrases"]):
+            self.error = "the answer held no usable terms"
+        return terms
 
 
-PHRASE_CAP = 8
+PHRASE_CAP = 6
+KEYWORD_CAP = 10
 MAX_ANSWER_TOKENS = 300
+EMPTY_TERMS = {"keywords": (), "phrases": ()}
 
 
-def clean_phrases(text):
-    """The model's reply as phrases: at most PHRASE_CAP, each two to four plain words."""
-    start, end = text.find("["), text.rfind("]")
-    if start >= 0 and end > start:
-        try:
-            candidate = json.loads(text[start:end + 1])
-        except ValueError:
-            candidate = None
-        if isinstance(candidate, list):
-            phrases = [str(item) for item in candidate]
-        else:
-            phrases = text.replace("\\n", ",").split(",")
-    else:
-        phrases = text.replace("\\n", ",").split(",")
-    cleaned = []
-    for phrase in phrases:
-        words = [word for word in "".join(
-            char if char.isalnum() or char.isspace() else " " for char in phrase.lower()).split()
-            if word]
-        if 2 <= len(words) <= 4:
-            phrase = " ".join(words)
-            if phrase not in cleaned:
-                cleaned.append(phrase)
-        if len(cleaned) == PHRASE_CAP:
+def _term_words(value):
+    return [word for word in "".join(
+        char if char.isalnum() or char.isspace() else " " for char in str(value).lower()).split()
+        if word]
+
+
+def _terms(items, low, high, cap, taken):
+    """The usable terms from one list: right length, no repeat, at most ``cap``."""
+    out = []
+    for item in items if isinstance(items, list) else []:
+        words = _term_words(item)
+        if not low <= len(words) <= high:
+            continue
+        term = " ".join(words)
+        if term not in taken:
+            taken.add(term)
+            out.append(term)
+        if len(out) == cap:
             break
-    return cleaned
+    return out
+
+
+def clean_terms(text):
+    """The model's reply as (keywords, phrases), each term once across both lists."""
+    text = str(text or "")
+    start, end = text.find("{"), text.rfind("}")
+    document = None
+    if 0 <= start < end:
+        try:
+            document = json.loads(text[start:end + 1])
+        except ValueError:
+            document = None
+    if not isinstance(document, dict):
+        # An older shape, or a model that ignored the object: a bare array is phrases.
+        document = {}
+        start, end = text.find("["), text.rfind("]")
+        if 0 <= start < end:
+            try:
+                loaded = json.loads(text[start:end + 1])
+            except ValueError:
+                loaded = None
+            if isinstance(loaded, list):
+                document = {"phrases": loaded}
+        if not document:
+            document = {"phrases": text.replace("\\n", ",").split(",")}
+    taken = set()
+    return {"keywords": _terms(document.get("keywords"), 1, 3, KEYWORD_CAP, taken),
+            "phrases": _terms(document.get("phrases"), 2, 4, PHRASE_CAP, taken)}
 
 
 def pack_vector(vector):

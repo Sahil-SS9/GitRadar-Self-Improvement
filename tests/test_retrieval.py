@@ -90,12 +90,14 @@ class RetrievalCase(unittest.TestCase):
 
 
 class Maker:
+    """Stands in for the model, so the check never calls it."""
+
     def __init__(self, phrases=(), error=""):
         self.phrases = list(phrases)
         self.error = error
 
     def ask(self, idea):
-        return self.phrases
+        return {"keywords": [], "phrases": self.phrases}
 
 
 class RetrievalTests(RetrievalCase):
