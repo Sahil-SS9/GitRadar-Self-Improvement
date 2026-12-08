@@ -65,7 +65,8 @@ class PhrasesCase(unittest.TestCase):
 
         with mock.patch("urllib.request.urlopen", fake_open), \
              mock.patch.object(sys, "argv", [str(ROOT / INDEX), "--settings", self.settings]), \
-             mock.patch.dict(os.environ, {"GITHUB_TOKEN": "invented-test-value"}), \
+             mock.patch.dict(os.environ, {"GITHUB_TOKEN": "invented-test-value",
+                                          "GITRADAR_GITHUB_TOKEN": "invented-search-value"}), \
              redirect_stdout(out), redirect_stderr(err):
             code = self.module.main([str(ROOT / INDEX), "idea-check", idea, "--json",
                                      "--settings", self.settings])
@@ -94,9 +95,13 @@ class PhrasesCase(unittest.TestCase):
             "phrases": [f"{word} beta" for word in
                         ("one", "two", "three", "four", "five", "six", "seven", "eight")]})
         answer, github = self.run_main()
-        self.assertEqual(len(github.queries()), 16)      # ten keywords, six phrases
+        lane = [one for one in answer["lanes"] if one["lane"] == "phrases"][0]
+        self.assertIn("10 keywords and 6 phrases", lane["detail"])
+        # The search window, not the cap, decides how many of the sixteen are asked:
+        # two seconds a call and twenty seconds of searching is ten or eleven.
+        self.assertLessEqual(len(github.queries()), 16)
+        self.assertGreaterEqual(len(github.queries()), 8)
         self.assertEqual(github.queries()[0], "one alpha")
-        self.assertEqual(github.queries()[-1].split(" in:")[0], "six beta")
 
     def test_a_long_or_one_word_phrase_from_the_model_is_dropped(self):
         self.chat_reply = json.dumps({

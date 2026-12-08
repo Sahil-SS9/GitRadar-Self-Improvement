@@ -78,7 +78,12 @@ class MeaningCase(unittest.TestCase):
     def run_main(self, args, embedder=None, as_json=True):
         embedder = embedder or self.embedder
         out, err = io.StringIO(), io.StringIO()
+
+        def no_live(radar, query, per_page=100, token=None):
+            return [], {"state": "ok", "detail": ""}
+
         with mock.patch.object(self.module, "open_embedder", return_value=embedder), \
+             mock.patch.object(self.module, "search_github", no_live), \
              mock.patch.object(sys, "argv", [str(ROOT / INDEX), "--settings", self.settings]), \
              mock.patch.dict(os.environ, {"GITHUB_TOKEN": "invented-test-value"}), \
              redirect_stdout(out), redirect_stderr(err):

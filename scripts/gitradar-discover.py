@@ -256,6 +256,10 @@ SETTING_SPECS = {
     "meaning.model": Setting(_is_text, None, "a model name"),
     "meaning.revision": Setting(_is_text, None, "a revision"),
     "meaning.timeout": Setting(_is_count, 5, "a whole number, 0 or more"),
+    # Stage 3G: repository searches use a search-only token, named here and read
+    # at use. Without it the searches still run, anonymously and slower.
+    "github.search_token_env": Setting(_is_text, "GITRADAR_GITHUB_TOKEN",
+                                       "an environment variable name"),
     "phrases.enabled": Setting(_is_flag, False, "true or false"),
     "phrases.endpoint": Setting(_is_text, "http://127.0.0.1:8091/v1/chat/completions", "an http(s) address"),
     "phrases.model": Setting(_is_text, "auto", "a model name"),

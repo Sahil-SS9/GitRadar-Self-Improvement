@@ -90,7 +90,7 @@ class RerankCase(unittest.TestCase):
             looked.append(name)
             return {"state": "active", "detail": "", "description": "", "stars": 1, "sources": "catalog"}
 
-        def searcher(radar, query, per_page=10):
+        def searcher(radar, query, per_page=10, token=None):
             return ([], {"state": "ok", "detail": ""})
 
         reranker.error_type = self.module.MeaningUnavailable
@@ -150,7 +150,7 @@ class RerankTextTests(RerankCase):
         reranker = WordReranker(words)
         reranker.error_type = self.module.MeaningUnavailable
 
-        def searcher(radar, query, per_page=30):
+        def searcher(radar, query, per_page=30, token=None):
             return [], {"state": "ok", "detail": ""}
 
         def labeller(name, at, token=None):

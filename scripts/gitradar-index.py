@@ -38,7 +38,6 @@ import glob
 import hashlib
 import html
 import importlib.util
-import itertools
 import json
 import os
 import re
@@ -1384,7 +1383,7 @@ def print_search_results(rows):
 # with a scheduled run, so it is skipped inside them and the answer says so.
 BUSY_WINDOWS = ((4 * 60 + 25, 5 * 60 + 45), (6 * 60 + 10, 6 * 60 + 45), (9 * 60 + 35, 9 * 60 + 50))
 LIVE_SEARCH_CAP = 8          # the word-pair fallback's own cap
-LIVE_ROWS_PER_SEARCH = 30
+LIVE_ROWS_PER_SEARCH = 100
 MAX_QUERIES = 16            # ten keywords and six phrases, deduped, from one model call
 # The index's hundred is its own pool; a lane that brings rows makes the pool
 # bigger, up to a size the rerank and the clock can still take.
@@ -1503,27 +1502,63 @@ def _fetch_repo(full_name, token):
     return payload
 
 
-def search_github(radar, query, per_page=30):
-    """One plain GitHub search for an idea: (items, outcome).
+def search_token(settings):
+    """The search-only token the settings name, read from the environment.
+
+    The settings carry the variable's NAME. The value is read here and sent on
+    repository searches and nothing else, so a token that can only search is
+    all this needs - and it is never written back or printed.
+    """
+    name = (settings.get("github.search_token_env") or "").strip()
+    return (os.environ.get(name) or "").strip() or None if name else None
+
+
+def github_rows(items):
+    """Search results as the answer's rows: name, description, topics, stars."""
+    rows, seen = [], set()
+    for item in items or []:
+        name = item.get("full_name") or item.get("fullName") or ""
+        if name and name.lower() not in seen:
+            seen.add(name.lower())
+            rows.append({"full_name": name, "description": item.get("description") or "",
+                         "topics": " ".join(item.get("topics") or []),
+                         "sources": "live search",
+                         "stars": item.get("stargazers_count")})
+    return rows
+
+
+# One process, one pace: GitHub's limit is per credential, so the wait belongs to
+# the call itself. It also keeps stubbed searches in tests from paying it.
+_last_search = [0.0]          # when the last search started; 0.0 means none yet
+
+
+def search_github(radar, query, per_page=LIVE_ROWS_PER_SEARCH, token=None,
+                  clock=None, sleep=None):
+    """One plain GitHub search for an idea: (rows, outcome).
 
     The radar's own github_search appends its discovery window (pushed since
     last week, created in the last 90 days). What "already exists" means is the
     opposite - most of it is older than that - so this asks the same API
-    without a date filter, at the radar's pace, and returns what happened with
-    the request rather than only its results.
+    without a date filter and returns what happened, not only its results.
+
+    Best match, not most stars: a star sort hands back the popular repos that
+    share the words, and the small or new repo that is the actual answer never
+    gets read. No field qualifier either: GitHub searches names and descriptions
+    by default, which is what a person sees, and the READMEs were measured to be
+    mostly noise at twenty times the volume.
     """
-    token = radar.gh_auth_token()
-    if not token:
-        return [], {"state": "failed", "detail": "no GitHub token"}
-    # Best match, not most stars: a star sort hands back the popular repos that
-    # share the words, and the small or new repo that is the actual answer never
-    # gets read. GitHub's own relevance order is the one a person would see.
+    clock, sleep = clock or time.monotonic, sleep or time.sleep
+    if _last_search[0]:
+        wait = 60.0 / (30 if token else 10) - (clock() - _last_search[0])
+        if wait > 0:
+            sleep(wait)
+    _last_search[0] = clock()
     params = urllib.parse.urlencode({"q": query, "per_page": per_page})
     request = urllib.request.Request(f"https://api.github.com/search/repositories?{params}",
                                      headers={"Accept": "application/vnd.github+json",
                                               "User-Agent": "GitRadar/1.0"})
-    request.add_header("Authorization", f"Bearer {token}")
-    radar.wait_for_rate_limit()
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
     try:
         with urllib.request.urlopen(request, timeout=30) as answer:
             payload = json.loads(answer.read().decode("utf-8"))
@@ -1538,7 +1573,43 @@ def search_github(radar, query, per_page=30):
         return [], {"state": "failed", "detail": type(error).__name__}
     if not isinstance(payload, dict):
         return [], {"state": "failed", "detail": "the answer was not an object"}
-    return payload.get("items") or [], {"state": "ok", "detail": ""}
+    return github_rows(payload.get("items")), {"state": "ok", "detail": ""}
+
+
+class Search:
+    """The searches of one answer: a hundred rows a call, at the pace it can afford.
+
+    GitHub allows thirty search calls a minute to a token and ten to anyone else.
+    Two seconds between calls is the price of the first, six of the second, and
+    either way the answer stops asking when its search window closes rather than
+    run past the minute it promised.
+    """
+
+    def __init__(self, radar, token=None, per_page=LIVE_ROWS_PER_SEARCH,
+                 clock=time.monotonic, sleep=time.sleep, deadline=None):
+        self.radar, self.token, self.per_page = radar, token, per_page
+        self.clock, self.sleep, self.deadline = clock, sleep, deadline
+        self.gap = 60.0 / (30 if token else 10)
+        self.last = None
+        self.made = 0
+
+    @property
+    def reduced(self):
+        return not self.token
+
+    def lane(self):
+        """The lane this session's searches can honestly claim."""
+        if self.token:
+            return {"state": "ok", "detail": f"{self.made} searches, thirty a minute"}
+        return {"state": "reduced",
+                "detail": "no search token (set GITRADAR_GITHUB_TOKEN); anonymous search, "
+                          f"10 calls a minute, {self.made} searches made"}
+
+    def __call__(self, query):
+        if self.deadline is not None and self.clock() >= self.deadline():
+            return [], {"state": "stopped", "detail": "the search window closed"}
+        self.made += 1
+        return search_github(self.radar, query, per_page=self.per_page, token=self.token)
 
 
 def interleave_live(rows, live_only):
@@ -1578,14 +1649,18 @@ def summarise_web(outcomes):
 
 
 def summarise_live(outcomes):
-    """(state, detail) for the live half: ok, partial, refused or failed.
+    """(state, detail) for the live half: ok, reduced, partial, refused or failed.
 
     An outage is not evidence for a gap, so nothing here may read as ok unless
-    every search that was made came back with a real answer.
+    every search that was made came back with a real answer. A search that was
+    never made because the window closed is a limit of the answer, not a refusal.
     """
     if not outcomes:
         return "ok", ""
-    bad = [outcome for outcome in outcomes if outcome["state"] != "ok"]
+    closed = [outcome for outcome in outcomes if outcome["state"] == "stopped"]
+    if closed and len(closed) == len(outcomes):
+        return "reduced", f"the search window closed before any of {len(outcomes)} searches"
+    bad = [outcome for outcome in outcomes if outcome["state"] not in ("ok", "stopped")]
     if not bad:
         return "ok", ""
     counts = {}
@@ -1602,8 +1677,8 @@ def summarise_live(outcomes):
 
 
 def lane_state(state, rows):
-    """A lane that answered and added nothing is empty, not ok."""
-    if state == "ok" and not rows:
+    """A lane that answered and added nothing is empty, not ok - and not reduced either."""
+    if state in ("ok", "reduced") and not rows:
         return "empty"
     return state
 
@@ -1752,7 +1827,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                    lookup=None, clock=None, meaning=None, phrases=None, queries=None,
                    phrases_lane=None, meaning_keys=None,
                    phrase_method="sentence", limit=None, reranker=None, candidates=100,
-                   web_searcher=None, web_queries=None, web_max=5):
+                   web_searcher=None, web_queries=None, web_max=5, search_lane=None):
     """Search the index and, when the clock allows, GitHub; label every row."""
     sleeper = sleeper or time.sleep
     phases = {}
@@ -1795,6 +1870,10 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                 f" the {int(ANSWER_SECONDS)}-second time budget")
             if live_state == "ok":
                 live_state = "partial"
+        if search_lane and live_state == "ok":
+            # What the credential bought: a token session reads ok, an anonymous
+            # one reads reduced with its reason, never ok.
+            live_state, live_detail = search_lane["state"], search_lane["detail"]
     web = None
     if web_searcher is not None:
         web_outcomes, web_rows, web_searches, web_cut = [], [], 0, False
@@ -2257,25 +2336,11 @@ def main(argv):
                                 "detail": f"phrase model unavailable: {reason}"}
         phases["phrases"] = since(asked)
 
-        # GitHub's search API allows thirty calls a minute, so each call costs two
-        # seconds of the answer's clock. One call per phrase, and the phrases take
-        # turns: half ask the names and descriptions, half ask the READMEs, so both
-        # fields are searched without paying for both on every phrase.
-        turn = itertools.count()
-
-        def searcher(query):
-            shape = f"{query} in:readme" if next(turn) % 2 else query
-            items, outcome = search_github(radar, shape, per_page=LIVE_ROWS_PER_SEARCH)
-            rows, seen = [], set()
-            for item in items or []:
-                name = item.get("full_name") or item.get("fullName") or ""
-                if name and name.lower() not in seen:
-                    seen.add(name.lower())
-                    rows.append({"full_name": name, "description": item.get("description") or "",
-                                 "topics": " ".join(item.get("topics") or []),
-                                 "sources": "live search",
-                                 "stars": item.get("stargazers_count")})
-            return rows, outcome
+        # A hundred rows a call, GitHub's own best-match order, default fields, and
+        # a pace the credential can afford: two seconds a call with a search token,
+        # six without. The window closes at SEARCH_DEADLINE rather than overrun.
+        searcher = Search(radar, token=search_token(settings),
+                          deadline=lambda: clock_started + SEARCH_DEADLINE)
 
         reranker = open_reranker(settings)
         web = open_web(settings)
@@ -2290,7 +2355,8 @@ def main(argv):
                                 candidates=settings["rerank.candidates"],
                                 web_searcher=(lambda query: web.search(query))
                                 if web is not None else None,
-                                web_queries=queries, web_max=settings["web.max_searches"])
+                                web_queries=queries, web_max=settings["web.max_searches"],
+                                search_lane=searcher.lane())
         answer["budget"]["phases"].update(phases)
         answer["budget"]["phases"]["total"] = since(clock_started)
         print(render_json(answer) if options["json"] else render_markdown(answer))

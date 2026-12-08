@@ -118,7 +118,8 @@ class LiveCase(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(urllib.request, "urlopen", github), \
              mock.patch.object(sys, "argv", [str(ROOT / INDEX), "--settings", self.settings]), \
-             mock.patch.dict(os.environ, {"GITHUB_TOKEN": "invented-test-value"}), \
+             mock.patch.dict(os.environ, {"GITHUB_TOKEN": "invented-test-value",
+                                          "GITRADAR_GITHUB_TOKEN": "invented-search-value"}), \
              redirect_stdout(out), redirect_stderr(err):
             code = self.module.main([str(ROOT / INDEX), "idea-check", idea, *flags,
                                      "--settings", self.settings, *extra])
@@ -137,7 +138,7 @@ class PlainSearchTests(LiveCase):
         for query in github.queries():
             self.assertNotIn("pushed:", query, query)
             self.assertNotIn("created:", query, query)
-        # One call per phrase; the phrases take turns between descriptions and readmes.
+        # One call per phrase, on the default fields.
         self.assertEqual(github.queries(), ["local memory store"])
 
     def test_an_old_repo_is_still_found_live(self):
@@ -147,11 +148,11 @@ class PlainSearchTests(LiveCase):
         names = [row["full_name"] for row in answer["parts"]["exists"]]
         self.assertEqual(names, ["acme/old-crate"])
 
-    def test_the_live_search_is_still_capped_at_eight_phrases(self):
-        answer, github = self.answer(idea="one, two, three, four, five, six, seven, eight, nine")
-        self.assertEqual(len(github.queries()), 8)       # eight phrases, one call each
+    def test_the_fallback_search_is_capped_at_eight_words(self):
+        answer, github = self.answer(idea="one, two, three, four, five, six, seven, eight, nine, ten")
+        self.assertEqual(len(github.queries()), self.module.LIVE_SEARCH_CAP)
         self.assertEqual(github.queries()[0], "one")
-        self.assertEqual(github.queries()[1], "two in:readme")
+        self.assertEqual(github.queries()[1], "two")
 
 
 class TypedOutcomeTests(LiveCase):

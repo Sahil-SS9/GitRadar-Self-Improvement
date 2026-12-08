@@ -111,7 +111,7 @@ class IndexTests(unittest.TestCase):
     def run_main(self, model_reply):
         seen = []
 
-        def searcher(radar, query, per_page=100):
+        def searcher(radar, query, per_page=100, token=None):
             seen.append(query)
             return [], {"state": "ok", "detail": ""}
 

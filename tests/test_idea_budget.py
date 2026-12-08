@@ -104,7 +104,7 @@ class BudgetCase(unittest.TestCase):
             clock.burn(chat_seconds)
             raise OSError("slow model")
 
-        def searcher(radar, query, per_page=10):
+        def searcher(radar, query, per_page=10, token=None):
             searches.append(query)
             clock.burn(search_seconds)
             return ([], {"state": "ok", "detail": ""})

@@ -67,7 +67,7 @@ class LiveReachCase(unittest.TestCase):
                                           argv=["probe", "--settings", self.settings])
         looked = []
 
-        def searcher(radar, query, per_page=10):
+        def searcher(radar, query, per_page=10, token=None):
             return (list(live_rows), {"state": "ok", "detail": ""}) if query == "filesystem local" else ([], {"state": "ok", "detail": ""})
 
         def labeller(name, at, token=None):

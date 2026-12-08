@@ -70,7 +70,7 @@ class RetrievalCase(unittest.TestCase):
         self.seed(index_rows)
         calls = []
 
-        def searcher(radar, query, per_page=30):
+        def searcher(radar, query, per_page=30, token=None):
             calls.append((query, per_page))
             return rows.get(query, []), {"state": "ok", "detail": ""}
 
@@ -101,21 +101,20 @@ class Maker:
 
 
 class RetrievalTests(RetrievalCase):
-    def test_the_phrases_take_turns_between_descriptions_and_readmes(self):
-        """Thirty calls a minute means two seconds a call: both fields, half each."""
-        phrases = ["one alpha", "two beta", "three gamma", "four delta"]
-        self.run_main("local notes", {}, Maker(phrases))
-        self.assertEqual(self.calls, [("one alpha", 30), ("two beta in:readme", 30),
-                                      ("three gamma", 30), ("four delta in:readme", 30)])
+    def test_every_term_is_one_call_on_the_default_fields(self):
+        """No field qualifier and no second shape: each term is one hundred rows."""
+        terms = ["one alpha", "two beta", "three gamma", "four delta"]
+        self.run_main("local notes", {}, Maker(terms))
+        self.assertEqual(self.calls, [(term, 100) for term in terms])
 
-    def test_a_repo_the_readme_search_finds_alone_still_reaches_the_answer(self):
-        readme_only = item("acme/readme-only", "a tool")
+    def test_a_repo_the_live_search_finds_alone_still_reaches_the_answer(self):
+        live_only = item("acme/live-only", "a tool")
         answer = self.run_main("local notes",
-                               {"local notes in:readme": [readme_only]},
+                               {"local notes": [live_only]},
                                Maker(["first phrase", "local notes"]))
         shown = [row["full_name"].lower() for bucket in ("exists", "dead", "unchecked")
                  for row in answer["parts"][bucket]]
-        self.assertIn("acme/readme-only", shown, shown)
+        self.assertIn("acme/live-only", shown, shown)
 
     def test_the_live_pool_is_not_cut_at_the_index_hundred(self):
         self.seed(100)
@@ -162,7 +161,8 @@ class RetrievalTests(RetrievalCase):
             self.module.search_github(radar, "notes index")
         self.assertTrue(seen)
         self.assertNotIn("sort=stars", seen[0], seen[0])
-        self.assertIn("per_page=30", seen[0], seen[0])
+        self.assertNotIn("in%3Areadme", seen[0], seen[0])
+        self.assertIn("per_page=100", seen[0], seen[0])
 
 
 if __name__ == "__main__":
