@@ -3,8 +3,8 @@
 With `-n 300`, the index half of the pool was sized to the rows asked for - so three
 hundred index rows filled the pool and every live row was cut off the end. The
 practice set hit it: each idea found nothing, while the same phrase found the repo
-by hand. The index's half is a fixed number of candidates; the rows asked for only
-decide how many of the merged pool are shown.
+by hand. The pool is now `ranking.pool` rows wide, whatever the answer asks for; the
+number asked for only decides how many of the pool are shown.
 """
 
 import io
@@ -41,10 +41,9 @@ class BigLimitTests(unittest.TestCase):
         settings["paths"] = {"data_dir": os.path.join(self.folder, "data"),
                              "output_dir": os.path.join(self.folder, "out")}
         settings["index"] = {"db_path": os.path.join(self.folder, "index.sqlite")}
-        settings["meaning"] = {"enabled": False}
+        settings["meaning"] = {"enabled": True, "socket": "/nonexistent.sock",
+                               "model": "fake-embed", "revision": "rev-1", "timeout": 2}
         settings["phrases"] = {"enabled": False}
-        settings["rerank"] = {"enabled": True, "socket": "/nonexistent.sock", "timeout": 2,
-                              "max_texts": 100, "candidates": 100}
         settings["web"] = {"enabled": False}
         json.dump(settings, open(self.settings, "w", encoding="utf-8"))
         os.makedirs(os.path.join(self.folder, "data"), exist_ok=True)
@@ -72,15 +71,23 @@ class BigLimitTests(unittest.TestCase):
             return {"state": "active", "detail": ""}
 
         class Flat:
-            error_type = self.module.MeaningUnavailable
+            """Every row the same distance from the idea: the votes decide."""
 
-            def rerank(self, query, texts):
-                return [0.0] * len(texts)
+            dim = 2
+
+            def encode(self, text):
+                return [1.0, 0.0]
+
+            def encode_query(self, text):
+                return [1.0, 0.0]
+
+            def describe(self):
+                return {"model": "fake-embed", "revision": "rev-1", "dim": 2}
 
         out = io.StringIO()
         with ExitStack() as stack:
             stack.enter_context(mock.patch.object(self.module, "search_github", searcher))
-            stack.enter_context(mock.patch.object(self.module, "open_reranker", return_value=Flat()))
+            stack.enter_context(mock.patch.object(self.module, "open_embedder", return_value=Flat()))
             stack.enter_context(mock.patch.object(self.module, "label_one", labeller))
             stack.enter_context(mock.patch.object(sys, "argv",
                                                  [str(ROOT / INDEX), "--settings", self.settings]))
@@ -96,9 +103,9 @@ class BigLimitTests(unittest.TestCase):
     def test_asking_for_a_large_answer_still_keeps_the_live_row(self):
         shown, answer = self.run_main(300)
         self.assertIn("acme/live-one", shown, shown[:5])
-        # The index's hundred candidates plus the live row - not three hundred index
-        # rows with the live row cut off the end.
-        self.assertEqual(len(shown), 101, len(shown))
+        # The pool is the ranking setting's three hundred rows, live row included -
+        # not three hundred index rows with the live row cut off the end.
+        self.assertEqual(len(shown), 300, len(shown))
 
     def test_a_small_answer_still_shows_only_what_was_asked_for(self):
         shown, answer = self.run_main(20)

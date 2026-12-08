@@ -4,7 +4,7 @@
 Two numbers per idea, and they are different questions:
 
   pool     - how many of the idea's listed repos the run found at all, anywhere in
-             the reranked pool (up to 300 rows; the rows are listed in rerank order,
+             the ranked pool (up to 300 rows; the rows are listed in ranked order,
              so the top twenty of that list is what a reader would see).
   top 20   - how many of them are in the first twenty rows.
 

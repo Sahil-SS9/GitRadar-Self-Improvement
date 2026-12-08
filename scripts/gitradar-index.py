@@ -75,7 +75,8 @@ MeaningUnavailable = MEANING.MeaningUnavailable
 MeaningStale = MEANING.MeaningStale
 Embedder = MEANING.Embedder
 Phrases = MEANING.Phrases
-Reranker = MEANING.Reranker
+fuse = MEANING.fuse
+cosine = MEANING.cosine
 pack_vector = MEANING.pack_vector
 unpack_vector = MEANING.unpack_vector
 cosine = MEANING.cosine
@@ -963,14 +964,6 @@ def open_embedder(settings):
                     timeout=settings["meaning.timeout"])
 
 
-def open_reranker(settings):
-    """The rerank adapter from the settings, or None when reranking is off."""
-    if not settings["rerank.enabled"]:
-        return None
-    return Reranker(settings["rerank.socket"], timeout=settings["rerank.timeout"],
-                    max_texts=settings["rerank.max_texts"])
-
-
 def open_web(settings, environ=None):
     """The web lane from the settings, or None when it is off.
 
@@ -1385,9 +1378,9 @@ BUSY_WINDOWS = ((4 * 60 + 25, 5 * 60 + 45), (6 * 60 + 10, 6 * 60 + 45), (9 * 60 
 LIVE_SEARCH_CAP = 8          # the word-pair fallback's own cap
 LIVE_ROWS_PER_SEARCH = 100
 MAX_QUERIES = 16            # ten keywords and six phrases, deduped, from one model call
-# The index's hundred is its own pool; a lane that brings rows makes the pool
-# bigger, up to a size the rerank and the clock can still take.
-POOL_CAP = 300
+# Every lane's rows go into one pool, and the pool has a ceiling the meaning pass
+# can still rank inside the answer's clock.
+RANK_POOL = 300
 PHRASES_SYSTEM = Phrases.SYSTEM
 QUIET_DAYS = 90
 NOTE_KIND = "note"
@@ -1612,26 +1605,6 @@ class Search:
         return search_github(self.radar, query, per_page=self.per_page, token=self.token)
 
 
-def interleave_live(rows, live_only):
-    """Without a reranker, live hits take every other place rather than the tail.
-
-    The order is deterministic: an index row, then a live hit, then an index row,
-    and so on. A search that answered is not silently dropped past the twentieth
-    row just because the index had a hundred candidates of its own.
-    """
-    if not live_only:
-        return rows
-    live = [row for row in rows if row["full_name"].lower() in live_only]
-    index = [row for row in rows if row["full_name"].lower() not in live_only]
-    woven = []
-    while index or live:
-        if index:
-            woven.append(index.pop(0))
-        if live:
-            woven.append(live.pop(0))
-    return woven
-
-
 def summarise_web(outcomes):
     """One line for the web lane: ok, partial, refused, failed or unavailable."""
     if not outcomes:
@@ -1684,7 +1657,7 @@ def lane_state(state, rows):
 
 
 def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
-             meaning=None, phrases=None, phrase_method="sentence", budget=None, rerank=None,
+             meaning=None, phrases=None, phrase_method="sentence", budget=None, ranking=None,
              phrases_lane=None, meaning_keys=None, web=None):
     """The four parts, every row linked to its source."""
     meaning = dict(meaning or {"state": "off", "detail": ""})
@@ -1727,7 +1700,7 @@ def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
         "meaning": dict(meaning or {"state": "off", "detail": ""}),
         "budget": dict(budget or {"seconds": int(ANSWER_SECONDS), "elapsed": 0.0,
                                   "searches_cut_short": 0, "rows_left_unchecked": 0}),
-        "rerank": dict(rerank or {"state": "off", "detail": "", "candidates": 0, "shown": 0}),
+        "ranking": dict(ranking or {"state": "off", "detail": "", "candidates": 0, "lifted": 0}),
         "lanes": [
             {"lane": "index", "state": "ok" if searched.get("index") else "empty",
              "detail": f"{searched.get('index', 0)} rows from the index",
@@ -1736,10 +1709,12 @@ def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
              "state": lane_state((meaning or {"state": "off"})["state"], (meaning or {}).get("rows", 0)),
              "detail": (meaning or {}).get("detail") or "",
              "searches": (meaning or {}).get("searches", 0), "rows": (meaning or {}).get("rows", 0)},
-            {"lane": "rerank", "state": (rerank or {"state": "off"})["state"],
-             "detail": (rerank or {}).get("detail") or "",
-             "searches": 1 if (rerank or {}).get("state") == "ok" else 0,
-             "rows": (rerank or {}).get("shown", 0)},
+            {"lane": "ranking", "state": lane_state((ranking or {"state": "off"})["state"],
+                                                    (ranking or {}).get("lifted", 0)),
+             "detail": (ranking or {}).get("detail") or (
+                 f"{len(repos)} rows ranked on meaning" if (ranking or {}).get("state") == "ok" else ""),
+             "searches": (ranking or {}).get("candidates", 0),
+             "rows": (ranking or {}).get("lifted", 0)},
             {"lane": "phrases", "state": (phrases_lane or {"state": "off"})["state"],
              "detail": (phrases_lane or {}).get("detail") or "",
              "searches": 0, "rows": (phrases_lane or {}).get("rows", 0)},
@@ -1814,6 +1789,21 @@ WEB_SECONDS = 8.0
 SEARCH_DEADLINE = 40.0
 WEB_DEADLINE = 48.0
 LOOKUP_DEADLINE = 50.0
+RANK_DEADLINE = 48.0
+
+# The measured ranking: what the idea means decides, what the searches agree on
+# breaks the near-ties. Equal weights would let a popular-but-irrelevant repo tie
+# with the right one and win on its vote position.
+MEANING_WEIGHT = 0.7
+VOTES_WEIGHT = 0.3
+
+
+def _scaled(values):
+    """A list of numbers as 0 to 1 across the list; all equal reads as zero."""
+    low, high = min(values), max(values)
+    if high <= low:
+        return [0.0 for _ in values]
+    return [(value - low) / (high - low) for value in values]
 
 
 def _elapsed(started, clock):
@@ -1826,12 +1816,12 @@ def _elapsed(started, clock):
 def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, sleeper=None,
                    lookup=None, clock=None, meaning=None, phrases=None, queries=None,
                    phrases_lane=None, meaning_keys=None,
-                   phrase_method="sentence", limit=None, reranker=None, candidates=100,
-                   web_searcher=None, web_queries=None, web_max=5, search_lane=None):
+                   phrase_method="sentence", limit=None, embedder=None, pool=RANK_POOL,
+                   web_searcher=None, web_queries=None, web_max=5):
     """Search the index and, when the clock allows, GitHub; label every row."""
     sleeper = sleeper or time.sleep
     phases = {}
-    live_state, live_detail, live_rows = "ok", "", []
+    live_state, live_detail, live_rows, live_lists = "ok", "", [], []
     live_searches = 0
     window = busy_window(now)
     queries = list(queries) if queries else live_queries(idea)
@@ -1861,6 +1851,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
             rows, outcome = searcher(query)
             outcomes.append(outcome)
             live_rows.extend(rows or [])
+            live_lists.append([row["full_name"].lower() for row in rows or []])
         live_searches = len(outcomes)
         phases["searches"] = round(_elapsed(now, clock) - search_started, 1)
         live_state, live_detail = summarise_live(outcomes)
@@ -1870,10 +1861,12 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                 f" the {int(ANSWER_SECONDS)}-second time budget")
             if live_state == "ok":
                 live_state = "partial"
-        if search_lane and live_state == "ok":
+        lane_of = getattr(searcher, "lane", None)
+        if callable(lane_of) and live_state == "ok":
             # What the credential bought: a token session reads ok, an anonymous
-            # one reads reduced with its reason, never ok.
-            live_state, live_detail = search_lane["state"], search_lane["detail"]
+            # one reads reduced with its reason, never ok. Counted after the
+            # searches, so the lane names how many were actually made.
+            live_state, live_detail = lane_of()["state"], lane_of()["detail"]
     web = None
     if web_searcher is not None:
         web_outcomes, web_rows, web_searches, web_cut = [], [], 0, False
@@ -1895,50 +1888,71 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                 web_state = "partial"
         web = {"state": web_state, "detail": web_detail, "searches": web_searches,
                "rows": len(web_rows)}
+        if web_rows:
+            live_lists.append([row["full_name"].lower() for row in web_rows])
         live_rows.extend(web_rows)
-    # Live hits must be inside the pool, not behind it. The index search fetches
-    # a hundred candidates, so appending live rows after them would push every
-    # live hit past the pool and out of sight - which is what the exam found.
-    index_keys = {row["full_name"].lower() for row in index_rows}
-    live_only = {row["full_name"].lower() for row in live_rows} - index_keys
-    if reranker is not None:
-        merged = merge_live(index_rows, live_rows, lookup)[:POOL_CAP]
-    else:
-        merged = interleave_live(merge_live(index_rows, live_rows, lookup), live_only)
-    rerank_started = _elapsed(now, clock)
-    if reranker is not None and merged:
-        candidates = merged[:POOL_CAP]
-        # Name, description and topics together: a repo whose description is one
-        # vague line but whose topics are the thing itself is otherwise ranked on
-        # the vague line. Stars are not in the text - a small or new repo must win
-        # on what it is, not lose on how many stars it has.
-        texts = [rerank_text(row) for row in candidates]
+    # Every list votes. Each search's own order is one, and the index's own
+    # candidates are another, so a repo three searches agree on beats one that only
+    # one of them found. The pool is the union of all of them, three hundred rows at
+    # most: the index's hundred no longer own it, which is what the last exam found.
+    rank_started = _elapsed(now, clock)
+    merged = merge_live(index_rows, live_rows, lookup)
+    by_key = {row["full_name"].lower(): row for row in merged}
+    vote_lists = [[row["full_name"].lower() for row in index_rows]] + live_lists
+    vote_keys = fuse([keys for keys in vote_lists if keys], pool)
+    candidates = [by_key[key] for key in vote_keys if key in by_key][:pool]
+    # Then meaning: the top of the pool is embedded as name, description and topics
+    # together, and its order is fused with the votes. Neither order can bury the
+    # other, and a repo whose description is vague but whose topics are the thing
+    # itself is judged on both.
+    if embedder is not None and candidates and _elapsed(now, clock) < RANK_DEADLINE:
         try:
-            scores = reranker.rerank(idea, texts)
+            idea_vector = embedder.encode_query(idea)
+            vectors = [embedder.encode(rank_text(row)) for row in candidates]
         except MeaningUnavailable as error:
-            rerank = {"state": "unavailable", "detail": f"rerank unavailable: {error}",
-                      "candidates": len(candidates), "shown": 0}
+            ranking = {"state": "unavailable", "detail": f"ranking unavailable: {error}",
+                       "candidates": len(candidates), "lifted": 0}
         except MeaningStale as error:
-            rerank = {"state": "stale", "detail": f"{error}; rebuild the index",
-                      "candidates": len(candidates), "shown": 0}
+            ranking = {"state": "stale", "detail": f"{error}; rebuild the index",
+                       "candidates": len(candidates), "lifted": 0}
         else:
-            order = sorted(range(len(candidates)), key=lambda index: (-scores[index], index))
-            merged = [candidates[index] for index in order] + merged[len(candidates):]
-            rerank = {"state": "ok", "detail": "", "candidates": len(candidates),
-                      "shown": 0, "top_score": round(max(scores), 3) if scores else None}
-    elif reranker is not None:
-        rerank = {"state": "ok", "detail": "nothing to rerank", "candidates": 0, "shown": 0}
+            scores = [cosine(idea_vector, vector) for vector in vectors]
+            meaning_keys = [candidates[place]["full_name"].lower() for place in
+                            sorted(range(len(candidates)),
+                                   key=lambda place: (-scores[place], place))]
+            voted = {key: place for place, key in enumerate(vote_keys)}
+            lifted = sum(1 for place, key in enumerate(meaning_keys)
+                         if voted.get(key, len(voted)) > place)
+            # Meaning leads, the votes decide the near-ties: the measurement had
+            # meaning ranking right on everything it was shown, and the votes are
+            # what several searches agreeing is worth. A plain reciprocal-rank
+            # fusion of two full orders cannot reorder them at all - any swap scores
+            # the same - so the two are weighted, not fused blindly.
+            keys = [row["full_name"].lower() for row in candidates]
+            by_meaning = _scaled(scores)
+            by_votes = _scaled([1.0 / (60 + rank) for rank in range(len(keys))])
+            combined = {key: MEANING_WEIGHT * by_meaning[place] + VOTES_WEIGHT * by_votes[place]
+                        for place, key in enumerate(keys)}
+            order = sorted(combined, key=lambda key: (-combined[key], voted.get(key, 0)))
+            merged = [by_key[key] for key in order if key in by_key] + \
+                     [row for row in merged if row["full_name"].lower() not in set(order)]
+            ranking = {"state": "ok", "detail": "", "candidates": len(candidates),
+                       "lifted": lifted}
+    elif embedder is not None and candidates:
+        ranking = {"state": "unavailable", "detail": "no time left to rank on meaning",
+                   "candidates": len(candidates), "lifted": 0}
+        merged = candidates + [row for row in merged
+                               if row["full_name"].lower() not in set(vote_keys)]
     else:
-        rerank = {"state": "off", "detail": "", "candidates": 0, "shown": 0}
-    phases["rerank"] = round(_elapsed(now, clock) - rerank_started, 1)
+        merged = candidates + [row for row in merged
+                               if row["full_name"].lower() not in set(vote_keys)]
+        ranking = {"state": "off", "detail": "", "candidates": len(candidates), "lifted": 0}
+    phases["ranking"] = round(_elapsed(now, clock) - rank_started, 1)
     if limit:
         # The answer is -n rows, and only those rows are worth a core call: a
         # check that looks up fifty repos to show ten is both slower than the
-        # bar and asking GitHub questions nobody reads.
+        # bar and an API question nobody reads.
         merged = merged[:limit]
-    if reranker is not None and rerank["state"] == "ok":
-        # What the reranker put in front of the reader, not what it was given.
-        rerank["shown"] = len(merged)
     lookups_started = _elapsed(now, clock)
     labels, late = {}, 0
     for row in merged:
@@ -1959,7 +1973,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                      "live_searches": live_searches}, live_state, live_detail,
                     meaning=meaning, phrases=queries, phrase_method=phrase_method,
                     phrases_lane=phrases_lane, meaning_keys=meaning_keys,
-                    budget=budget, rerank=rerank, web=web)
+                    budget=budget, ranking=ranking, web=web)
 
 
 def render_json(answer):
@@ -1999,8 +2013,8 @@ def render_markdown(answer):
         detail = lane.get("detail") or ""
         if lane["lane"] == "meaning" and lane["state"] == "unavailable":
             lines.append("- meaning: meaning search unavailable" + (f" ({detail})" if detail else ""))
-        elif lane["lane"] == "rerank" and lane["state"] == "unavailable":
-            lines.append(f"- rerank: rerank unavailable" + (f" ({detail})" if detail else ""))
+        elif lane["lane"] == "ranking" and lane["state"] == "unavailable":
+            lines.append("- ranking: meaning ranking unavailable" + (f" ({detail})" if detail else ""))
         else:
             counts = ""
             if lane.get("searches") or lane.get("rows"):
@@ -2051,7 +2065,7 @@ def parse_args(args):
     as_json = "--json" in args
     if as_json:
         args = [arg for arg in args if arg != "--json"]
-    # Twenty rows by default: the rerank pass can only earn its keep if the
+    # Twenty rows by default: the ranking pass can only earn its keep if the
     # rows it puts first are actually shown.
     limit = 20
     if raw_limit is not None:
@@ -2163,8 +2177,12 @@ def idea_rows(db_path, query, limit, embedder=None, report=None):
         conn.close()
 
 
-def rerank_text(row):
-    """The one line the reranker reads for a repo: its name, its description, its topics."""
+def rank_text(row):
+    """What a repo is, in one line: its name, its description, its topics - and no stars.
+
+    A star count in the text is a popularity prior dressed up as relevance, and the
+    measured fault was small or new repos sinking for having few of them.
+    """
     tail = [part for part in (row.get("description") or "",
                               f"topics: {row['topics']}" if row.get("topics") else "") if part]
     name = row.get("full_name") or ""
@@ -2281,12 +2299,11 @@ def main(argv):
         if settings["meaning.enabled"]:
             embedder = open_embedder(settings)
             meaning = {"state": "ok", "detail": "", "model": settings["meaning.model"]}
-        # The rerank pass can only reorder what it is given, so the index search
-        # fetches the candidate pool, not just the rows that will be shown.
-        # The index's half of the pool is a fixed number of candidates, not the
-        # number of rows asked for: -n 300 must not turn the pool into three hundred
-        # index rows and squeeze every live row out of it.
-        pool = settings["rerank.candidates"] if settings["rerank.enabled"] else options["limit"]
+        # The ranking pass can only reorder what it is given, so the index search
+        # fetches the pool, not just the rows that will be shown. It is a fixed
+        # number of candidates, not the number of rows asked for: -n 300 must not
+        # turn the pool into three hundred index rows and squeeze every live row out.
+        pool = settings["ranking.pool"] if settings["meaning.enabled"] else options["limit"]
         phases = {}
         clock_started = time.monotonic()
 
@@ -2342,7 +2359,7 @@ def main(argv):
         searcher = Search(radar, token=search_token(settings),
                           deadline=lambda: clock_started + SEARCH_DEADLINE)
 
-        reranker = open_reranker(settings)
+        ranker = embedder if settings["meaning.enabled"] else None
         web = open_web(settings)
         answer = run_idea_check(options["idea"], now, options["wait"], repos, notes, searcher,
                                 lambda name, at: label_one(name, at, token),
@@ -2351,12 +2368,11 @@ def main(argv):
                                 meaning=meaning, queries=queries, phrase_method=phrase_method,
                                 phrases_lane=phrases_lane,
                                 meaning_keys=report.get("meaning_keys"),
-                                limit=options["limit"], reranker=reranker,
-                                candidates=settings["rerank.candidates"],
+                                limit=options["limit"], embedder=ranker,
+                                pool=settings["ranking.pool"],
                                 web_searcher=(lambda query: web.search(query))
                                 if web is not None else None,
-                                web_queries=queries, web_max=settings["web.max_searches"],
-                                search_lane=searcher.lane())
+                                web_queries=queries, web_max=settings["web.max_searches"])
         answer["budget"]["phases"].update(phases)
         answer["budget"]["phases"]["total"] = since(clock_started)
         print(render_json(answer) if options["json"] else render_markdown(answer))

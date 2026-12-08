@@ -23,7 +23,6 @@ import struct
 DEFAULT_TIMEOUT = 5.0
 CHAT_TIMEOUT = 30.0
 FUSION_K = 60
-MAX_RERANK_TEXTS = 100
 
 
 class MeaningUnavailable(Exception):
@@ -84,82 +83,6 @@ class Embedder:
 
     def describe(self):
         return {"model": self.model, "revision": self.revision, "dim": self.dim}
-
-
-# The service drops a request over 256 KB - it closes the socket, and the caller
-# sees a broken pipe rather than an answer. Both limits are the caller's problem:
-# a description is trimmed to the length that changes a score, and batches are
-# cut by bytes as well as by count.
-MAX_RERANK_BYTES = 200_000
-MAX_TEXT_CHARS = 512
-
-
-class Reranker:
-    """The same service's cross-encoder: a query and up to MAX texts, one batch at a time."""
-
-    MAX_TEXTS = MAX_RERANK_TEXTS
-
-    def __init__(self, path, timeout=DEFAULT_TIMEOUT, max_texts=MAX_TEXTS):
-        self.path = path
-        self.timeout = float(timeout or DEFAULT_TIMEOUT)
-        self.max_texts = int(max_texts or MAX_TEXTS)
-
-    @staticmethod
-    def _body(query, texts):
-        return (json.dumps({"op": "rerank", "query": query, "texts": texts}) + "\n").encode()
-
-    def _pack(self, query, texts):
-        """Batches the service will take: at most max_texts, at most MAX_RERANK_BYTES."""
-        base = len(self._body(query, []))
-        batch, size = [], base
-        for text in texts:
-            text = text[:MAX_TEXT_CHARS]
-            cost = len(self._body(query, [text])) - base
-            if batch and (len(batch) >= self.max_texts or size + cost > MAX_RERANK_BYTES):
-                yield batch
-                batch, size = [], base
-            batch.append(text)
-            size += cost
-        if batch:
-            yield batch
-
-    def _call(self, query, texts):
-        try:
-            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            client.settimeout(self.timeout)
-            client.connect(self.path)
-        except OSError as error:
-            raise MeaningUnavailable(f"{self.path}: {error}") from error
-        try:
-            client.sendall(self._body(query, texts))
-            buffer = b""
-            while b"\n" not in buffer:
-                chunk = client.recv(1 << 20)
-                if not chunk:
-                    break
-                buffer += chunk
-        except OSError as error:
-            raise MeaningUnavailable(f"{self.path}: {error}") from error
-        finally:
-            client.close()
-        line = buffer.split(b"\n", 1)[0]
-        if not line:
-            raise MeaningUnavailable("the service closed without an answer")
-        try:
-            answer = json.loads(line.decode("utf-8", "replace"))
-        except ValueError as error:
-            raise MeaningUnavailable("the answer was not JSON") from error
-        scores = answer.get("scores")
-        if not answer.get("ok") or not isinstance(scores, list) or len(scores) != len(texts):
-            raise MeaningUnavailable(str(answer.get("error") or "rerank refused"))
-        return [float(score) for score in scores]
-
-    def rerank(self, query, texts):
-        """Scores for every text, in order, in batches the service will accept."""
-        scores = []
-        for batch in self._pack(query, texts):
-            scores.extend(self._call(query, batch))
-        return scores
 
 
 class Phrases:

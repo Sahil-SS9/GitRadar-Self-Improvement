@@ -100,7 +100,7 @@ class IndexTests(unittest.TestCase):
         settings["meaning"] = {"enabled": False}
         settings["phrases"] = {"enabled": True, "endpoint": "http://127.0.0.1:9/v1/chat/completions",
                                "model": "auto", "timeout": 1}
-        settings["rerank"] = {"enabled": False}
+        settings["meaning"] = {"enabled": False}
         settings["web"] = {"enabled": False}
         json.dump(settings, open(self.settings, "w", encoding="utf-8"))
         os.makedirs(os.path.join(self.folder, "data"), exist_ok=True)

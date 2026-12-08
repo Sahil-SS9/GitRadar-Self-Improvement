@@ -138,13 +138,6 @@
     "model": "auto",
     "timeout": 20
   },
-  "rerank": {
-    "enabled": true,
-    "socket": "/run/severian/embed.sock",
-    "timeout": 3,
-    "max_texts": 100,
-    "candidates": 100
-  },
   "web": {
     "enabled": false,
     "url": "http://127.0.0.1:8088/mcp",
@@ -155,5 +148,8 @@
   },
   "github": {
     "search_token_env": "GITRADAR_GITHUB_TOKEN"
+  },
+  "ranking": {
+    "pool": 300
   }
 }

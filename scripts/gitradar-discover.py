@@ -264,14 +264,8 @@ SETTING_SPECS = {
     "phrases.endpoint": Setting(_is_text, "http://127.0.0.1:8091/v1/chat/completions", "an http(s) address"),
     "phrases.model": Setting(_is_text, "auto", "a model name"),
     "phrases.timeout": Setting(_is_count, 20, "a whole number, 0 or more"),
-    # Stage 3C: the fused candidates are reranked before they are shown, so the
-    # rows that reach the reader are the ones the cross-encoder likes, not just
-    # the ones the two searches happened to agree on.
-    "rerank.enabled": Setting(_is_flag, True, "true or false"),
-    "rerank.socket": Setting(_is_text, "/run/severian/embed.sock", "a socket path"),
-    "rerank.timeout": Setting(_is_count, 3, "a whole number, 0 or more"),
-    "rerank.max_texts": Setting(_is_count, 100, "a whole number, 0 or more"),
-    "rerank.candidates": Setting(_is_count, 100, "a whole number, 0 or more"),
+    # Stage 3G: the pool the meaning pass ranks, after the searches have voted.
+    "ranking.pool": Setting(_is_count, 300, "a whole number, 0 or more"),
     # Stage 3C: the web lane. The settings carry the environment variable's
     # NAME; the token is read at use and never written here or anywhere else.
     "web.enabled": Setting(_is_flag, False, "true or false"),

@@ -86,7 +86,7 @@ class WebCase(unittest.TestCase):
         settings["index"] = {"db_path": os.path.join(self.folder, "index.sqlite")}
         settings["meaning"] = {"enabled": False}
         settings["phrases"] = {"enabled": False}
-        settings["rerank"] = {"enabled": False}
+        settings["meaning"] = {"enabled": False}
         settings["web"] = {"enabled": True, "url": "http://127.0.0.1:8088/mcp",
                            "token_env": TOKEN_NAME, "timeout": 5, "max_searches": 5, "limit": 10}
         json.dump(settings, open(self.settings, "w", encoding="utf-8"))

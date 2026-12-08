@@ -28,7 +28,7 @@ class LaneCase(unittest.TestCase):
         settings["index"] = {"db_path": os.path.join(self.folder, "index.sqlite")}
         settings["meaning"] = {"enabled": False}
         settings["phrases"] = {"enabled": False}
-        settings["rerank"] = {"enabled": False}
+        settings["meaning"] = {"enabled": False}
         settings["web"] = {"enabled": False}
         json.dump(settings, open(self.settings, "w", encoding="utf-8"))
         os.makedirs(os.path.join(self.folder, "data"), exist_ok=True)
@@ -71,7 +71,7 @@ class LaneStatusTests(LaneCase):
         answer, _ = self.run_main()
         lanes = {lane["lane"]: lane for lane in answer["lanes"]}
         self.assertEqual(set(lanes),
-                         {"index", "meaning", "phrases", "rerank", "github", "web"})
+                         {"index", "meaning", "phrases", "ranking", "github", "web"})
         for lane in lanes.values():
             self.assertTrue(lane["state"], lane)
             self.assertIn("detail", lane)
@@ -81,7 +81,7 @@ class LaneStatusTests(LaneCase):
         lanes = {lane["lane"]: lane for lane in answer["lanes"]}
         self.assertEqual(lanes["meaning"]["state"], "off")
         self.assertEqual(lanes["phrases"]["state"], "off")
-        self.assertEqual(lanes["rerank"]["state"], "off")
+        self.assertEqual(lanes["ranking"]["state"], "off")
         self.assertEqual(lanes["web"]["state"], "off")
 
     def test_a_refused_github_search_is_never_reported_as_ok(self):
@@ -153,7 +153,7 @@ class LaneStatusTests(LaneCase):
 
     def test_the_markdown_carries_one_line_per_lane(self):
         text, _ = self.run_main(as_json=False)
-        for name in ("index", "meaning", "rerank", "github", "web"):
+        for name in ("index", "meaning", "ranking", "github", "web"):
             self.assertRegex(text, rf"(?m)^- {name}: ", f"no lane line for {name}")
 
     def test_a_skipped_search_carries_the_reason_in_the_lane_line(self):
