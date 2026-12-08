@@ -125,6 +125,11 @@
       "../notes/idea-reviews/*.html"
     ]
   },
+  "learning": {
+    "enabled": false,
+    "record_impressions": false,
+    "min_marks": 100
+  },
   "demand": {
     "db_path": "../data/demand.sqlite",
     "window_days": 365,

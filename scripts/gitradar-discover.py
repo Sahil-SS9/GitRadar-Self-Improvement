@@ -116,6 +116,11 @@ def _is_word_list(value):
     )
 
 
+def _is_min_marks(value):
+    """The marks bar for learning: a whole number, 50 or more, never lowered below that."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 50
+
+
 def _is_flag(value):
     """A switch is true or false, never the string "true" or the number 1."""
     return isinstance(value, bool)
@@ -252,6 +257,11 @@ SETTING_SPECS = {
     "index.radar_state_dir": Setting(_is_text, None, "a folder path", True),
     "index.catalog_path": Setting(_is_text, None, "a JSON file path", True),
     "index.note_paths": Setting(_is_path_list, [], "a list of file, folder or glob paths (no blanks)"),
+    # ── Stage 4b: learning from marks ──
+    # Off, and inert: nothing is read, written or reordered until a version is activated.
+    "learning.enabled": Setting(_is_flag, False, "true or false"),
+    "learning.record_impressions": Setting(_is_flag, False, "true or false"),
+    "learning.min_marks": Setting(_is_min_marks, 100, "a whole number, 50 or more"),
     # ── Stage 4a: who is asking ──
     # Off, and inert, until demand.db_path is set and a source is switched on.
     "demand.db_path": Setting(_is_text, None, "a file path", True),
