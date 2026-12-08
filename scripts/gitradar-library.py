@@ -772,22 +772,25 @@ def _lost_lines(survivor_text, dropped_text):
     return [l.strip() for l in _lost_raw(survivor_text, dropped_text)]
 
 
+EARLIER_TEXT = "Earlier text of this page"
+
+
 def _join_extra(survivor, dropped, removed):
     """Append each dropped page's extra lines under "## Merged from <removed page>". Returns (text, headings).
 
-    A dropped page that is itself the surviving file (its text lost to a newer page) is labelled with the
-    removed page(s) of the group, never with its own name.
+    Lines from a removed page go under "Merged from <that page>". Lines from the surviving file's own
+    earlier text (it lost to a newer page) go under "Earlier text of this page", never under a page name.
     """
     joined = []
     for name, text in dropped:
-        label = name if name in removed else ", ".join(removed)
+        label = name if name in removed else EARLIER_TEXT
         extra, seen = [], set()
         for line in _lost_raw(survivor, text):
             if line.strip() not in seen:
                 seen.add(line.strip())
                 extra.append(line)
         if extra:
-            survivor = survivor.rstrip("\n") + f"\n\n## Merged from {label}\n\n" + "\n".join(extra) + "\n"
+            survivor = survivor.rstrip("\n") + f"\n\n## {label if label == EARLIER_TEXT else 'Merged from ' + label}\n\n" + "\n".join(extra) + "\n"
             joined.append(label)
     return survivor, joined
 
@@ -972,9 +975,13 @@ def _merge_plan_check(plan, wiki_dir, originals):
         if _field_value(survivor, "merged_from") != "[" + ", ".join(names) + "]":
             bad(f"{group['survivor']} does not name the pages it came from")
         own = os.path.basename(group["survivor"])
-        for label in re.findall(r"^## Merged from (.+)$", survivor, re.M):
-            if own in label.split(", ") or any(part not in names for part in label.split(", ")):
-                bad(f"{group['survivor']} has a heading that does not name a removed page: {label}")
+        for label in re.findall(r"^## (?:Merged from (.*)|(Earlier text of this page.*))$", survivor, re.M):
+            merged, earlier = label
+            if earlier:
+                if earlier != EARLIER_TEXT:
+                    bad(f"{group['survivor']} has an unknown heading: {earlier}")
+            elif merged not in {os.path.basename(r) for r in group["removed"]} or merged == own:
+                bad(f"{group['survivor']} has a heading that does not name one removed page: {merged}")
         olds = [_text(originals[p]) for p in group["removed"] + [group["survivor"]]]
         olds = [repair_header(t) for t in olds]
         for old_text in olds:
