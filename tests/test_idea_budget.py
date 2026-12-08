@@ -146,5 +146,61 @@ class BudgetCase(unittest.TestCase):
         self.assertIn("time", unchecked[0]["state"] + unchecked[0].get("detail", ""))
 
 
+class WorstCaseDirectTests(unittest.TestCase):
+    """Every slow path at once: chat 20 s, five 8-second searches, five 8-second
+    web searches and five-second lookups. The answer must still be under a minute."""
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        self.folder = tempfile.mkdtemp(prefix="gitradar-worst-")
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.settings = os.path.join(self.folder, "settings.json")
+        with open(ROOT / "config" / "settings.example.json", encoding="utf-8") as handle:
+            settings = json.load(handle)
+        settings["paths"] = {"data_dir": os.path.join(self.folder, "data"),
+                             "output_dir": os.path.join(self.folder, "out")}
+        settings["index"] = {"db_path": os.path.join(self.folder, "index.sqlite")}
+        settings["meaning"] = {"enabled": False}
+        settings["phrases"] = {"enabled": False}
+        settings["rerank"] = {"enabled": False}
+        settings["web"] = {"enabled": True, "url": "http://127.0.0.1:8088/mcp",
+                           "token_env": "WORST_CASE_TOKEN", "timeout": 8,
+                           "max_searches": 5, "limit": 10}
+        json.dump(settings, open(self.settings, "w", encoding="utf-8"))
+        os.makedirs(os.path.join(self.folder, "data"), exist_ok=True)
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "invented-test-value"}):
+            self.module = load_module("worst_probe", INDEX,
+                                      argv=["probe", "--settings", self.settings])
+
+    def test_everything_slow_at_once_is_still_under_a_minute(self):
+        clock = Clock(datetime(2026, 12, 8, 1, 0, tzinfo=timezone.utc))
+        now = clock.now()
+        rows = [{"full_name": f"acme/tool-{number:02d}", "state": "active", "detail": "",
+                 "description": "a filesystem for local notes", "stars": 1, "sources": "catalog"}
+                for number in range(20)]
+
+        def searcher(query):
+            clock.burn(8.0)
+            return [], {"state": "ok", "detail": ""}
+
+        def web_searcher(query):
+            clock.burn(28.0)          # a web call that hangs to its timeout and beyond
+            return [], {"state": "ok", "detail": ""}
+
+        def labeller(name, at):
+            clock.burn(5.0)
+            return {"state": "active", "detail": "", "description": "", "stars": 1, "sources": "catalog"}
+
+        answer = self.module.run_idea_check(
+            "filesystem local notes memory recall", now, False, rows, [], searcher, labeller,
+            clock=clock.now, queries=["a", "b", "c", "d", "e"], limit=20,
+            web_searcher=web_searcher, web_queries=["a", "b", "c", "d", "e"], web_max=5)
+        self.assertLessEqual(answer["budget"]["elapsed"], 60, answer["budget"])
+        self.assertGreater(answer["budget"]["searches_cut_short"], 0, answer["budget"])
+        lanes = {lane["lane"]: lane for lane in answer["lanes"]}
+        self.assertLess(lanes["web"]["searches"], 5, lanes["web"])
+
+
 if __name__ == "__main__":
     unittest.main()

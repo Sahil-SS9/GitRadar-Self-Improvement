@@ -1703,8 +1703,14 @@ def merge_live(index_rows, live_rows, lookup=None):
     return merged
 
 
+# One minute is the bar; these are the latest moments a slow thing may start, so
+# that the worst case - every call hanging to its own timeout - still lands inside
+# it. Searches are cheap and go first, the web lane next, checks last: a row that
+# cannot be checked in time is reported unchecked rather than guessed.
 ANSWER_SECONDS = 55.0
-LOOKUP_RESERVE = 15.0
+SEARCH_DEADLINE = 28.0
+WEB_DEADLINE = 40.0
+LOOKUP_DEADLINE = 46.0
 
 
 def _elapsed(started, clock):
@@ -1742,7 +1748,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
         for position, query in enumerate(queries, start=1):
             # A slow model or slow search must not eat the whole answer: search
             # while there is time left for the rows a search would produce.
-            if _elapsed(now, clock) > ANSWER_SECONDS - LOOKUP_RESERVE:
+            if _elapsed(now, clock) > SEARCH_DEADLINE:
                 cut_short = len(queries) - position + 1
                 break
             rows, outcome = searcher(query)
@@ -1760,7 +1766,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     if web_searcher is not None:
         web_outcomes, web_rows, web_searches, web_cut = [], [], 0, False
         for query in (web_queries or queries)[:web_max]:
-            if _elapsed(now, clock) > ANSWER_SECONDS - LOOKUP_RESERVE:
+            if _elapsed(now, clock) > WEB_DEADLINE:
                 web_cut = True
                 break
             rows, outcome = web_searcher(query)
@@ -1815,7 +1821,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
         rerank["shown"] = len(merged)
     labels, late = {}, 0
     for row in merged:
-        if _elapsed(now, clock) >= ANSWER_SECONDS:
+        if _elapsed(now, clock) >= LOOKUP_DEADLINE:
             # No time left: say so, rather than guess or spend more.
             labels[row["full_name"]] = {"state": "unchecked",
                                         "detail": "no time left to check this one"}
@@ -1823,7 +1829,8 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
         else:
             labels[row["full_name"]] = labeller(row["full_name"], now)
     budget = {"seconds": int(ANSWER_SECONDS), "elapsed": round(_elapsed(now, clock), 1),
-              "searches_cut_short": cut_short, "rows_left_unchecked": late}
+              "searches_cut_short": cut_short, "rows_left_unchecked": late,
+              "search_deadline": int(SEARCH_DEADLINE), "lookup_deadline": int(LOOKUP_DEADLINE)}
     return assemble(idea, merged, note_rows, labels,
                     {"index": len(index_rows), "live": len(live_rows),
                      "live_searches": live_searches}, live_state, live_detail,

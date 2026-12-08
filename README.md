@@ -215,7 +215,7 @@ The file is checked before the run does anything. An unknown key (the message su
 | `web.enabled` | `false` | When on, each search phrase is also sent to the local web search server as `site:github.com <phrase>`, and only repository pages become rows. When off, the lane is not used and writes nothing. |
 | `web.url` | `"http://127.0.0.1:8088/mcp"` | The MCP server the web lane talks to, over streamable HTTP. |
 | `web.token_env` | `"GITRADAR_WEB_TOKEN"` | The name of the environment variable that holds the server's token. Only the name is written here; the token is read at use and never stored. Without it the lane reports unavailable and makes no call. The example is a placeholder: the live settings name whatever variable the operator uses. |
-| `web.timeout` | `15` | Seconds allowed for one request to that server. |
+| `web.timeout` | `8` | Seconds allowed for one request to that server. Eight, not fifteen: a hanging web call is the one thing that can push an answer past its minute. |
 | `web.max_searches` | `5` | The most phrase searches the web lane may make in one check. |
 | `web.limit` | `10` | Results asked of the server per search. |
 | `rerank.enabled` | `true` | When on, the fused candidates are reranked by the same local service's cross-encoder before the answer is written, and the best twenty are shown. When the service cannot rerank, the answer says "rerank unavailable" and keeps the fused order. |

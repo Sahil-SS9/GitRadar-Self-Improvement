@@ -273,7 +273,7 @@ SETTING_SPECS = {
     "web.enabled": Setting(_is_flag, False, "true or false"),
     "web.url": Setting(_is_text, "http://127.0.0.1:8088/mcp", "an http(s) address"),
     "web.token_env": Setting(_is_text, "GITRADAR_WEB_TOKEN", "an environment variable name"),
-    "web.timeout": Setting(_is_count, 15, "a whole number, 0 or more"),
+    "web.timeout": Setting(_is_count, 8, "a whole number, 0 or more"),
     "web.max_searches": Setting(_is_count, 5, "a whole number, 0 or more"),
     "web.limit": Setting(_is_count, 10, "a whole number, 0 or more"),
 }
