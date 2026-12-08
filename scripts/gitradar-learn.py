@@ -28,6 +28,8 @@ BULK_SECONDS = 10
 
 CANDIDATES = 20             # the most repos one impression keeps
 IMPRESSION_LINES = 5000     # the most lines the impression file keeps
+JOIN_DAYS = 30             # a mark joins a list shown no more than this long before it
+DAILY_CANDIDATES = 50       # the top lines of a saved daily list that count as shown
 IMPRESSION_DAYS = 180       # older impressions are dropped on the next write
 KNOWN_SOURCES = ("library", "radar_lists", "radar_state", "catalog")
 STAR_BUCKETS = ((1000, "stars:1000+"), (100, "stars:100-999"), (10, "stars:10-99"), (1, "stars:1-9"))
@@ -134,6 +136,100 @@ def record_impression(radar, idea, rows, now):
         lines.append(json.dumps(entry, sort_keys=True))
         radar.atomic_write_text(path, "\n".join(lines[-IMPRESSION_LINES:]) + "\n")
     return True
+
+
+# ── Joining a mark to the list it came from ───────────────────────────
+
+_DAILY_REPO = re.compile(r"^\[REPO\]\s+([A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+)\s*\|(.*)$")
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def read_impressions(radar):
+    """Every readable impression, oldest first. A damaged line is skipped."""
+    entries = []
+    for line in _read_lines(impressions_path(radar)):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        at = parse_time(entry.get("at")) if isinstance(entry, dict) else None
+        if at is not None and isinstance(entry.get("candidates"), list):
+            entries.append((at, dict(entry, kind="idea-check")))
+    return sorted(entries, key=lambda pair: pair[0])
+
+
+def daily_list(lists_dir, prefix, day):
+    """One saved daily radar list as an impression: its first lines, in file order."""
+    for name in (f"{prefix}-repos-daily.txt", f"{prefix}-repos.txt"):
+        path = os.path.join(lists_dir, day, name)
+        if os.path.isfile(path):
+            break
+    else:
+        return None
+    candidates = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                found = _DAILY_REPO.match(line.rstrip("\n"))
+                if not found:
+                    continue
+                stars = re.search(r"\bstars:(\d+)", found.group(2))
+                row = {"full_name": found.group(1), "sources": "radar_lists",
+                       "stars": int(stars.group(1)) if stars else 0}
+                candidates.append({"repo": found.group(1).lower(), "pos": len(candidates),
+                                   "f": features_of(row, "")})
+                if len(candidates) >= DAILY_CANDIDATES:
+                    break
+    except OSError:
+        return None
+    return {"kind": "daily-list", "day": day, "candidates": candidates}
+
+
+def daily_days(lists_dir):
+    """(time, day name) for each dated folder in the lists folder."""
+    if not lists_dir or not os.path.isdir(lists_dir):
+        return []
+    days = []
+    for name in os.listdir(lists_dir):
+        if _DAY.match(name) and parse_time(name + "T00:00:00Z"):
+            days.append((parse_time(name + "T00:00:00Z"), name))
+    return sorted(days)
+
+
+def join_marks(radar, settings, marks):
+    """Join each mark to the most recent list that showed its repo, before it and within JOIN_DAYS.
+
+    Returns (joined, lost): joined marks carry {repo, label, at, position, list},
+    lost counts the marks with no list to join, which cannot be tested.
+    """
+    checks = read_impressions(radar)
+    days = daily_days(settings.get("index.radar_lists_dir"))
+    prefix = settings["output.file_prefix"]
+    cache, joined, lost = {}, [], 0
+    for mark in marks:
+        at = parse_time(mark["at"])
+        floor = at - timedelta(days=JOIN_DAYS)
+        options = [(when, 1, entry) for when, entry in checks if floor <= when <= at]
+        for when, day in days:
+            if floor <= when <= at:
+                options.append((when, 0, day))
+        best = None
+        for when, rank, source in sorted(options, key=lambda option: (option[0], option[1]), reverse=True):
+            if rank == 0:
+                if source not in cache:
+                    cache[source] = daily_list(settings.get("index.radar_lists_dir"), prefix, source)
+                entry = cache[source]
+            else:
+                entry = source
+            positions = {c["repo"]: c["pos"] for c in (entry or {}).get("candidates", [])}
+            if mark["repo"] in positions:
+                best = (entry, positions[mark["repo"]])
+                break
+        if best is None:
+            lost += 1
+            continue
+        joined.append(dict(mark, position=best[1], list=best[0]))
+    return joined, lost
 
 
 def on_idea_check(radar, idea, answer, now):

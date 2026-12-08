@@ -50,6 +50,17 @@ class LearnCase(LiveCase):
         with mock.patch.object(sys, "argv", ["probe", "--settings", self.settings]):
             return self.module.load_radar_module()
 
+    def lists_dir(self):
+        """A folder of saved daily lists, named in the settings the way the index names it."""
+        path = os.path.join(self.folder, "lists")
+        with open(self.settings, encoding="utf-8") as handle:
+            settings = json.load(handle)
+        settings["index"]["radar_lists_dir"] = path
+        with open(self.settings, "w", encoding="utf-8") as handle:
+            json.dump(settings, handle)
+        self.reload()
+        return path
+
     def marks(self):
         return FixtureMarks(self.radar(), self.folder)
 
@@ -97,3 +108,29 @@ class FixtureMarks:
         with open(self.radar.OUTCOMES_FILE, "w", encoding="utf-8") as handle:
             json.dump({"schema": 1, "events": self.events}, handle)
         return self
+
+
+def daily_line(name, stars=10):
+    return (f"[REPO] {name} | stars:{stars} | lang:Python | classification:PLUGIN/SKILL | score:90.0 "
+            f"| url:https://github.com/{name}\n  Description: invented {name}\n  Why it matters: invented\n")
+
+
+def write_daily(folder, day, names, stars=10, daily=True, prefix="gitradar"):
+    """A saved daily radar list, as the radar writes it: a header, then one [REPO] block per repo."""
+    path = os.path.join(folder, day)
+    os.makedirs(path, exist_ok=True)
+    name = f"{prefix}-repos-daily.txt" if daily else f"{prefix}-repos.txt"
+    with open(os.path.join(path, name), "w", encoding="utf-8") as handle:
+        handle.write("**GitHub Radar** · invented header\n\n---REPOS---\n")
+        for repo in names:
+            handle.write(daily_line(repo, stars))
+    return os.path.join(path, name)
+
+
+def write_impressions(learn_dir, entries):
+    os.makedirs(learn_dir, exist_ok=True)
+    with open(os.path.join(learn_dir, "impressions.jsonl"), "w", encoding="utf-8") as handle:
+        for at, idea, repos in entries:
+            handle.write(json.dumps({"v": 1, "kind": "idea-check", "at": iso(at), "idea": idea,
+                                     "candidates": [{"repo": r, "pos": i, "f": ["source:library", "stars:1-9"]}
+                                                    for i, r in enumerate(repos)]}) + "\n")
