@@ -134,7 +134,7 @@ def _kept(line, cutoff):
     return at is not None and at >= cutoff
 
 
-def record_impression(radar, idea, rows, now):
+def record_impression(radar, idea, rows, now, applied=None):
     """Append what was shown, then drop what is old or over the bound, atomically."""
     shown = [row for row in rows if row.get("full_name")][:CANDIDATES]
     if not shown:
@@ -142,6 +142,8 @@ def record_impression(radar, idea, rows, now):
     entry = {"v": 1, "kind": "idea-check", "at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "idea": idea,
              "candidates": [{"repo": row["full_name"].lower(), "pos": position, "f": features_of(row, idea)}
                             for position, row in enumerate(shown)]}
+    if applied is not None:
+        entry["applied"] = applied  # the learned version the reader saw; positions are the text order
     path = impressions_path(radar)
     cutoff = now - timedelta(days=IMPRESSION_DAYS)
     with radar.StateLock():
@@ -545,14 +547,33 @@ def load_radar(settings_path):
 
 
 def on_idea_check(radar, idea, answer, now):
-    """Called by the idea check. Returns a note for the answer, or None."""
+    """Called by the idea check. Records what was shown when asked, and applies the active version.
+
+    Returns a note for the answer, or None when the order is the text ranking.
+    A damaged version raises LearnError after recording: the hook shows why and
+    keeps the text order.
+    """
     settings = radar.SETTINGS
+    rows = answer["parts"]["exists"]
+    number, weights, failure = None, None, None
+    if settings.get("learning.enabled"):
+        try:
+            number, weights = active_weights(radar)
+        except LearnError as exc:
+            failure = exc
     if settings.get("learning.record_impressions"):
         try:
-            record_impression(radar, idea, answer["parts"]["exists"], now)
+            record_impression(radar, idea, rows, now, applied=number)
         except Exception:
             pass  # recording is a side record: its failure never touches the answer
-    return None
+    if failure is not None:
+        raise failure
+    if number is None:
+        return None
+    candidates = [{"repo": row["full_name"], "pos": position, "f": features_of(row, idea), "row": row}
+                  for position, row in enumerate(rows)]
+    answer["parts"]["exists"] = [candidate["row"] for candidate in rerank(candidates, weights)]
+    return {"state": "applied", "version": number, "reason": f"learned version {number}"}
 
 
 COMMANDS = ("status", "train", "report", "versions", "activate", "rollback")

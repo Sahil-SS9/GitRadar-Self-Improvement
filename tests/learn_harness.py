@@ -180,3 +180,16 @@ def fill(case, useful, irrelevant, lost=0, start=NOON, gap=timedelta(hours=1), f
     write_impressions(case.learn_dir, entries)
     fixture.write()
     return fixture
+
+
+def write_version(case, learn, weights, active=None, number=1):
+    """A saved version with the weights given, hash and all, as `train` would have written it."""
+    version = {"id": number, "created": iso(NOON), "parent": None, "features": list(learn.FEATURES),
+               "weights": {**{name: 0.0 for name in learn.FEATURES}, **weights},
+               "trained_on": {"n": 70, "from": iso(NOON), "to": iso(NOON)},
+               "held_out": {"n": 30, "from": iso(NOON), "to": iso(NOON)}, "report": None}
+    version["hash"] = learn.version_hash(version)
+    os.makedirs(case.learn_dir, exist_ok=True)
+    with open(os.path.join(case.learn_dir, "versions.json"), "w", encoding="utf-8") as handle:
+        json.dump({"schema": 1, "versions": [version], "active": active, "events": []}, handle)
+    return version
