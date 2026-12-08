@@ -1,0 +1,265 @@
+{
+  "source": "found by the builder with GitHub's best-match search",
+  "ideas": [
+    {
+      "id": "markdown-to-pdf",
+      "idea": "a command line tool that turns a folder of markdown files into one pdf with a table of contents",
+      "answers": [
+        {
+          "repo": "elliotblackburn/mdpdf",
+          "description": "Markdown to PDF command line app with support for stylesheets",
+          "found_by": "markdown pdf converter command line"
+        },
+        {
+          "repo": "hayato-SMZ/md2pdf",
+          "description": "A command line markdown to pdf converter",
+          "found_by": "markdown pdf converter command line"
+        },
+        {
+          "repo": "fikebr/markdown_to_pdf_converter",
+          "description": "A command-line tool to convert Markdown files to beautifully formatted PDFs",
+          "found_by": "markdown pdf converter command line"
+        }
+      ],
+      "phrase": "markdown pdf",
+      "phrases": [
+        "markdown pdf",
+        "markdown converter",
+        "pdf generator"
+      ]
+    },
+    {
+      "id": "podcast-sync",
+      "idea": "a tool that downloads my podcast subscriptions and copies them onto a portable player",
+      "answers": [
+        {
+          "repo": "vaibsshukla/TuneSync",
+          "description": "TuneSync is a versatile, serverless track player that enables users to effortlessly stream music, meditation tracks, and podcasts from an extensive variety of sources, both local and remote.",
+          "found_by": "podcast sync player"
+        },
+        {
+          "repo": "web-gears/openplayer",
+          "description": "Music/podcast player for Garmin watch that syncs with Jellyfin",
+          "found_by": "podcast sync player"
+        },
+        {
+          "repo": "smanookian/musinator",
+          "description": "A modern music player for the terminal: album covers, synced lyrics, 22 themes, radio, podcasts, Navidrome/Jellyfin. Linux/Omarchy.",
+          "found_by": "podcast sync player"
+        }
+      ],
+      "phrase": "podcast sync",
+      "phrases": [
+        "podcast sync",
+        "podcast downloader",
+        "podcast player"
+      ]
+    },
+    {
+      "id": "k8s-log-tui",
+      "idea": "a terminal program that shows the logs of all my kubernetes pods next to each other",
+      "answers": [
+        {
+          "repo": "dynatrace-oss/dtui",
+          "description": "A keyboard-driven terminal UI for Dynatrace: problems, services, Kubernetes, traces, logs, SLOs and topology. Read-only.",
+          "found_by": "kubernetes logs terminal ui"
+        },
+        {
+          "repo": "vsboldakov/kios",
+          "description": "Kubernetes TUI: k8s terminal UI for kubectl. Browse clusters, pod logs, exec, port-forward. A simple k9s / Lens alternative.",
+          "found_by": "kubernetes logs terminal ui"
+        },
+        {
+          "repo": "aohoyd/aku",
+          "description": "Terminal UI for Kubernetes clusters built with Bubble Tea. Resource browsing, YAML/describe views, live log streaming, split panes, exec, debug containers, port forwarding, Helm management, and vim-st",
+          "found_by": "kubernetes logs terminal ui"
+        }
+      ],
+      "phrase": "kubernetes logs",
+      "phrases": [
+        "kubernetes logs",
+        "kubectl logs",
+        "log viewer"
+      ]
+    },
+    {
+      "id": "subtitle-timing",
+      "idea": "an editor that shifts and retimes subtitles so they line up with the video",
+      "answers": [
+        {
+          "repo": "Trysac/u198-subtitle-tools",
+          "description": "Parse, convert and retime SRT and WebVTT subtitles: exact millisecond timing, tag and entity handling, shift and frame-rate retiming, and readability checks",
+          "found_by": "subtitle timing shift retime"
+        }
+      ],
+      "phrase": "subtitle timing",
+      "phrases": [
+        "subtitle timing",
+        "subtitle editor",
+        "srt shift"
+      ]
+    },
+    {
+      "id": "photo-gallery-site",
+      "idea": "a static site generator that builds a gallery from a folder of photos",
+      "answers": [
+        {
+          "repo": "cbenning/fussel",
+          "description": "Static photo gallery generator with EXIF info, face tag overlays, watermarking and Docker support",
+          "found_by": "static photo gallery generator"
+        },
+        {
+          "repo": "tannerdolby/eleventy-photo-gallery",
+          "description": "Starter site for creating a responsive image gallery using the Eleventy static site generator",
+          "found_by": "static photo gallery generator"
+        },
+        {
+          "repo": "robrotheram/gogallery",
+          "description": "Static Site generator but for images. Its like Hugo but for large photo galleries",
+          "found_by": "static photo gallery generator"
+        }
+      ],
+      "phrase": "photo gallery",
+      "phrases": [
+        "photo gallery",
+        "gallery generator",
+        "photo album"
+      ]
+    },
+    {
+      "id": "chess-engine",
+      "idea": "a chess engine written in rust that speaks the uci protocol",
+      "answers": [
+        {
+          "repo": "codedeliveryservice/Reckless",
+          "description": "Competitive chess engine written in Rust",
+          "found_by": "chess engine uci rust"
+        },
+        {
+          "repo": "pleco-rs/Pleco",
+          "description": "A Rust-based re-write of the Stockfish Chess Engine",
+          "found_by": "chess engine uci rust"
+        },
+        {
+          "repo": "jw1912/akimbo",
+          "description": "UCI Chess Engine",
+          "found_by": "chess engine uci rust"
+        }
+      ],
+      "phrase": "chess engine",
+      "phrases": [
+        "chess engine",
+        "uci chess",
+        "chess rust"
+      ]
+    },
+    {
+      "id": "text-to-diagram",
+      "idea": "a tool that draws architecture diagrams from a plain text description",
+      "answers": [
+        {
+          "repo": "kanushka/cell-architect",
+          "description": "Cell Architect is a browser-based workbench for drawing cell based architecture diagrams from a small text DSL.",
+          "found_by": "diagram from text architecture"
+        },
+        {
+          "repo": "prashikdewtale10/ascii-architectures",
+          "description": "Text-based diagrams to understand systems from the terminal, code editors, or GitHub itself.",
+          "found_by": "diagram from text architecture"
+        },
+        {
+          "repo": "joanrod/paper2figure-dataset",
+          "description": "Pipeline to create Paper2Fig dataset, a dataset for text-to-image generation from research papers and figures (e.g., diagrams of architectures or methods in fields like Machine Learning or Computer Vi",
+          "found_by": "diagram from text architecture"
+        }
+      ],
+      "phrase": "diagram text",
+      "phrases": [
+        "diagram text",
+        "text to diagram",
+        "architecture diagram"
+      ]
+    },
+    {
+      "id": "http-load-test",
+      "idea": "a command line tool that sends many concurrent requests and reports latency percentiles",
+      "answers": [
+        {
+          "repo": "fortio/fortio",
+          "description": "Fortio load testing library, command line tool, advanced echo server and web UI in go (golang). Allows to specify a set query-per-second load and record latency histograms and other useful stats.",
+          "found_by": "http load testing command line"
+        },
+        {
+          "repo": "mrichman/hargo",
+          "description": "Hargo is a Go library and command line utility that parses HAR files, can convert to curl format, and serve as a load test driver.",
+          "found_by": "http load testing command line"
+        },
+        {
+          "repo": "lsk569937453/loadTesting",
+          "description": "A simple yet powerful command-line HTTP stress tester in Rust. Features high concurrency, custom headers/body, and detailed performance reports.",
+          "found_by": "http load testing command line"
+        }
+      ],
+      "phrase": "load testing",
+      "phrases": [
+        "load testing",
+        "http benchmark",
+        "stress test"
+      ]
+    },
+    {
+      "id": "image-compress",
+      "idea": "a cli that losslessly compresses images in a directory and keeps the originals",
+      "answers": [
+        {
+          "repo": "Lymphatus/caesium-clt",
+          "description": "Caesium Command Line Tools - Lossy/lossless image compression tool ",
+          "found_by": "image compression command line lossless"
+        },
+        {
+          "repo": "naseridev/deepscene",
+          "description": "A command-line steganography tool that embeds files into images with optional encryption and compression, then extracts them losslessly",
+          "found_by": "image compression command line lossless"
+        },
+        {
+          "repo": "abhirama/smushit",
+          "description": "This is a command line tool which losslessly compresses all the images in the passed directory using yahoo!'s smush.it image compression utility - http://www.smushit.com/ysmush.it/, downloads the smus",
+          "found_by": "image compression command line lossless"
+        }
+      ],
+      "phrase": "image compress",
+      "phrases": [
+        "image compress",
+        "image optimizer",
+        "image cli"
+      ]
+    },
+    {
+      "id": "json-schema-check",
+      "idea": "a library that validates http api responses against a json schema and reports the first error",
+      "answers": [
+        {
+          "repo": "sagold/json-schema-library",
+          "description": "Customizable and hackable json-validator and json-schema utilities for traversal, data generation and validation",
+          "found_by": "json schema validation library"
+        },
+        {
+          "repo": "Grokzen/pykwalify",
+          "description": "Python YAML/JSON schema validation library",
+          "found_by": "json schema validation library"
+        },
+        {
+          "repo": "msgspec/msgspec",
+          "description": "A fast serialization and validation library, with builtin support for JSON, MessagePack, YAML, and TOML",
+          "found_by": "json schema validation library"
+        }
+      ],
+      "phrase": "json schema",
+      "phrases": [
+        "json schema",
+        "schema validation",
+        "api validation"
+      ]
+    }
+  ]
+}

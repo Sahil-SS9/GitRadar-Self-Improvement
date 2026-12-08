@@ -2203,8 +2203,10 @@ def main(argv):
             meaning = {"state": "ok", "detail": "", "model": settings["meaning.model"]}
         # The rerank pass can only reorder what it is given, so the index search
         # fetches the candidate pool, not just the rows that will be shown.
-        pool = max(options["limit"], settings["rerank.candidates"]) if settings["rerank.enabled"] \
-            else options["limit"]
+        # The index's half of the pool is a fixed number of candidates, not the
+        # number of rows asked for: -n 300 must not turn the pool into three hundred
+        # index rows and squeeze every live row out of it.
+        pool = settings["rerank.candidates"] if settings["rerank.enabled"] else options["limit"]
         phases = {}
         clock_started = time.monotonic()
 
