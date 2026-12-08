@@ -183,7 +183,12 @@ class Phrases:
         import urllib.request
 
         self.error = ""
+        # Thinking on is the difference between 6 s and 23 s for the same answer,
+        # and 23 s is longer than the phrase lane may take. The cap keeps a runaway
+        # answer from eating the clock as well.
         body = json.dumps({"model": self.model or "auto", "temperature": 0,
+                           "max_tokens": MAX_ANSWER_TOKENS,
+                           "chat_template_kwargs": {"enable_thinking": False},
                            "messages": [{"role": "system", "content": self.SYSTEM},
                                         {"role": "user", "content": idea}]}).encode("utf-8")
         request = urllib.request.Request(self.endpoint, data=body,
@@ -207,6 +212,7 @@ class Phrases:
 
 
 PHRASE_CAP = 8
+MAX_ANSWER_TOKENS = 300
 
 
 def clean_phrases(text):
