@@ -818,8 +818,23 @@ def _repo_link_stem(target):
     return (base[:-3] if base.lower().endswith(".md") else base).lower()
 
 
+# A Markdown link to a .md page: [text](path.md) or [text](path.md#part). Websites never match.
+MD_LINK = re.compile(r"(\]\()([^()\s#:]+?\.md)(#[^()\s]*)?(\))", re.I)
+
+
+def _md_link_parts(target):
+    """(kept prefix, stem) for a Markdown link to a repos/ page, or None. ./ and ../ lead-ins are kept."""
+    stripped = re.sub(r"^(?:\.\.?/)+", "", target)
+    lead = target[:len(target) - len(stripped)]
+    prefix, _, base = stripped.rpartition("/")
+    if prefix and prefix.lower() != "repos":
+        return None
+    return lead + (prefix + "/" if prefix else ""), base[:-3]
+
+
 def _rewrite_links(text, targets):
-    """Point [[removed]] links at the survivor. targets: {lower stem: survivor stem}. Returns (text, count)."""
+    """Point [[removed]] and [text](removed.md) links at the survivor.
+    targets: {lower stem: survivor stem}. Returns (text, count)."""
     count = [0]
 
     def swap(match):
@@ -835,21 +850,44 @@ def _rewrite_links(text, targets):
         count[0] += 1
         return f"[[{prefix + '/' if prefix else ''}{new}{suffix}{match.group(2) or ''}]]"
 
-    return LINK.sub(swap, text), count[0]
+    def swap_md(match):
+        parts = _md_link_parts(match.group(2))
+        if parts is None:
+            return match.group(0)
+        lead, stem = parts
+        new = targets.get(stem.lower())
+        if new is None or new == stem:
+            return match.group(0)
+        count[0] += 1
+        return f"{match.group(1)}{lead}{new}.md{match.group(3) or ''}{match.group(4)}"
+
+    text = LINK.sub(swap, text)
+    return MD_LINK.sub(swap_md, text), count[0]
+
+
+def _index_line_stem(line):
+    """The page an index row (| ... [[x]]) or list line (- [t](x.md)) is for, as written, or None."""
+    if line.startswith("|"):
+        match = re.search(r"\[\[([^\]\|#\n]+?)(?:[|#][^\]\n]*)?\]\]", line)
+        return match.group(1).strip().rpartition("/")[2].removesuffix(".md") if match else None
+    if line.lstrip().startswith(("- ", "* ")):
+        match = MD_LINK.search(line)
+        parts = _md_link_parts(match.group(2)) if match else None
+        return parts[1] if parts else None
+    return None
 
 
 def _fix_index_rows(text, targets):
-    """Drop a row for a removed page when the survivor has one; else point the row at the survivor."""
-    first = re.compile(r"\[\[([^\]\|#\n]+?)(?:[|#][^\]\n]*)?\]\]")
-    rows_have = {m.group(1).strip().lower() for line in text.split("\n") if line.startswith("|")
-                 for m in [first.search(line)] if m}
+    """Drop a row or list line for a removed page when the survivor has one; else point it at the survivor.
+    Stems compare as written, so a case-variant page's row goes only when the survivor's own row exists."""
+    lines = text.split("\n")
+    have = {_index_line_stem(line) for line in lines} - {None}
     out = []
-    for line in text.split("\n"):
-        match = first.search(line) if line.startswith("|") else None
-        if match:
-            new = targets.get(match.group(1).strip().lower())
-            if new is not None and new.lower() in rows_have:
-                continue
+    for line in lines:
+        stem = _index_line_stem(line)
+        new = targets.get(stem.lower()) if stem else None
+        if new is not None and new != stem and new in have:
+            continue
         out.append(line)
     return "\n".join(out)
 
@@ -1006,6 +1044,13 @@ def _merge_plan_check(plan, wiki_dir, originals):
             wanted = removed_stems.get(stem)
             if wanted is not None and match.group(1).strip().rpartition("/")[2].removesuffix(".md") != wanted:
                 bad(f"{path} still links to a removed page: [[{match.group(1).strip()}]]")
+        for match in MD_LINK.finditer(text):
+            parts = _md_link_parts(match.group(2))
+            if parts is None:
+                continue
+            wanted = removed_stems.get(parts[1].lower())
+            if wanted is not None and parts[1] != wanted:
+                bad(f"{path} still links to a removed page: ({match.group(2)})")
         if path in INDEX_FILES:
             for found in TOTAL.finditer(text):
                 if found.group(0).split(":")[1].strip() != f"{count:,}":

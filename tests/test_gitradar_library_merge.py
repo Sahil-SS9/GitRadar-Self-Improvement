@@ -377,6 +377,38 @@ class LinkCase(MergeBase):
         self.run_flow()
         self.assertEqual(self.read("concepts/ui.md"), "See [[vendor/widget]] for the vendor's own.\n")
 
+    def test_markdown_links_to_a_removed_page_point_at_the_survivor(self):
+        self.make(**{"concepts/md.md": (b"See [one](repos/widget.md), [two](../repos/Widget.md#top) "
+                                        b"and [three](widget.md).\n")})
+        self.run_flow()
+        self.assertEqual(self.read("concepts/md.md"),
+                         "See [one](repos/acme-widget.md), [two](../repos/acme-widget.md#top) "
+                         "and [three](acme-widget.md).\n")
+
+    def test_markdown_links_to_other_pages_folders_and_websites_are_left_alone(self):
+        text = (b"See [a](repos/other-thing.md), [b](vendor/widget.md), "
+                b"[c](https://example.com/widget.md) and [d](concepts/widget-notes.md).\n")
+        self.make(**{"concepts/md.md": text})
+        self.run_flow()
+        self.assertEqual(self.read("concepts/md.md"), text.decode())
+
+    def test_the_check_refuses_a_markdown_link_left_on_a_removed_page(self):
+        self.make(**{"concepts/md.md": b"See [one](repos/widget.md).\n"})
+        plan = self.plan()
+        changes = {e["path"]: (None if e["action"] == "delete" else plan["_after"][e["path"]])
+                   for e in plan["entries"]}
+        changes["concepts/md.md"] = b"See [one](repos/widget.md).\n"
+        bad = self.lib.make_plan(self.wiki, ["merge"], changes, plan["skipped"], units=plan["units"],
+                                 groups=plan["groups"])
+        out = os.path.join(self.work, "stale-md")
+        self.lib.write_plan(out, self.wiki, bad)
+        self.lib.approve_plan(out, "Reviewer", now=NOW)
+        before = snapshot(self.wiki)
+        with self.assertRaises(self.lib.LibraryToolError) as caught:
+            self.lib.apply_plan(out, self.wiki, self.backups, now=NOW)
+        self.assertEqual(caught.exception.reason, "validation_failed")
+        self.assertEqual(snapshot(self.wiki), before)
+
     def test_no_link_to_a_missing_page_is_added(self):
         self.make()
         def dangling():
@@ -408,6 +440,28 @@ class IndexFileCase(MergeBase):
         self.make()
         self.run_flow()
         self.assertIn("|||| acme/widget | [[acme-widget]] |", self.read("_meta/repo-index.md"))
+
+    def test_a_list_line_for_a_removed_page_goes_when_the_survivor_already_has_one(self):
+        listing = REPOS_INDEX + "\n## Recent\n- [acme/widget](repos/acme-widget.md)\n- [acme/widget](repos/widget.md)\n"
+        self.make(**{"repos/index.md": listing.encode()})
+        self.run_flow()
+        text = self.read("repos/index.md")
+        self.assertNotIn("](repos/widget.md)", text)
+        self.assertEqual(text.count("- [acme/widget](repos/acme-widget.md)\n"), 1)
+
+    def test_a_list_line_for_a_removed_page_points_at_the_survivor_when_it_has_none(self):
+        listing = META_INDEX + "\n## Recent\n- [acme/widget](repos/widget.md)\n"
+        self.make(**{"_meta/repo-index.md": listing.encode()})
+        self.run_flow()
+        self.assertIn("- [acme/widget](repos/acme-widget.md)\n", self.read("_meta/repo-index.md"))
+
+    def test_a_case_variant_row_points_at_the_survivor_when_the_survivor_has_no_row(self):
+        listing = META_INDEX + "|||| zed/thing | [[Zed-Thing]] | ADOPT | evaluated | Go | 1 | x\n"
+        self.make(**{"repos/Zed-Thing.md": repo_page("zed/thing", created="2026-06-01"),
+                     "repos/zed-thing.md": repo_page("zed/thing", created="2026-07-01"),
+                     "_meta/repo-index.md": listing.encode()})
+        self.run_flow()
+        self.assertIn("|||| zed/thing | [[zed-thing]] |", self.read("_meta/repo-index.md"))
 
     def test_the_totals_in_both_files_are_the_pages_left(self):
         self.make()
