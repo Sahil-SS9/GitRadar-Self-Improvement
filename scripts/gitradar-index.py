@@ -1532,6 +1532,26 @@ def search_github(radar, query, per_page=10):
     return payload.get("items") or [], {"state": "ok", "detail": ""}
 
 
+def interleave_live(rows, live_only):
+    """Without a reranker, live hits take every other place rather than the tail.
+
+    The order is deterministic: an index row, then a live hit, then an index row,
+    and so on. A search that answered is not silently dropped past the twentieth
+    row just because the index had a hundred candidates of its own.
+    """
+    if not live_only:
+        return rows
+    live = [row for row in rows if row["full_name"].lower() in live_only]
+    index = [row for row in rows if row["full_name"].lower() not in live_only]
+    woven = []
+    while index or live:
+        if index:
+            woven.append(index.pop(0))
+        if live:
+            woven.append(live.pop(0))
+    return woven
+
+
 def summarise_web(outcomes):
     """One line for the web lane: ok, partial, refused, failed or unavailable."""
     if not outcomes:
@@ -1739,7 +1759,16 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
         web = {"state": web_state, "detail": web_detail, "searches": web_searches,
                "rows": len(web_rows)}
         live_rows.extend(web_rows)
-    merged = merge_live(index_rows, live_rows, lookup)
+    # Live hits must be inside the pool, not behind it. The index search fetches
+    # a hundred candidates, so appending live rows after them would push every
+    # live hit past the pool and out of sight - which is what the exam found.
+    index_keys = {row["full_name"].lower() for row in index_rows}
+    live_only = {row["full_name"].lower() for row in live_rows} - index_keys
+    if reranker is not None:
+        room = max(0, candidates - len(live_only))
+        merged = merge_live(index_rows[:room], live_rows, lookup)
+    else:
+        merged = interleave_live(merge_live(index_rows, live_rows, lookup), live_only)
     if reranker is not None and merged:
         candidates = merged[:candidates]
         texts = [f"{row['full_name']}: {row.get('description') or ''}" for row in candidates]
