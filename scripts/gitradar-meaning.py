@@ -174,11 +174,13 @@ class Phrases:
         self.model = model
         self.timeout = float(timeout or CHAT_TIMEOUT)
         self.opener = opener
+        self.error = ""          # why the last ask had no answer, for the lane to report
 
     def ask(self, idea):
         """The model's phrases, or [] - never a guess dressed up as its answer."""
         import urllib.request
 
+        self.error = ""
         body = json.dumps({"model": self.model or "auto", "temperature": 0,
                            "messages": [{"role": "system", "content": self.SYSTEM},
                                         {"role": "user", "content": idea}]}).encode("utf-8")
@@ -188,13 +190,18 @@ class Phrases:
         try:
             with opener(request, timeout=self.timeout) as answer:
                 payload = json.loads(answer.read().decode("utf-8", "replace"))
-        except Exception:
+        except Exception as error:                       # 503, refused, timeout
+            self.error = str(error) or error.__class__.__name__
             return []
         try:
             text = payload["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
+            self.error = "the answer had no message"
             return []
-        return clean_phrases(text)
+        phrases = clean_phrases(text)
+        if not phrases:
+            self.error = "the answer held no usable phrases"
+        return phrases
 
 
 def clean_phrases(text):

@@ -70,7 +70,8 @@ class LaneStatusTests(LaneCase):
     def test_every_lane_has_a_state_and_none_is_missing(self):
         answer, _ = self.run_main()
         lanes = {lane["lane"]: lane for lane in answer["lanes"]}
-        self.assertEqual(set(lanes), {"index", "meaning", "rerank", "github", "web"})
+        self.assertEqual(set(lanes),
+                         {"index", "meaning", "phrases", "rerank", "github", "web"})
         for lane in lanes.values():
             self.assertTrue(lane["state"], lane)
             self.assertIn("detail", lane)
@@ -79,6 +80,7 @@ class LaneStatusTests(LaneCase):
         answer, _ = self.run_main()
         lanes = {lane["lane"]: lane for lane in answer["lanes"]}
         self.assertEqual(lanes["meaning"]["state"], "off")
+        self.assertEqual(lanes["phrases"]["state"], "off")
         self.assertEqual(lanes["rerank"]["state"], "off")
         self.assertEqual(lanes["web"]["state"], "off")
 

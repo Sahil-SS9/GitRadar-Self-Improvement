@@ -1599,8 +1599,16 @@ def lane_state(state, rows):
 
 def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
              meaning=None, phrases=None, phrase_method="sentence", budget=None, rerank=None,
-             web=None):
+             phrases_lane=None, meaning_keys=None, web=None):
     """The four parts, every row linked to its source."""
+    meaning = dict(meaning or {"state": "off", "detail": ""})
+    if meaning_keys is not None and meaning["state"] == "ok":
+        # Rows in the answer that the meaning half found and the words did not:
+        # the pool it searched is not the answer, so counting the pool would read
+        # as a hundred rows added when the reader sees twenty.
+        added = len({row["full_name"].lower() for row in repos} & set(meaning_keys))
+        meaning["rows"] = added
+        meaning["detail"] = f"{added} rows from meaning alone"
     exists, dead, unchecked, ours = [], [], [], []
     for repo in repos:
         name = repo["full_name"]
@@ -1638,13 +1646,17 @@ def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
             {"lane": "index", "state": "ok" if searched.get("index") else "empty",
              "detail": f"{searched.get('index', 0)} rows from the index",
              "searches": 0, "rows": searched.get("index", 0)},
-            {"lane": "meaning", "state": (meaning or {"state": "off"})["state"],
+            {"lane": "meaning",
+             "state": lane_state((meaning or {"state": "off"})["state"], (meaning or {}).get("rows", 0)),
              "detail": (meaning or {}).get("detail") or "",
              "searches": (meaning or {}).get("searches", 0), "rows": (meaning or {}).get("rows", 0)},
             {"lane": "rerank", "state": (rerank or {"state": "off"})["state"],
              "detail": (rerank or {}).get("detail") or "",
              "searches": 1 if (rerank or {}).get("state") == "ok" else 0,
              "rows": (rerank or {}).get("shown", 0)},
+            {"lane": "phrases", "state": (phrases_lane or {"state": "off"})["state"],
+             "detail": (phrases_lane or {}).get("detail") or "",
+             "searches": 0, "rows": (phrases_lane or {}).get("rows", 0)},
             {"lane": "github", "state": lane_state(live_state, searched.get("live", 0)),
              "detail": live_detail, "searches": searched.get("live_searches", 0),
              "rows": searched.get("live", 0)},
@@ -1722,6 +1734,7 @@ def _elapsed(started, clock):
 
 def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, sleeper=None,
                    lookup=None, clock=None, meaning=None, phrases=None, queries=None,
+                   phrases_lane=None, meaning_keys=None,
                    phrase_method="sentence", limit=None, reranker=None, candidates=100,
                    web_searcher=None, web_queries=None, web_max=5):
     """Search the index and, when the clock allows, GitHub; label every row."""
@@ -1835,6 +1848,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                     {"index": len(index_rows), "live": len(live_rows),
                      "live_searches": live_searches}, live_state, live_detail,
                     meaning=meaning, phrases=queries, phrase_method=phrase_method,
+                    phrases_lane=phrases_lane, meaning_keys=meaning_keys,
                     budget=budget, rerank=rerank, web=web)
 
 
@@ -1996,7 +2010,7 @@ def meaning_rank(conn, query_vector, describe, limit):
     return [key for score, key in scored[:limit] if score > 0]
 
 
-def idea_rows(db_path, query, limit, embedder=None):
+def idea_rows(db_path, query, limit, embedder=None, report=None):
     """The index rows for an idea: word search, meaning search, fused.
 
     The word search keeps its every-word rule - it is precise when the words are
@@ -2007,6 +2021,8 @@ def idea_rows(db_path, query, limit, embedder=None):
     """
     if not os.path.exists(db_path):
         raise IndexToolError(f"no index at {db_path}; run the build command first")
+    report = {} if report is None else report
+    report.update({"word": 0, "meaning": 0, "meaning_keys": set()})
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     try:
@@ -2018,9 +2034,11 @@ def idea_rows(db_path, query, limit, embedder=None):
             else:
                 notes.append({"kind": kind, "key": key, "name": name})
         keys = list(word_repos)
+        report["word"] = len(word_repos)
         if embedder is not None:
             query_vector = embedder.encode_query(query)
             nearby = meaning_rank(conn, query_vector, embedder.describe(), max(limit, 100))
+            report["meaning"], report["meaning_keys"] = len(nearby), set(nearby)
             keys = fuse([word_repos, nearby], limit)
         repos = []
         for key in keys[:limit]:
@@ -2148,15 +2166,16 @@ def main(argv):
         # fetches the candidate pool, not just the rows that will be shown.
         pool = max(options["limit"], settings["rerank.candidates"]) if settings["rerank.enabled"] \
             else options["limit"]
+        report = {}
         try:
-            repos, notes = idea_rows(db_path, options["idea"], pool, embedder)
+            repos, notes = idea_rows(db_path, options["idea"], pool, embedder, report)
         except MeaningUnavailable as error:
             meaning = {"state": "unavailable",
                        "detail": f"meaning search unavailable: {error}"}
-            repos, notes = idea_rows(db_path, options["idea"], pool)
+            repos, notes = idea_rows(db_path, options["idea"], pool, report=report)
         except MeaningStale as error:
             meaning = {"state": "stale", "detail": f"{error}; rebuild the index"}
-            repos, notes = idea_rows(db_path, options["idea"], pool)
+            repos, notes = idea_rows(db_path, options["idea"], pool, report=report)
         except IndexToolError as exc:
             print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
             return 2
@@ -2168,13 +2187,19 @@ def main(argv):
         # answer, the idea's own neighbouring words are used and the answer
         # says which of the two happened.
         queries, phrase_method = None, "sentence"
+        phrases_lane = {"state": "off", "detail": ""}
         if settings["phrases.enabled"]:
             maker = open_phrases(settings)
             phrases = maker.ask(options["idea"]) if maker else []
             if phrases:
                 queries, phrase_method = phrases[:LIVE_SEARCH_CAP], "model"
+                phrases_lane = {"state": "ok",
+                                "detail": f"{len(queries)} phrases from the local model"}
             else:
                 queries, phrase_method = deterministic_phrases(options["idea"]), "words"
+                reason = getattr(maker, "error", "") or "no answer"
+                phrases_lane = {"state": "unavailable",
+                                "detail": f"phrase model unavailable: {reason}"}
 
         def searcher(query):
             found, outcome = search_github(radar, query)
@@ -2194,6 +2219,8 @@ def main(argv):
                                 lookup=lambda key: repo_row(db_path, key),
                                 clock=lambda: datetime.now(timezone.utc),
                                 meaning=meaning, queries=queries, phrase_method=phrase_method,
+                                phrases_lane=phrases_lane,
+                                meaning_keys=report.get("meaning_keys"),
                                 limit=options["limit"], reranker=reranker,
                                 candidates=settings["rerank.candidates"],
                                 web_searcher=(lambda query: web.search(query))
