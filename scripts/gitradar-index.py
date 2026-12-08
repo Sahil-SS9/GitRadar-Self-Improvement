@@ -1590,6 +1590,13 @@ def summarise_live(outcomes):
     return state, f"{tally}: {why}"
 
 
+def lane_state(state, rows):
+    """A lane that answered and added nothing is empty, not ok."""
+    if state == "ok" and not rows:
+        return "empty"
+    return state
+
+
 def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
              meaning=None, phrases=None, phrase_method="sentence", budget=None, rerank=None,
              web=None):
@@ -1629,14 +1636,21 @@ def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
         "rerank": dict(rerank or {"state": "off", "detail": "", "candidates": 0, "shown": 0}),
         "lanes": [
             {"lane": "index", "state": "ok" if searched.get("index") else "empty",
-             "detail": f"{searched.get('index', 0)} rows from the index"},
+             "detail": f"{searched.get('index', 0)} rows from the index",
+             "searches": 0, "rows": searched.get("index", 0)},
             {"lane": "meaning", "state": (meaning or {"state": "off"})["state"],
-             "detail": (meaning or {}).get("detail") or ""},
+             "detail": (meaning or {}).get("detail") or "",
+             "searches": (meaning or {}).get("searches", 0), "rows": (meaning or {}).get("rows", 0)},
             {"lane": "rerank", "state": (rerank or {"state": "off"})["state"],
-             "detail": (rerank or {}).get("detail") or ""},
-            {"lane": "github", "state": live_state, "detail": live_detail},
-            {"lane": "web", "state": (web or {"state": "off"})["state"],
-             "detail": (web or {}).get("detail") or ""},
+             "detail": (rerank or {}).get("detail") or "",
+             "searches": 1 if (rerank or {}).get("state") == "ok" else 0,
+             "rows": (rerank or {}).get("shown", 0)},
+            {"lane": "github", "state": lane_state(live_state, searched.get("live", 0)),
+             "detail": live_detail, "searches": searched.get("live_searches", 0),
+             "rows": searched.get("live", 0)},
+            {"lane": "web", "state": lane_state((web or {}).get("state", "off"), (web or {}).get("rows", 0)),
+             "detail": (web or {}).get("detail") or "",
+             "searches": (web or {}).get("searches", 0), "rows": (web or {}).get("rows", 0)},
         ],
         **({"web": dict(web)} if web is not None else {}),
         "parts": {
@@ -1707,6 +1721,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     """Search the index and, when the clock allows, GitHub; label every row."""
     sleeper = sleeper or time.sleep
     live_state, live_detail, live_rows = "ok", "", []
+    live_searches = 0
     window = busy_window(now)
     queries = list(queries) if queries else live_queries(idea)
     cut_short = 0
@@ -1733,6 +1748,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
             rows, outcome = searcher(query)
             outcomes.append(outcome)
             live_rows.extend(rows or [])
+        live_searches = len(outcomes)
         live_state, live_detail = summarise_live(outcomes)
         if cut_short:
             live_detail = (live_detail + "; " if live_detail else "") + (
@@ -1809,7 +1825,8 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     budget = {"seconds": int(ANSWER_SECONDS), "elapsed": round(_elapsed(now, clock), 1),
               "searches_cut_short": cut_short, "rows_left_unchecked": late}
     return assemble(idea, merged, note_rows, labels,
-                    {"index": len(index_rows), "live": len(live_rows)}, live_state, live_detail,
+                    {"index": len(index_rows), "live": len(live_rows),
+                     "live_searches": live_searches}, live_state, live_detail,
                     meaning=meaning, phrases=queries, phrase_method=phrase_method,
                     budget=budget, rerank=rerank, web=web)
 
@@ -1854,7 +1871,10 @@ def render_markdown(answer):
         elif lane["lane"] == "rerank" and lane["state"] == "unavailable":
             lines.append(f"- rerank: rerank unavailable" + (f" ({detail})" if detail else ""))
         else:
-            lines.append(f"- {lane['lane']}: {lane['state']}" + (f" ({detail})" if detail else ""))
+            counts = ""
+            if lane.get("searches") or lane.get("rows"):
+                counts = f" - {lane.get('searches', 0)} searches, {lane.get('rows', 0)} rows"
+            lines.append(f"- {lane['lane']}: {lane['state']}" + (f" ({detail})" if detail else "") + counts)
     lines.append(f"- index rows searched: {gap['searched']['index']}")
     live = answer.get("live") or {}
     if live.get("phrase_method") in ("model", "words"):
