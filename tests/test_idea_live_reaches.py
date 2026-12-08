@@ -112,7 +112,7 @@ class LiveReachTests(LiveReachCase):
 
     def test_the_live_row_is_not_pushed_out_by_a_full_index_pool(self):
         answer = self.run_main(Scored(), [live("acme/fresh-tool")])
-        self.assertEqual(answer["rerank"]["candidates"], 100)
+        self.assertEqual(answer["rerank"]["candidates"], 101)   # the hundred, plus the live row
         self.assertEqual(len(answer["parts"]["exists"]) + len(answer["parts"]["dead"]), 20)
 
     def test_without_a_reranker_a_live_row_still_reaches_the_answer(self):

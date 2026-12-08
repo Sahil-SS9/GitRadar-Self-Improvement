@@ -137,6 +137,7 @@ class PlainSearchTests(LiveCase):
         for query in github.queries():
             self.assertNotIn("pushed:", query, query)
             self.assertNotIn("created:", query, query)
+        # One call per phrase; the phrases take turns between descriptions and readmes.
         self.assertEqual(github.queries(), ["local memory store"])
 
     def test_an_old_repo_is_still_found_live(self):
@@ -146,10 +147,11 @@ class PlainSearchTests(LiveCase):
         names = [row["full_name"] for row in answer["parts"]["exists"]]
         self.assertEqual(names, ["acme/old-crate"])
 
-    def test_the_live_search_is_still_capped_at_five(self):
-        answer, github = self.answer(idea="one, two, three, four, five, six, seven")
-        self.assertEqual(len(github.queries()), 5)
+    def test_the_live_search_is_still_capped_at_eight_phrases(self):
+        answer, github = self.answer(idea="one, two, three, four, five, six, seven, eight, nine")
+        self.assertEqual(len(github.queries()), 8)       # eight phrases, one call each
         self.assertEqual(github.queries()[0], "one")
+        self.assertEqual(github.queries()[1], "two in:readme")
 
 
 class TypedOutcomeTests(LiveCase):

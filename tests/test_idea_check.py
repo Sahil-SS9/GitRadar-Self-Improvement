@@ -166,16 +166,16 @@ class BusyWindowTests(IdeaCheckCase):
 
 
 class LiveSearchCapTests(IdeaCheckCase):
-    def test_at_most_five_live_searches_are_made(self):
+    def test_at_most_eight_phrases_are_searched(self):
         calls = []
         self.module.run_idea_check(
-            idea="one, two, three, four, five, six, seven", now=NOW, wait=False,
+            idea="one, two, three, four, five, six, seven, eight, nine", now=NOW, wait=False,
             index_rows=[], note_rows=[], searcher=lambda query: (calls.append(query) or [], {"state": "ok", "detail": ""}),
             labeller=lambda name, at: self.label(name),
         )
-        self.assertEqual(len(calls), 5)
+        self.assertEqual(len(calls), 8)
 
-    def test_one_idea_is_one_search(self):
+    def test_one_idea_is_one_phrase(self):
         calls = []
         self.module.run_idea_check(
             idea="a local memory store", now=NOW, wait=False,

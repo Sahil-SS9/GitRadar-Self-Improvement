@@ -165,9 +165,11 @@ class Reranker:
 class Phrases:
     """Short GitHub search phrases from the local chat model."""
 
-    SYSTEM = ("You turn a product idea into GitHub search phrases. Answer with a JSON array of "
-              "at most five strings, each 2 to 4 lowercase words, no punctuation, no quotes, "
-              "nothing else. The phrases must describe the idea's subject, not its marketing.")
+    SYSTEM = ("You turn a product idea into GitHub search phrases, and GitHub matches every word "
+              "of a phrase, so a phrase must be short and each one must attack a different angle. "
+              "Answer with a JSON array of at most eight strings, each 2 to 4 lowercase words, no "
+              "punctuation, no quotes, nothing else, covering: what it does, who it is for, and other words for the same "
+              "thing - the plainest technical noun a repository author would use. No marketing.")
 
     def __init__(self, endpoint, model="", timeout=CHAT_TIMEOUT, opener=None):
         self.endpoint = endpoint
@@ -204,8 +206,11 @@ class Phrases:
         return phrases
 
 
+PHRASE_CAP = 8
+
+
 def clean_phrases(text):
-    """The model's reply as phrases: at most five, each two to four plain words."""
+    """The model's reply as phrases: at most PHRASE_CAP, each two to four plain words."""
     start, end = text.find("["), text.rfind("]")
     if start >= 0 and end > start:
         try:
@@ -227,7 +232,7 @@ def clean_phrases(text):
             phrase = " ".join(words)
             if phrase not in cleaned:
                 cleaned.append(phrase)
-        if len(cleaned) == 5:
+        if len(cleaned) == PHRASE_CAP:
             break
     return cleaned
 

@@ -73,7 +73,7 @@ class PhrasesCase(unittest.TestCase):
 
     def test_the_live_search_uses_the_model_phrases_not_the_sentence(self):
         answer, github = self.run_main()
-        self.assertEqual(github.queries(), ["local file recall", "on device index"])
+        self.assertEqual(github.queries(), ["local file recall", "on device index in:readme"])
         self.assertEqual(answer["live"]["phrases"], ["local file recall", "on device index"])
         self.assertEqual(answer["live"]["phrase_method"], "model")
 
@@ -83,10 +83,12 @@ class PhrasesCase(unittest.TestCase):
         self.assertEqual(self.chat_calls[0]["temperature"], 0)
         self.assertIn("JSON array", self.chat_calls[0]["messages"][0]["content"])
 
-    def test_six_phrases_from_the_model_use_the_first_five(self):
-        self.chat_reply = '["one alpha", "two beta", "three gamma", "four delta", "five epsilon", "six zeta"]'
+    def test_more_phrases_than_the_cap_use_the_first_eight(self):
+        self.chat_reply = json.dumps([f"{word} alpha" for word in
+                                      ("one", "two", "three", "four", "five", "six", "seven", "eight",
+                                       "nine", "ten")])
         answer, github = self.run_main()
-        self.assertEqual(len(github.queries()), 5)
+        self.assertEqual(len(github.queries()), 8)       # eight phrases, one call each
         self.assertEqual(github.queries()[0], "one alpha")
 
     def test_a_long_or_one_word_phrase_from_the_model_is_dropped(self):
@@ -99,7 +101,7 @@ class PhrasesCase(unittest.TestCase):
         answer, github = self.run_main()
         self.assertEqual(answer["live"]["phrase_method"], "words")
         self.assertTrue(github.queries(), "no live search was made")
-        for query in github.queries():
+        for query in [one for one in github.queries() if " in:" not in one]:
             words = query.split()
             self.assertGreaterEqual(len(words), 2, query)
             self.assertLessEqual(len(words), 4, query)

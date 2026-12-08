@@ -109,7 +109,7 @@ class PhrasesLaneTests(PhrasesCase):
         answer, lanes = self.run_main(Maker(["local notes index", "file memory store"]))
         self.assertEqual(lanes["phrases"]["state"], "ok", lanes["phrases"])
         self.assertIn("2", lanes["phrases"]["detail"])
-        self.assertEqual(self.searched[:2], ["local notes index", "file memory store"])
+        self.assertEqual(self.searched[:2], ["local notes index", "file memory store in:readme"])
 
     def test_a_model_that_cannot_answer_is_unavailable_with_its_reason(self):
         answer, lanes = self.run_main(Maker([], error="HTTP Error 503: Service Unavailable"))

@@ -38,6 +38,7 @@ import glob
 import hashlib
 import html
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -1382,7 +1383,12 @@ def print_search_results(rows):
 # The radar's own quiet windows, in UTC minutes: a live search would compete
 # with a scheduled run, so it is skipped inside them and the answer says so.
 BUSY_WINDOWS = ((4 * 60 + 25, 5 * 60 + 45), (6 * 60 + 10, 6 * 60 + 45), (9 * 60 + 35, 9 * 60 + 50))
-LIVE_SEARCH_CAP = 5
+LIVE_SEARCH_CAP = 8
+LIVE_ROWS_PER_SEARCH = 30
+# The index's hundred is its own pool; a lane that brings rows makes the pool
+# bigger, up to a size the rerank and the clock can still take.
+POOL_CAP = 300
+PHRASES_SYSTEM = Phrases.SYSTEM
 QUIET_DAYS = 90
 NOTE_KIND = "note"
 REPO_KIND = "repo"
@@ -1496,7 +1502,7 @@ def _fetch_repo(full_name, token):
     return payload
 
 
-def search_github(radar, query, per_page=10):
+def search_github(radar, query, per_page=30):
     """One plain GitHub search for an idea: (items, outcome).
 
     The radar's own github_search appends its discovery window (pushed since
@@ -1508,8 +1514,10 @@ def search_github(radar, query, per_page=10):
     token = radar.gh_auth_token()
     if not token:
         return [], {"state": "failed", "detail": "no GitHub token"}
-    params = urllib.parse.urlencode({"q": query, "sort": "stars", "order": "desc",
-                                     "per_page": per_page})
+    # Best match, not most stars: a star sort hands back the popular repos that
+    # share the words, and the small or new repo that is the actual answer never
+    # gets read. GitHub's own relevance order is the one a person would see.
+    params = urllib.parse.urlencode({"q": query, "per_page": per_page})
     request = urllib.request.Request(f"https://api.github.com/search/repositories?{params}",
                                      headers={"Accept": "application/vnd.github+json",
                                               "User-Agent": "GitRadar/1.0"})
@@ -1584,7 +1592,9 @@ def summarise_live(outcomes):
         counts[outcome["state"]] = counts.get(outcome["state"], 0) + 1
     tally = ", ".join(f"{count} {state}" for state, count in sorted(counts.items()))
     why = "; ".join(outcome["detail"] for outcome in bad if outcome.get("detail"))
-    if len(bad) < len(outcomes):
+    if len(bad) < len(outcomes) or counts.get("partial"):
+        # A phrase is two search shapes, so one of them answering is still a
+        # partial answer for that phrase - and the phrase's own summary says so.
         return "partial", f"{len(outcomes) - len(bad)} of {len(outcomes)} searches answered; {tally}: {why}"
     state = "refused" if counts.get("refused", 0) == len(bad) else "failed"
     return state, f"{tally}: {why}"
@@ -1719,10 +1729,15 @@ def merge_live(index_rows, live_rows, lookup=None):
 # that the worst case - every call hanging to its own timeout - still lands inside
 # it. Searches are cheap and go first, the web lane next, checks last: a row that
 # cannot be checked in time is reported unchecked rather than guessed.
+# Each phase also gets a share of its own: the clock deadlines alone starved the
+# searches on any answer where the phrase model was slow to answer first, and the
+# search phase is the one that finds things.
 ANSWER_SECONDS = 55.0
-SEARCH_DEADLINE = 28.0
-WEB_DEADLINE = 40.0
-LOOKUP_DEADLINE = 46.0
+SEARCH_SECONDS = 20.0
+WEB_SECONDS = 8.0
+SEARCH_DEADLINE = 40.0
+WEB_DEADLINE = 48.0
+LOOKUP_DEADLINE = 50.0
 
 
 def _elapsed(started, clock):
@@ -1739,6 +1754,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                    web_searcher=None, web_queries=None, web_max=5):
     """Search the index and, when the clock allows, GitHub; label every row."""
     sleeper = sleeper or time.sleep
+    phases = {}
     live_state, live_detail, live_rows = "ok", "", []
     live_searches = 0
     window = busy_window(now)
@@ -1758,16 +1774,19 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
             now = clock() if clock else now + timedelta(seconds=waited)
     if live_state == "ok":
         outcomes = []
+        search_started = _elapsed(now, clock)
         for position, query in enumerate(queries, start=1):
             # A slow model or slow search must not eat the whole answer: search
             # while there is time left for the rows a search would produce.
-            if _elapsed(now, clock) > SEARCH_DEADLINE:
+            if (_elapsed(now, clock) - search_started > SEARCH_SECONDS
+                    or _elapsed(now, clock) > SEARCH_DEADLINE):
                 cut_short = len(queries) - position + 1
                 break
             rows, outcome = searcher(query)
             outcomes.append(outcome)
             live_rows.extend(rows or [])
         live_searches = len(outcomes)
+        phases["searches"] = round(_elapsed(now, clock) - search_started, 1)
         live_state, live_detail = summarise_live(outcomes)
         if cut_short:
             live_detail = (live_detail + "; " if live_detail else "") + (
@@ -1778,14 +1797,17 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     web = None
     if web_searcher is not None:
         web_outcomes, web_rows, web_searches, web_cut = [], [], 0, False
+        web_started = _elapsed(now, clock)
         for query in (web_queries or queries)[:web_max]:
-            if _elapsed(now, clock) > WEB_DEADLINE:
+            if (_elapsed(now, clock) - web_started > WEB_SECONDS
+                    or _elapsed(now, clock) > WEB_DEADLINE):
                 web_cut = True
                 break
             rows, outcome = web_searcher(query)
             web_outcomes.append(outcome)
             web_rows.extend(rows or [])
             web_searches += 1
+        phases["web"] = round(_elapsed(now, clock) - web_started, 1)
         web_state, web_detail = summarise_web(web_outcomes)
         if web_cut:
             web_detail = (web_detail + "; " if web_detail else "") + "stopped early on the time budget"
@@ -1800,12 +1822,12 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     index_keys = {row["full_name"].lower() for row in index_rows}
     live_only = {row["full_name"].lower() for row in live_rows} - index_keys
     if reranker is not None:
-        room = max(0, candidates - len(live_only))
-        merged = merge_live(index_rows[:room], live_rows, lookup)
+        merged = merge_live(index_rows, live_rows, lookup)[:POOL_CAP]
     else:
         merged = interleave_live(merge_live(index_rows, live_rows, lookup), live_only)
+    rerank_started = _elapsed(now, clock)
     if reranker is not None and merged:
-        candidates = merged[:candidates]
+        candidates = merged[:POOL_CAP]
         texts = [f"{row['full_name']}: {row.get('description') or ''}" for row in candidates]
         try:
             scores = reranker.rerank(idea, texts)
@@ -1824,6 +1846,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
         rerank = {"state": "ok", "detail": "nothing to rerank", "candidates": 0, "shown": 0}
     else:
         rerank = {"state": "off", "detail": "", "candidates": 0, "shown": 0}
+    phases["rerank"] = round(_elapsed(now, clock) - rerank_started, 1)
     if limit:
         # The answer is -n rows, and only those rows are worth a core call: a
         # check that looks up fifty repos to show ten is both slower than the
@@ -1832,6 +1855,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     if reranker is not None and rerank["state"] == "ok":
         # What the reranker put in front of the reader, not what it was given.
         rerank["shown"] = len(merged)
+    lookups_started = _elapsed(now, clock)
     labels, late = {}, 0
     for row in merged:
         if _elapsed(now, clock) >= LOOKUP_DEADLINE:
@@ -1841,7 +1865,9 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
             late += 1
         else:
             labels[row["full_name"]] = labeller(row["full_name"], now)
+    phases["lookups"] = round(_elapsed(now, clock) - lookups_started, 1)
     budget = {"seconds": int(ANSWER_SECONDS), "elapsed": round(_elapsed(now, clock), 1),
+              "phases": phases,
               "searches_cut_short": cut_short, "rows_left_unchecked": late,
               "search_deadline": int(SEARCH_DEADLINE), "lookup_deadline": int(LOOKUP_DEADLINE)}
     return assemble(idea, merged, note_rows, labels,
@@ -2166,7 +2192,14 @@ def main(argv):
         # fetches the candidate pool, not just the rows that will be shown.
         pool = max(options["limit"], settings["rerank.candidates"]) if settings["rerank.enabled"] \
             else options["limit"]
+        phases = {}
+        clock_started = time.monotonic()
+
+        def since(started):
+            return round(time.monotonic() - started, 1)
+
         report = {}
+        reading = time.monotonic()
         try:
             repos, notes = idea_rows(db_path, options["idea"], pool, embedder, report)
         except MeaningUnavailable as error:
@@ -2179,6 +2212,7 @@ def main(argv):
         except IndexToolError as exc:
             print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
             return 2
+        phases["index"] = since(reading)
         now = datetime.now(timezone.utc)
         token = radar.gh_auth_token()
 
@@ -2188,6 +2222,7 @@ def main(argv):
         # says which of the two happened.
         queries, phrase_method = None, "sentence"
         phrases_lane = {"state": "off", "detail": ""}
+        asked = time.monotonic()
         if settings["phrases.enabled"]:
             maker = open_phrases(settings)
             phrases = maker.ask(options["idea"]) if maker else []
@@ -2200,14 +2235,24 @@ def main(argv):
                 reason = getattr(maker, "error", "") or "no answer"
                 phrases_lane = {"state": "unavailable",
                                 "detail": f"phrase model unavailable: {reason}"}
+        phases["phrases"] = since(asked)
+
+        # GitHub's search API allows thirty calls a minute, so each call costs two
+        # seconds of the answer's clock. One call per phrase, and the phrases take
+        # turns: half ask the names and descriptions, half ask the READMEs, so both
+        # fields are searched without paying for both on every phrase.
+        turn = itertools.count()
 
         def searcher(query):
-            found, outcome = search_github(radar, query)
-            rows = []
-            for item in found or []:
+            shape = f"{query} in:readme" if next(turn) % 2 else query
+            items, outcome = search_github(radar, shape, per_page=LIVE_ROWS_PER_SEARCH)
+            rows, seen = [], set()
+            for item in items or []:
                 name = item.get("full_name") or item.get("fullName") or ""
-                if name:
+                if name and name.lower() not in seen:
+                    seen.add(name.lower())
                     rows.append({"full_name": name, "description": item.get("description") or "",
+                                 "topics": " ".join(item.get("topics") or []),
                                  "sources": "live search",
                                  "stars": item.get("stargazers_count")})
             return rows, outcome
@@ -2226,6 +2271,8 @@ def main(argv):
                                 web_searcher=(lambda query: web.search(query))
                                 if web is not None else None,
                                 web_queries=queries, web_max=settings["web.max_searches"])
+        answer["budget"]["phases"].update(phases)
+        answer["budget"]["phases"]["total"] = since(clock_started)
         print(render_json(answer) if options["json"] else render_markdown(answer))
         return 0
     try:
