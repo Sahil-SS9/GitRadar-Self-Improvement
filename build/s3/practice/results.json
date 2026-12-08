@@ -1,27 +1,31 @@
 {
-  "settings": "passed on the command line, not stored",
+  "settings": "build/s3/practice/settings.json",
   "limit": 300,
   "ideas": [
     {
       "id": "markdown-to-pdf",
       "answers": [
-        "elliotblackburn/mdpdf",
         "hayato-smz/md2pdf",
-        "fikebr/markdown_to_pdf_converter"
+        "fikebr/markdown_to_pdf_converter",
+        "elliotblackburn/mdpdf"
       ],
-      "pool": [],
+      "pool": [
+        "elliotblackburn/mdpdf"
+      ],
       "top20": [],
-      "ranks": {},
-      "pool_rows": 186,
-      "seconds": 10.6,
-      "budget": 8.3,
+      "ranks": {
+        "elliotblackburn/mdpdf": 55
+      },
+      "pool_rows": 300,
+      "seconds": 52.7,
+      "budget": 52.7,
       "lanes": {
-        "index": "ok",
+        "index": "empty",
         "meaning": "ok",
-        "rerank": "ok",
+        "ranking": "ok",
         "phrases": "ok",
-        "github": "ok",
-        "web": "ok"
+        "github": "partial",
+        "web": "off"
       }
     },
     {
@@ -38,20 +42,20 @@
       ],
       "top20": [],
       "ranks": {
-        "vaibsshukla/tunesync": 33,
-        "web-gears/openplayer": 59,
-        "smanookian/musinator": 87
+        "vaibsshukla/tunesync": 26,
+        "web-gears/openplayer": 71,
+        "smanookian/musinator": 86
       },
-      "pool_rows": 190,
-      "seconds": 9.5,
-      "budget": 7.8,
+      "pool_rows": 300,
+      "seconds": 51.1,
+      "budget": 51.0,
       "lanes": {
-        "index": "ok",
+        "index": "empty",
         "meaning": "ok",
-        "rerank": "ok",
+        "ranking": "ok",
         "phrases": "ok",
-        "github": "ok",
-        "web": "ok"
+        "github": "partial",
+        "web": "off"
       }
     },
     {
@@ -61,19 +65,23 @@
         "vsboldakov/kios",
         "aohoyd/aku"
       ],
-      "pool": [],
+      "pool": [
+        "vsboldakov/kios"
+      ],
       "top20": [],
-      "ranks": {},
-      "pool_rows": 191,
-      "seconds": 10.7,
-      "budget": 9.0,
+      "ranks": {
+        "vsboldakov/kios": 66
+      },
+      "pool_rows": 300,
+      "seconds": 54.8,
+      "budget": 54.8,
       "lanes": {
-        "index": "ok",
+        "index": "empty",
         "meaning": "ok",
-        "rerank": "ok",
+        "ranking": "ok",
         "phrases": "ok",
-        "github": "ok",
-        "web": "ok"
+        "github": "partial",
+        "web": "off"
       }
     },
     {
@@ -81,141 +89,175 @@
       "answers": [
         "trysac/u198-subtitle-tools"
       ],
-      "pool": [],
+      "pool": [
+        "trysac/u198-subtitle-tools"
+      ],
       "top20": [],
-      "ranks": {},
-      "pool_rows": 192,
-      "seconds": 12.4,
-      "budget": 10.7,
+      "ranks": {
+        "trysac/u198-subtitle-tools": 73
+      },
+      "pool_rows": 300,
+      "seconds": 52.8,
+      "budget": 52.8,
       "lanes": {
-        "index": "ok",
+        "index": "empty",
         "meaning": "ok",
-        "rerank": "ok",
+        "ranking": "ok",
         "phrases": "ok",
-        "github": "ok",
-        "web": "ok"
+        "github": "partial",
+        "web": "off"
       }
     },
     {
       "id": "photo-gallery-site",
       "answers": [
-        "cbenning/fussel",
+        "robrotheram/gogallery",
         "tannerdolby/eleventy-photo-gallery",
-        "robrotheram/gogallery"
+        "cbenning/fussel"
       ],
-      "pool": [],
-      "top20": [],
-      "ranks": {},
-      "pool_rows": 191,
-      "seconds": 9.6,
-      "budget": 7.8,
+      "pool": [
+        "robrotheram/gogallery",
+        "tannerdolby/eleventy-photo-gallery",
+        "cbenning/fussel"
+      ],
+      "top20": [
+        "robrotheram/gogallery",
+        "tannerdolby/eleventy-photo-gallery",
+        "cbenning/fussel"
+      ],
+      "ranks": {
+        "robrotheram/gogallery": 2,
+        "tannerdolby/eleventy-photo-gallery": 1,
+        "cbenning/fussel": 5
+      },
+      "pool_rows": 300,
+      "seconds": 51.0,
+      "budget": 51.0,
       "lanes": {
-        "index": "ok",
+        "index": "empty",
         "meaning": "ok",
-        "rerank": "ok",
+        "ranking": "ok",
         "phrases": "ok",
-        "github": "ok",
-        "web": "ok"
+        "github": "partial",
+        "web": "off"
       }
     },
     {
       "id": "chess-engine",
       "answers": [
-        "codedeliveryservice/reckless",
+        "jw1912/akimbo",
         "pleco-rs/pleco",
-        "jw1912/akimbo"
+        "codedeliveryservice/reckless"
       ],
       "pool": [
-        "codedeliveryservice/reckless",
+        "jw1912/akimbo",
         "pleco-rs/pleco",
-        "jw1912/akimbo"
+        "codedeliveryservice/reckless"
       ],
       "top20": [
-        "codedeliveryservice/reckless",
+        "jw1912/akimbo",
         "pleco-rs/pleco",
-        "jw1912/akimbo"
+        "codedeliveryservice/reckless"
       ],
       "ranks": {
-        "codedeliveryservice/reckless": 2,
-        "pleco-rs/pleco": 5,
-        "jw1912/akimbo": 4
+        "jw1912/akimbo": 1,
+        "pleco-rs/pleco": 2,
+        "codedeliveryservice/reckless": 9
       },
-      "pool_rows": 172,
-      "seconds": 9.9,
-      "budget": 8.1,
+      "pool_rows": 300,
+      "seconds": 52.2,
+      "budget": 52.2,
       "lanes": {
-        "index": "ok",
+        "index": "empty",
         "meaning": "ok",
-        "rerank": "ok",
+        "ranking": "ok",
         "phrases": "ok",
-        "github": "ok",
-        "web": "ok"
+        "github": "partial",
+        "web": "off"
       }
     },
     {
       "id": "text-to-diagram",
       "answers": [
-        "kanushka/cell-architect",
         "prashikdewtale10/ascii-architectures",
+        "kanushka/cell-architect",
         "joanrod/paper2figure-dataset"
       ],
       "pool": [],
       "top20": [],
       "ranks": {},
-      "pool_rows": 175,
-      "seconds": 11.1,
-      "budget": 9.3,
+      "pool_rows": 300,
+      "seconds": 53.1,
+      "budget": 53.1,
       "lanes": {
-        "index": "ok",
+        "index": "empty",
         "meaning": "ok",
-        "rerank": "ok",
+        "ranking": "ok",
         "phrases": "ok",
-        "github": "ok",
-        "web": "ok"
+        "github": "partial",
+        "web": "off"
       }
     },
     {
       "id": "http-load-test",
       "answers": [
-        "fortio/fortio",
+        "lsk569937453/loadtesting",
         "mrichman/hargo",
-        "lsk569937453/loadtesting"
+        "fortio/fortio"
       ],
-      "pool": [],
-      "top20": [],
-      "ranks": {},
-      "pool_rows": 193,
-      "seconds": 9.3,
-      "budget": 7.5,
+      "pool": [
+        "lsk569937453/loadtesting",
+        "mrichman/hargo",
+        "fortio/fortio"
+      ],
+      "top20": [
+        "fortio/fortio"
+      ],
+      "ranks": {
+        "lsk569937453/loadtesting": 31,
+        "mrichman/hargo": 55,
+        "fortio/fortio": 4
+      },
+      "pool_rows": 300,
+      "seconds": 52.8,
+      "budget": 52.8,
       "lanes": {
-        "index": "ok",
+        "index": "empty",
         "meaning": "ok",
-        "rerank": "ok",
+        "ranking": "ok",
         "phrases": "ok",
-        "github": "ok",
-        "web": "ok"
+        "github": "partial",
+        "web": "off"
       }
     },
     {
       "id": "image-compress",
       "answers": [
-        "lymphatus/caesium-clt",
         "naseridev/deepscene",
-        "abhirama/smushit"
+        "abhirama/smushit",
+        "lymphatus/caesium-clt"
       ],
-      "pool": [],
-      "top20": [],
-      "ranks": {},
-      "pool_rows": 194,
-      "seconds": 10.1,
-      "budget": 8.3,
+      "pool": [
+        "naseridev/deepscene",
+        "lymphatus/caesium-clt"
+      ],
+      "top20": [
+        "lymphatus/caesium-clt"
+      ],
+      "ranks": {
+        "naseridev/deepscene": 84,
+        "lymphatus/caesium-clt": 1
+      },
+      "pool_rows": 300,
+      "seconds": 52.8,
+      "budget": 52.8,
       "lanes": {
-        "index": "ok",
+        "index": "empty",
         "meaning": "ok",
-        "rerank": "ok",
+        "ranking": "ok",
         "phrases": "ok",
-        "github": "ok",
-        "web": "ok"
+        "github": "partial",
+        "web": "off"
       }
     },
     {
@@ -225,19 +267,288 @@
         "grokzen/pykwalify",
         "msgspec/msgspec"
       ],
+      "pool": [
+        "sagold/json-schema-library",
+        "grokzen/pykwalify",
+        "msgspec/msgspec"
+      ],
+      "top20": [],
+      "ranks": {
+        "sagold/json-schema-library": 41,
+        "grokzen/pykwalify": 62,
+        "msgspec/msgspec": 125
+      },
+      "pool_rows": 300,
+      "seconds": 53.0,
+      "budget": 53.0,
+      "lanes": {
+        "index": "empty",
+        "meaning": "ok",
+        "ranking": "ok",
+        "phrases": "ok",
+        "github": "partial",
+        "web": "off"
+      }
+    },
+    {
+      "id": "rss-to-email",
+      "answers": [
+        "datafrosch/rss-digest",
+        "giftedunicorn/ai-news-bot",
+        "slurdge/goeland"
+      ],
       "pool": [],
       "top20": [],
       "ranks": {},
-      "pool_rows": 185,
-      "seconds": 10.9,
-      "budget": 9.2,
+      "pool_rows": 300,
+      "seconds": 53.3,
+      "budget": 53.3,
       "lanes": {
-        "index": "ok",
+        "index": "empty",
         "meaning": "ok",
-        "rerank": "ok",
+        "ranking": "ok",
         "phrases": "ok",
-        "github": "ok",
-        "web": "ok"
+        "github": "partial",
+        "web": "off"
+      }
+    },
+    {
+      "id": "git-standup",
+      "answers": [
+        "vovanhai2005/daily-standup-report",
+        "haarper23/git-standup-bot",
+        "inamurahman/gitsnap"
+      ],
+      "pool": [],
+      "top20": [],
+      "ranks": {},
+      "pool_rows": 300,
+      "seconds": 52.8,
+      "budget": 52.8,
+      "lanes": {
+        "index": "empty",
+        "meaning": "ok",
+        "ranking": "ok",
+        "phrases": "ok",
+        "github": "partial",
+        "web": "off"
+      }
+    },
+    {
+      "id": "csv-to-sqlite",
+      "answers": [
+        "apenwarr/csv2sqlite",
+        "dodikk/csvtosqlite",
+        "wiremoons/csv2sql"
+      ],
+      "pool": [
+        "apenwarr/csv2sqlite",
+        "dodikk/csvtosqlite",
+        "wiremoons/csv2sql"
+      ],
+      "top20": [
+        "apenwarr/csv2sqlite",
+        "dodikk/csvtosqlite",
+        "wiremoons/csv2sql"
+      ],
+      "ranks": {
+        "apenwarr/csv2sqlite": 4,
+        "dodikk/csvtosqlite": 1,
+        "wiremoons/csv2sql": 3
+      },
+      "pool_rows": 300,
+      "seconds": 51.7,
+      "budget": 51.7,
+      "lanes": {
+        "index": "empty",
+        "meaning": "ok",
+        "ranking": "ok",
+        "phrases": "ok",
+        "github": "partial",
+        "web": "off"
+      }
+    },
+    {
+      "id": "ssh-tunnel-manager",
+      "answers": [
+        "tinned-software/ssh-tunnel-manager",
+        "0fuz/ssh-tunnel-manager",
+        "alebeck/boring"
+      ],
+      "pool": [],
+      "top20": [],
+      "ranks": {},
+      "pool_rows": 300,
+      "seconds": 59.6,
+      "budget": 59.6,
+      "lanes": {
+        "index": "empty",
+        "meaning": "ok",
+        "ranking": "ok",
+        "phrases": "ok",
+        "github": "partial",
+        "web": "off"
+      }
+    },
+    {
+      "id": "yaml-lint",
+      "answers": [
+        "sysdiglabs/k8s-security-configwatch",
+        "stelligent/config-lint",
+        "stackrox/kube-linter"
+      ],
+      "pool": [
+        "sysdiglabs/k8s-security-configwatch",
+        "stackrox/kube-linter"
+      ],
+      "top20": [
+        "sysdiglabs/k8s-security-configwatch",
+        "stackrox/kube-linter"
+      ],
+      "ranks": {
+        "sysdiglabs/k8s-security-configwatch": 9,
+        "stackrox/kube-linter": 2
+      },
+      "pool_rows": 300,
+      "seconds": 51.6,
+      "budget": 51.6,
+      "lanes": {
+        "index": "empty",
+        "meaning": "ok",
+        "ranking": "ok",
+        "phrases": "ok",
+        "github": "partial",
+        "web": "off"
+      }
+    },
+    {
+      "id": "dotfiles-installer",
+      "answers": [
+        "juninmd/dotfiles",
+        "viccon/dotfiles",
+        "ray-g/devstrap"
+      ],
+      "pool": [
+        "ray-g/devstrap"
+      ],
+      "top20": [],
+      "ranks": {
+        "ray-g/devstrap": 77
+      },
+      "pool_rows": 300,
+      "seconds": 52.5,
+      "budget": 52.5,
+      "lanes": {
+        "index": "empty",
+        "meaning": "ok",
+        "ranking": "ok",
+        "phrases": "ok",
+        "github": "partial",
+        "web": "off"
+      }
+    },
+    {
+      "id": "markdown-table-format",
+      "answers": [
+        "alanwsmith/markdown_table_formatter",
+        "franlol/opencode-md-table-formatter",
+        "ozh/ascii-tables"
+      ],
+      "pool": [
+        "alanwsmith/markdown_table_formatter",
+        "franlol/opencode-md-table-formatter",
+        "ozh/ascii-tables"
+      ],
+      "top20": [],
+      "ranks": {
+        "alanwsmith/markdown_table_formatter": 24,
+        "franlol/opencode-md-table-formatter": 40,
+        "ozh/ascii-tables": 46
+      },
+      "pool_rows": 300,
+      "seconds": 50.8,
+      "budget": 50.8,
+      "lanes": {
+        "index": "empty",
+        "meaning": "ok",
+        "ranking": "ok",
+        "phrases": "ok",
+        "github": "partial",
+        "web": "off"
+      }
+    },
+    {
+      "id": "pdf-merge",
+      "answers": [
+        "kairavkkp/merge-pdf",
+        "gaelgirodon/markdown-to-document",
+        "metaist/pdfmerge"
+      ],
+      "pool": [
+        "kairavkkp/merge-pdf",
+        "gaelgirodon/markdown-to-document",
+        "metaist/pdfmerge"
+      ],
+      "top20": [],
+      "ranks": {
+        "kairavkkp/merge-pdf": 51,
+        "gaelgirodon/markdown-to-document": 164,
+        "metaist/pdfmerge": 25
+      },
+      "pool_rows": 300,
+      "seconds": 52.5,
+      "budget": 52.4,
+      "lanes": {
+        "index": "empty",
+        "meaning": "ok",
+        "ranking": "ok",
+        "phrases": "ok",
+        "github": "partial",
+        "web": "off"
+      }
+    },
+    {
+      "id": "screenshot-ocr",
+      "answers": [
+        "funinkina/spectacle-ocr-screenshot",
+        "ianzhao/textshot",
+        "amebalabs/trex"
+      ],
+      "pool": [],
+      "top20": [],
+      "ranks": {},
+      "pool_rows": 300,
+      "seconds": 52.5,
+      "budget": 52.5,
+      "lanes": {
+        "index": "empty",
+        "meaning": "ok",
+        "ranking": "ok",
+        "phrases": "ok",
+        "github": "partial",
+        "web": "off"
+      }
+    },
+    {
+      "id": "task-timer",
+      "answers": [
+        "rgp/taskr",
+        "trivial-si/hs",
+        "lightpointventures/claude-tab-tracking"
+      ],
+      "pool": [],
+      "top20": [],
+      "ranks": {},
+      "pool_rows": 300,
+      "seconds": 52.5,
+      "budget": 52.5,
+      "lanes": {
+        "index": "empty",
+        "meaning": "ok",
+        "ranking": "ok",
+        "phrases": "ok",
+        "github": "partial",
+        "web": "off"
       }
     }
   ]

@@ -39,6 +39,7 @@ import hashlib
 import html
 import importlib.util
 import inspect
+import itertools
 import json
 import os
 import re
@@ -1813,6 +1814,24 @@ def takes_timeout(callable_):
         return False
 
 
+def vote_order(rank_lists, limit):
+    """The pool's order from the searches' own lists: best place first.
+
+    A repo that one narrow search puts first is an answer; a repo that sixteen
+    broad searches put eightieth is not. Summing the reciprocal ranks - the usual
+    fusion - rewards being mentioned a lot, so a broad term that appears in every
+    list outranks the narrow term that actually found the thing. The best place a
+    repo reached leads; how many lists mentioned it only breaks the ties.
+    """
+    best, mentioned = {}, {}
+    for keys in rank_lists:
+        for place, key in enumerate(keys):
+            best[key] = min(best.get(key, len(keys) + 1), place)
+            mentioned[key] = mentioned.get(key, 0.0) + 1.0 / (60 + place)
+    return sorted(best, key=lambda key: (-(1.0 / (60 + best[key]) + 0.1 * mentioned[key]),
+                                        key))[:limit]
+
+
 def _scaled(values):
     """A list of numbers as 0 to 1 across the list; all equal reads as zero."""
     low, high = min(values), max(values)
@@ -1925,7 +1944,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     merged = merge_live(index_rows, live_rows, lookup)
     by_key = {row["full_name"].lower(): row for row in merged}
     vote_lists = [[row["full_name"].lower() for row in index_rows]] + live_lists
-    vote_keys = fuse([keys for keys in vote_lists if keys], pool)
+    vote_keys = vote_order([keys for keys in vote_lists if keys], pool)
     candidates = [by_key[key] for key in vote_keys if key in by_key][:pool]
     # Then meaning: the top of the pool is embedded as name, description and topics
     # together, and its order is fused with the votes. Neither order can bury the
@@ -2365,7 +2384,11 @@ def main(argv):
             maker = open_phrases(settings)
             terms = maker.ask(options["idea"]) if maker else {"keywords": [], "phrases": []}
             keywords, phrases = terms.get("keywords") or [], terms.get("phrases") or []
-            queries = (keywords + phrases)[:MAX_QUERIES] or None
+            # Alternate the two kinds: the broad keywords and the narrow phrases
+            # each get their turn before the clock closes, instead of the phrases
+            # queueing behind ten keywords that may never finish.
+            queries = [term for pair in itertools.zip_longest(keywords, phrases) for term in pair
+                       if term][:MAX_QUERIES] or None
             if queries:
                 phrase_method = "model"
                 phrases_lane = {"state": "ok",

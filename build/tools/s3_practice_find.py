@@ -3,10 +3,11 @@
 
 The practice set is not an exam and nothing is scored against a bar: its job is to
 say whether the idea check finds repos that exist, for ideas nobody has shown the
-code before. Ten ideas, each with a query or two written from the idea's own
+code before. Twenty ideas, each with a query or two written from the idea's own
 subject, and the top handful of GitHub's best-match answer kept with the query
 that found it - so every expected repo can be traced back to a search a person
-could have typed.
+could have typed. Star counts are kept with each answer: half the set is meant to
+be small repositories, the ones a star sort would have buried.
 
 Writes build/s3/practice/ideas.json. Read-only apart from that file.
 """
@@ -55,6 +56,36 @@ IDEAS = [
     ("json-schema-check",
      "a library that validates http api responses against a json schema and reports the first error",
      ["json schema validation library"]),
+    ("rss-to-email",
+     "a program that watches rss feeds and emails me the new posts",
+     ["rss feed email digest"]),
+    ("git-standup",
+     "a command that shows what I committed yesterday across all my repositories",
+     ["git standup report tool"]),
+    ("csv-to-sqlite",
+     "a script that loads a folder of csv files into a sqlite database",
+     ["csv to sqlite import"]),
+    ("ssh-tunnel-manager",
+     "a tool that keeps my ssh tunnels open and restarts them when they drop",
+     ["ssh tunnel manager"]),
+    ("yaml-lint",
+     "a command line linter for kubernetes yaml that explains what is wrong",
+     ["kubernetes yaml lint"]),
+    ("dotfiles-installer",
+     "a bootstrap script that installs my dotfiles on a new machine",
+     ["dotfiles installer bootstrap"]),
+    ("markdown-table-format",
+     "a formatter that aligns the columns of markdown tables",
+     ["markdown table formatter"]),
+    ("pdf-merge",
+     "a command line tool that merges pdf files and adds bookmarks",
+     ["pdf merge command line"]),
+    ("screenshot-ocr",
+     "a tool that reads the text out of a screenshot and copies it to the clipboard",
+     ["screenshot ocr text"]),
+    ("task-timer",
+     "a terminal timer that logs how long I spend on each task",
+     ["terminal time tracking task"]),
 ]
 
 TOKEN = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
@@ -97,13 +128,16 @@ def main():
                     continue
                 seen.add(full.lower())
                 kept.append({"repo": full, "description": (item.get("description") or "")[:200],
+                             "stars": item.get("stargazers_count"),
                              "found_by": query})
                 if len(kept) == 3:
                     break
             time.sleep(2)          # thirty searches a minute
             if len(kept) == 3:
                 break
-        print(f"{name}: {[entry['repo'] for entry in kept]}")
+        kept.sort(key=lambda entry: entry.get("stars") if entry.get("stars") is not None else 10**9)
+        kept = kept[:3]
+        print(f"{name}: {[(entry['repo'], entry.get('stars')) for entry in kept]}")
         ideas.append({"id": name, "idea": sentence, "answers": kept})
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as handle:

@@ -58,7 +58,7 @@ class Injected:
         self.error = ""
 
     def ask(self, idea):
-        return self.phrases
+        return {"keywords": [], "phrases": self.phrases}
 
 
 def one_idea(module, settings, idea, limit, phrases=None):

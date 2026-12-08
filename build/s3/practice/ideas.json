@@ -6,26 +6,23 @@
       "idea": "a command line tool that turns a folder of markdown files into one pdf with a table of contents",
       "answers": [
         {
-          "repo": "elliotblackburn/mdpdf",
-          "description": "Markdown to PDF command line app with support for stylesheets",
-          "found_by": "markdown pdf converter command line"
-        },
-        {
           "repo": "hayato-SMZ/md2pdf",
           "description": "A command line markdown to pdf converter",
+          "stars": 0,
           "found_by": "markdown pdf converter command line"
         },
         {
           "repo": "fikebr/markdown_to_pdf_converter",
           "description": "A command-line tool to convert Markdown files to beautifully formatted PDFs",
+          "stars": 0,
+          "found_by": "markdown pdf converter command line"
+        },
+        {
+          "repo": "elliotblackburn/mdpdf",
+          "description": "Markdown to PDF command line app with support for stylesheets",
+          "stars": 804,
           "found_by": "markdown pdf converter command line"
         }
-      ],
-      "phrase": "markdown pdf",
-      "phrases": [
-        "markdown pdf",
-        "markdown converter",
-        "pdf generator"
       ]
     },
     {
@@ -35,24 +32,21 @@
         {
           "repo": "vaibsshukla/TuneSync",
           "description": "TuneSync is a versatile, serverless track player that enables users to effortlessly stream music, meditation tracks, and podcasts from an extensive variety of sources, both local and remote.",
+          "stars": 0,
           "found_by": "podcast sync player"
         },
         {
           "repo": "web-gears/openplayer",
           "description": "Music/podcast player for Garmin watch that syncs with Jellyfin",
+          "stars": 9,
           "found_by": "podcast sync player"
         },
         {
           "repo": "smanookian/musinator",
           "description": "A modern music player for the terminal: album covers, synced lyrics, 22 themes, radio, podcasts, Navidrome/Jellyfin. Linux/Omarchy.",
+          "stars": 15,
           "found_by": "podcast sync player"
         }
-      ],
-      "phrase": "podcast sync",
-      "phrases": [
-        "podcast sync",
-        "podcast downloader",
-        "podcast player"
       ]
     },
     {
@@ -62,24 +56,21 @@
         {
           "repo": "dynatrace-oss/dtui",
           "description": "A keyboard-driven terminal UI for Dynatrace: problems, services, Kubernetes, traces, logs, SLOs and topology. Read-only.",
+          "stars": 8,
           "found_by": "kubernetes logs terminal ui"
         },
         {
           "repo": "vsboldakov/kios",
           "description": "Kubernetes TUI: k8s terminal UI for kubectl. Browse clusters, pod logs, exec, port-forward. A simple k9s / Lens alternative.",
+          "stars": 9,
           "found_by": "kubernetes logs terminal ui"
         },
         {
           "repo": "aohoyd/aku",
           "description": "Terminal UI for Kubernetes clusters built with Bubble Tea. Resource browsing, YAML/describe views, live log streaming, split panes, exec, debug containers, port forwarding, Helm management, and vim-st",
+          "stars": 10,
           "found_by": "kubernetes logs terminal ui"
         }
-      ],
-      "phrase": "kubernetes logs",
-      "phrases": [
-        "kubernetes logs",
-        "kubectl logs",
-        "log viewer"
       ]
     },
     {
@@ -89,14 +80,9 @@
         {
           "repo": "Trysac/u198-subtitle-tools",
           "description": "Parse, convert and retime SRT and WebVTT subtitles: exact millisecond timing, tag and entity handling, shift and frame-rate retiming, and readability checks",
+          "stars": 0,
           "found_by": "subtitle timing shift retime"
         }
-      ],
-      "phrase": "subtitle timing",
-      "phrases": [
-        "subtitle timing",
-        "subtitle editor",
-        "srt shift"
       ]
     },
     {
@@ -104,26 +90,23 @@
       "idea": "a static site generator that builds a gallery from a folder of photos",
       "answers": [
         {
-          "repo": "cbenning/fussel",
-          "description": "Static photo gallery generator with EXIF info, face tag overlays, watermarking and Docker support",
+          "repo": "robrotheram/gogallery",
+          "description": "Static Site generator but for images. Its like Hugo but for large photo galleries",
+          "stars": 153,
           "found_by": "static photo gallery generator"
         },
         {
           "repo": "tannerdolby/eleventy-photo-gallery",
           "description": "Starter site for creating a responsive image gallery using the Eleventy static site generator",
+          "stars": 184,
           "found_by": "static photo gallery generator"
         },
         {
-          "repo": "robrotheram/gogallery",
-          "description": "Static Site generator but for images. Its like Hugo but for large photo galleries",
+          "repo": "cbenning/fussel",
+          "description": "Static photo gallery generator with EXIF info, face tag overlays, watermarking and Docker support",
+          "stars": 328,
           "found_by": "static photo gallery generator"
         }
-      ],
-      "phrase": "photo gallery",
-      "phrases": [
-        "photo gallery",
-        "gallery generator",
-        "photo album"
       ]
     },
     {
@@ -131,26 +114,23 @@
       "idea": "a chess engine written in rust that speaks the uci protocol",
       "answers": [
         {
-          "repo": "codedeliveryservice/Reckless",
-          "description": "Competitive chess engine written in Rust",
+          "repo": "jw1912/akimbo",
+          "description": "UCI Chess Engine",
+          "stars": 88,
           "found_by": "chess engine uci rust"
         },
         {
           "repo": "pleco-rs/Pleco",
           "description": "A Rust-based re-write of the Stockfish Chess Engine",
+          "stars": 434,
           "found_by": "chess engine uci rust"
         },
         {
-          "repo": "jw1912/akimbo",
-          "description": "UCI Chess Engine",
+          "repo": "codedeliveryservice/Reckless",
+          "description": "Competitive chess engine written in Rust",
+          "stars": 706,
           "found_by": "chess engine uci rust"
         }
-      ],
-      "phrase": "chess engine",
-      "phrases": [
-        "chess engine",
-        "uci chess",
-        "chess rust"
       ]
     },
     {
@@ -158,26 +138,23 @@
       "idea": "a tool that draws architecture diagrams from a plain text description",
       "answers": [
         {
-          "repo": "kanushka/cell-architect",
-          "description": "Cell Architect is a browser-based workbench for drawing cell based architecture diagrams from a small text DSL.",
+          "repo": "prashikdewtale10/ascii-architectures",
+          "description": "Text-based diagrams to understand systems from the terminal, code editors, or GitHub itself.",
+          "stars": 3,
           "found_by": "diagram from text architecture"
         },
         {
-          "repo": "prashikdewtale10/ascii-architectures",
-          "description": "Text-based diagrams to understand systems from the terminal, code editors, or GitHub itself.",
+          "repo": "kanushka/cell-architect",
+          "description": "Cell Architect is a browser-based workbench for drawing cell based architecture diagrams from a small text DSL.",
+          "stars": 5,
           "found_by": "diagram from text architecture"
         },
         {
           "repo": "joanrod/paper2figure-dataset",
           "description": "Pipeline to create Paper2Fig dataset, a dataset for text-to-image generation from research papers and figures (e.g., diagrams of architectures or methods in fields like Machine Learning or Computer Vi",
+          "stars": 14,
           "found_by": "diagram from text architecture"
         }
-      ],
-      "phrase": "diagram text",
-      "phrases": [
-        "diagram text",
-        "text to diagram",
-        "architecture diagram"
       ]
     },
     {
@@ -185,26 +162,23 @@
       "idea": "a command line tool that sends many concurrent requests and reports latency percentiles",
       "answers": [
         {
-          "repo": "fortio/fortio",
-          "description": "Fortio load testing library, command line tool, advanced echo server and web UI in go (golang). Allows to specify a set query-per-second load and record latency histograms and other useful stats.",
+          "repo": "lsk569937453/loadTesting",
+          "description": "A simple yet powerful command-line HTTP stress tester in Rust. Features high concurrency, custom headers/body, and detailed performance reports.",
+          "stars": 5,
           "found_by": "http load testing command line"
         },
         {
           "repo": "mrichman/hargo",
           "description": "Hargo is a Go library and command line utility that parses HAR files, can convert to curl format, and serve as a load test driver.",
+          "stars": 258,
           "found_by": "http load testing command line"
         },
         {
-          "repo": "lsk569937453/loadTesting",
-          "description": "A simple yet powerful command-line HTTP stress tester in Rust. Features high concurrency, custom headers/body, and detailed performance reports.",
+          "repo": "fortio/fortio",
+          "description": "Fortio load testing library, command line tool, advanced echo server and web UI in go (golang). Allows to specify a set query-per-second load and record latency histograms and other useful stats.",
+          "stars": 3743,
           "found_by": "http load testing command line"
         }
-      ],
-      "phrase": "load testing",
-      "phrases": [
-        "load testing",
-        "http benchmark",
-        "stress test"
       ]
     },
     {
@@ -212,26 +186,23 @@
       "idea": "a cli that losslessly compresses images in a directory and keeps the originals",
       "answers": [
         {
-          "repo": "Lymphatus/caesium-clt",
-          "description": "Caesium Command Line Tools - Lossy/lossless image compression tool ",
-          "found_by": "image compression command line lossless"
-        },
-        {
           "repo": "naseridev/deepscene",
           "description": "A command-line steganography tool that embeds files into images with optional encryption and compression, then extracts them losslessly",
+          "stars": 26,
           "found_by": "image compression command line lossless"
         },
         {
           "repo": "abhirama/smushit",
           "description": "This is a command line tool which losslessly compresses all the images in the passed directory using yahoo!'s smush.it image compression utility - http://www.smushit.com/ysmush.it/, downloads the smus",
+          "stars": 32,
+          "found_by": "image compression command line lossless"
+        },
+        {
+          "repo": "Lymphatus/caesium-clt",
+          "description": "Caesium Command Line Tools - Lossy/lossless image compression tool ",
+          "stars": 590,
           "found_by": "image compression command line lossless"
         }
-      ],
-      "phrase": "image compress",
-      "phrases": [
-        "image compress",
-        "image optimizer",
-        "image cli"
       ]
     },
     {
@@ -241,24 +212,261 @@
         {
           "repo": "sagold/json-schema-library",
           "description": "Customizable and hackable json-validator and json-schema utilities for traversal, data generation and validation",
+          "stars": 255,
           "found_by": "json schema validation library"
         },
         {
           "repo": "Grokzen/pykwalify",
           "description": "Python YAML/JSON schema validation library",
+          "stars": 296,
           "found_by": "json schema validation library"
         },
         {
           "repo": "msgspec/msgspec",
           "description": "A fast serialization and validation library, with builtin support for JSON, MessagePack, YAML, and TOML",
+          "stars": 4235,
           "found_by": "json schema validation library"
         }
-      ],
-      "phrase": "json schema",
-      "phrases": [
-        "json schema",
-        "schema validation",
-        "api validation"
+      ]
+    },
+    {
+      "id": "rss-to-email",
+      "idea": "a program that watches rss feeds and emails me the new posts",
+      "answers": [
+        {
+          "repo": "DataFrosch/rss-digest",
+          "description": "A weekly email digest from the selected economists RRS feeds",
+          "stars": 16,
+          "found_by": "rss feed email digest"
+        },
+        {
+          "repo": "giftedunicorn/ai-news-bot",
+          "description": "Automated AI news digest generator with Claude/DeepSeek, RSS feeds, HTML emails, and   multilingual support",
+          "stars": 29,
+          "found_by": "rss feed email digest"
+        },
+        {
+          "repo": "slurdge/goeland",
+          "description": "Turn any RSS/Atom feed into a beautiful email digest",
+          "stars": 211,
+          "found_by": "rss feed email digest"
+        }
+      ]
+    },
+    {
+      "id": "git-standup",
+      "idea": "a command that shows what I committed yesterday across all my repositories",
+      "answers": [
+        {
+          "repo": "vovanhai2005/Daily-Standup-Report",
+          "description": "An automatic tool to draft your daily standup update using data from Git and Jira.",
+          "stars": 0,
+          "found_by": "git standup report tool"
+        },
+        {
+          "repo": "Haarper23/git-standup-bot",
+          "description": "AI-powered CLI tool that generates daily standup reports from your git activity",
+          "stars": 0,
+          "found_by": "git standup report tool"
+        },
+        {
+          "repo": "inamurahman/GitSnap",
+          "description": "an AI-powered tool that transforms daily GitHub commits into insightful, standup-ready scrum reports.",
+          "stars": 0,
+          "found_by": "git standup report tool"
+        }
+      ]
+    },
+    {
+      "id": "csv-to-sqlite",
+      "idea": "a script that loads a folder of csv files into a sqlite database",
+      "answers": [
+        {
+          "repo": "apenwarr/csv2sqlite",
+          "description": "Very fast C++ importer from csv files to sqlite3 databases",
+          "stars": 14,
+          "found_by": "csv to sqlite import"
+        },
+        {
+          "repo": "dodikk/CsvToSqlite",
+          "description": "A library to import CSV data to the SQLite database on your iPhone",
+          "stars": 22,
+          "found_by": "csv to sqlite import"
+        },
+        {
+          "repo": "wiremoons/csv2sql",
+          "description": "csv2sql - conversion program to convert a CSV file to SQL format to allow easy checking / validation, and subsequent import into a SQLite3 database using SQLite  '.read' command",
+          "stars": 55,
+          "found_by": "csv to sqlite import"
+        }
+      ]
+    },
+    {
+      "id": "ssh-tunnel-manager",
+      "idea": "a tool that keeps my ssh tunnels open and restarts them when they drop",
+      "answers": [
+        {
+          "repo": "tinned-software/ssh-tunnel-manager",
+          "description": "This SSH-Tunnel-Manager script aims to setup one or more configured ssh connection with port forwarding. These tunnels can be comfortable managed. ",
+          "stars": 110,
+          "found_by": "ssh tunnel manager"
+        },
+        {
+          "repo": "0fuz/ssh-tunnel-manager",
+          "description": "A lightweight macOS menu bar app for managing SSH port forwards. ",
+          "stars": 136,
+          "found_by": "ssh tunnel manager"
+        },
+        {
+          "repo": "alebeck/boring",
+          "description": "The `boring`  SSH tunnel manager",
+          "stars": 1712,
+          "found_by": "ssh tunnel manager"
+        }
+      ]
+    },
+    {
+      "id": "yaml-lint",
+      "idea": "a command line linter for kubernetes yaml that explains what is wrong",
+      "answers": [
+        {
+          "repo": "sysdiglabs/k8s-security-configwatch",
+          "description": "Git action to generate security lint report for Kubernetes workload YAML files on PR",
+          "stars": 29,
+          "found_by": "kubernetes yaml lint"
+        },
+        {
+          "repo": "stelligent/config-lint",
+          "description": "Command line tool to validate configuration files",
+          "stars": 206,
+          "found_by": "kubernetes yaml lint"
+        },
+        {
+          "repo": "stackrox/kube-linter",
+          "description": "KubeLinter is a static analysis tool that checks Kubernetes YAML files and Helm charts to ensure the applications represented in them adhere to best practices.",
+          "stars": 3530,
+          "found_by": "kubernetes yaml lint"
+        }
+      ]
+    },
+    {
+      "id": "dotfiles-installer",
+      "idea": "a bootstrap script that installs my dotfiles on a new machine",
+      "answers": [
+        {
+          "repo": "juninmd/dotfiles",
+          "description": "Reproducible dev environment for Windows, macOS and Linux with a TUI installer and checksum-verified bootstrap.",
+          "stars": 6,
+          "found_by": "dotfiles installer bootstrap"
+        },
+        {
+          "repo": "viccon/dotfiles",
+          "description": "I use this repository to prevent configuration drifts between my laptops. It contains scripts for installing programs and symlinking configuration",
+          "stars": 16,
+          "found_by": "dotfiles installer bootstrap"
+        },
+        {
+          "repo": "ray-g/devstrap",
+          "description": "Bootstrap your development computer quickly. One step to install packages and dotfiles. Fully Supports Ubuntu now.",
+          "stars": 30,
+          "found_by": "dotfiles installer bootstrap"
+        }
+      ]
+    },
+    {
+      "id": "markdown-table-format",
+      "idea": "a formatter that aligns the columns of markdown tables",
+      "answers": [
+        {
+          "repo": "alanwsmith/markdown_table_formatter",
+          "description": "A javascript form to format markdown tables for easier reading.",
+          "stars": 84,
+          "found_by": "markdown table formatter"
+        },
+        {
+          "repo": "franlol/opencode-md-table-formatter",
+          "description": "Markdown table formatter plugin for OpenCode with concealment mode support.",
+          "stars": 383,
+          "found_by": "markdown table formatter"
+        },
+        {
+          "repo": "ozh/ascii-tables",
+          "description": "\u26a1 Quickly format table in ASCII. Great for code comments, or Github Markdown!",
+          "stars": 653,
+          "found_by": "markdown table formatter"
+        }
+      ]
+    },
+    {
+      "id": "pdf-merge",
+      "idea": "a command line tool that merges pdf files and adds bookmarks",
+      "answers": [
+        {
+          "repo": "kairavkkp/Merge-PDF",
+          "description": "My first PyPi Package. Merge Image and PDF files using customizations within a folder using the Command line.",
+          "stars": 15,
+          "found_by": "pdf merge command line"
+        },
+        {
+          "repo": "GaelGirodon/markdown-to-document",
+          "description": "A command-line tool to easily generate HTML documents from Markdown files",
+          "stars": 44,
+          "found_by": "pdf merge command line"
+        },
+        {
+          "repo": "metaist/pdfmerge",
+          "description": "Command-line utility for merging, splicing, and rotating PDF documents.",
+          "stars": 156,
+          "found_by": "pdf merge command line"
+        }
+      ]
+    },
+    {
+      "id": "screenshot-ocr",
+      "idea": "a tool that reads the text out of a screenshot and copies it to the clipboard",
+      "answers": [
+        {
+          "repo": "funinkina/spectacle-ocr-screenshot",
+          "description": "A simple utility to automatically extract text from spectacle on plasma desktops",
+          "stars": 94,
+          "found_by": "screenshot ocr text"
+        },
+        {
+          "repo": "ianzhao/textshot",
+          "description": "Python tool for grabbing text via screenshot",
+          "stars": 1775,
+          "found_by": "screenshot ocr text"
+        },
+        {
+          "repo": "amebalabs/TRex",
+          "description": "Copy any text on your screen, stop retyping.",
+          "stars": 1973,
+          "found_by": "screenshot ocr text"
+        }
+      ]
+    },
+    {
+      "id": "task-timer",
+      "idea": "a terminal timer that logs how long I spend on each task",
+      "answers": [
+        {
+          "repo": "rgp/taskr",
+          "description": "Time tracker from your terminal",
+          "stars": 3,
+          "found_by": "terminal time tracking task"
+        },
+        {
+          "repo": "trivial-si/hs",
+          "description": "Local time tracking, tasks, and focus sessions for your terminal. Written in Rust. Inspired by Project Hamster. By trivial.si.",
+          "stars": 4,
+          "found_by": "terminal time tracking task"
+        },
+        {
+          "repo": "lightpointventures/claude-tab-tracking",
+          "description": "Real-time task tracking and conversation memory for Claude Code sessions",
+          "stars": 26,
+          "found_by": "terminal time tracking task"
+        }
       ]
     }
   ]

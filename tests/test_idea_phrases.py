@@ -76,9 +76,9 @@ class PhrasesCase(unittest.TestCase):
     def test_the_live_search_uses_the_model_terms_not_the_sentence(self):
         answer, github = self.run_main()
         self.assertEqual([query.split(" in:")[0] for query in github.queries()],
-                         ["local file", "on device", "local file recall", "on device index"])
+                         ["local file", "local file recall", "on device", "on device index"])
         self.assertEqual(answer["live"]["phrases"],
-                         ["local file", "on device", "local file recall", "on device index"])
+                         ["local file", "local file recall", "on device", "on device index"])
         self.assertEqual(answer["live"]["phrase_method"], "model")
 
     def test_the_model_is_asked_at_temperature_zero_for_a_short_list(self):
@@ -102,6 +102,7 @@ class PhrasesCase(unittest.TestCase):
         self.assertLessEqual(len(github.queries()), 16)
         self.assertGreaterEqual(len(github.queries()), 8)
         self.assertEqual(github.queries()[0], "one alpha")
+        self.assertEqual(github.queries()[1], "one beta")
 
     def test_a_long_or_one_word_phrase_from_the_model_is_dropped(self):
         self.chat_reply = json.dumps({

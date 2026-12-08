@@ -136,8 +136,8 @@ class IndexTests(unittest.TestCase):
         answer = self.run_main({"keywords": ["notes index", "sqlite fts"],
                                 "phrases": ["search local notes"]})
         # The order is the model's; the shape a query is asked in is another item's business.
-        self.assertEqual([query.split(" in:")[0] for query in self.seen],
-                         ["notes index", "sqlite fts", "search local notes"])
+        # The two kinds alternate, so neither queues behind the other.
+        self.assertEqual(self.seen, ["notes index", "search local notes", "sqlite fts"])
         self.assertEqual(answer["live"]["phrase_method"], "model")
 
     def test_the_lane_counts_both_kinds(self):
