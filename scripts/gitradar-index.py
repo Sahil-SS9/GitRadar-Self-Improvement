@@ -1002,12 +1002,22 @@ def repo_text(record, key):
 
 
 def write_vectors(conn, vectors, describe):
-    """Store one vector per repo key, and the model that made them, in one place."""
+    """Store one vector per repo key, and record the model that made them.
+
+    The record describes every vector the index holds, not just this call's:
+    a refresh embeds only what changed (often nothing), so the count and the
+    dimension are read back from the table. The adapter learns its dimension
+    only once it has encoded something, so it is used only when the table is
+    empty (a build with nothing to embed still records what the model gives).
+    """
     for key, vector in vectors.items():
         conn.execute("INSERT OR REPLACE INTO repo_vectors (key, vector) VALUES (?, ?)",
                      (key, pack_vector(vector)))
+    count = conn.execute("SELECT COUNT(*) FROM repo_vectors").fetchone()[0]
+    sample = conn.execute("SELECT vector FROM repo_vectors LIMIT 1").fetchone()
+    dim = len(unpack_vector(sample[0])) if sample else (describe.get("dim") or 0)
     meta = {"embed_model": describe.get("model", ""), "embed_revision": describe.get("revision", ""),
-            "embed_dim": str(describe.get("dim") or 0), "embed_count": str(len(vectors))}
+            "embed_dim": str(dim), "embed_count": str(count)}
     for name, value in meta.items():
         conn.execute("INSERT OR REPLACE INTO meta (name, value) VALUES (?, ?)", (name, value))
 

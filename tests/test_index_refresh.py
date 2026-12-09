@@ -255,5 +255,66 @@ class RefreshSafetyTests(RefreshCase):
         self.assertIn("0 embedded", out)
 
 
+class LikeTheRealAdapter(CountingEmbedder):
+    """Reports its dimension only after it has encoded something, as the real
+    socket adapter does: a refresh with nothing new never learns it."""
+
+    def __init__(self):
+        super().__init__()
+        self.dim = 0
+
+    def encode(self, text):
+        vector = super().encode(text)
+        self.dim = len(vector)
+        return vector
+
+    encode_query = encode
+
+    def describe(self):
+        return {"model": self.model, "revision": self.revision, "dim": self.dim}
+
+
+class RefreshKeepsMeaningUsableTests(RefreshCase):
+    """After a refresh the idea check must still be able to search by meaning.
+    A quiet refresh once rewrote the index's record as 0 vectors of 0
+    dimensions, and every later idea check called the meaning lane stale."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_page("acme/one", "a local file helper")
+        self.write_page("acme/two", "a note indexer")
+        code, out, err = self.run_command("build")
+        self.assertEqual(code, 0, err)
+
+    def meta(self):
+        conn = sqlite3.connect(os.path.join(self.folder, "index.sqlite"))
+        try:
+            return dict(conn.execute("SELECT name, value FROM meta").fetchall())
+        finally:
+            conn.close()
+
+    def meaning_search(self):
+        conn = sqlite3.connect(os.path.join(self.folder, "index.sqlite"))
+        try:
+            return self.module.meaning_rank(conn, [1.0, 1.0, 0.5], CountingEmbedder().describe(), 10)
+        finally:
+            conn.close()
+
+    def test_a_refresh_with_nothing_new_keeps_the_vector_record(self):
+        code, out, err = self.run_command("refresh", embedder=LikeTheRealAdapter())
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.meta()["embed_count"], "2")
+        self.assertEqual(self.meta()["embed_dim"], "3")
+        self.assertTrue(self.meaning_search())
+
+    def test_a_refresh_that_adds_one_counts_every_vector(self):
+        self.write_page("acme/three", "a clipboard daemon")
+        code, out, err = self.run_command("refresh", embedder=LikeTheRealAdapter())
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.meta()["embed_count"], "3")
+        self.assertEqual(self.meta()["embed_dim"], "3")
+        self.assertTrue(self.meaning_search())
+
+
 if __name__ == "__main__":
     unittest.main()
