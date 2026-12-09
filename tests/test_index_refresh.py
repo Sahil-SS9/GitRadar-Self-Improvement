@@ -184,5 +184,76 @@ class RefreshTests(RefreshCase):
         self.assertNotIn("acme/three", self.rows())
 
 
+class RefreshSafetyTests(RefreshCase):
+    """The refresh runs unattended every day: a source that vanishes, or a
+    sudden mass removal, must keep the last good index rather than empty it."""
+
+    def setUp(self):
+        super().setUp()
+        for number in range(60):
+            self.write_page(f"acme/tool-{number:02d}", f"an invented helper number {number}")
+        code, out, err = self.run_command("build")
+        self.assertEqual(code, 0, err)
+        self.embedder.texts.clear()
+        self.before = self.rows()
+
+    def run_refresh(self, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(self.module, "open_embedder", return_value=self.embedder), \
+             mock.patch.object(sys, "argv", [str(ROOT / INDEX), "--settings", self.settings]), \
+             redirect_stdout(out), redirect_stderr(err):
+            code = self.module.main([str(ROOT / INDEX), "refresh", *extra, "--settings", self.settings])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_missing_library_folder_is_refused_and_the_index_kept(self):
+        shutil.rmtree(self.library)
+        code, out, err = self.run_refresh()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("index.library_dir", err)
+        self.assertIn("last good index kept", err)
+        self.assertEqual(self.rows(), self.before)
+
+    def test_a_missing_catalogue_is_refused_and_the_index_kept(self):
+        os.remove(self.catalog)
+        code, out, err = self.run_refresh()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("index.catalog_path", err)
+        self.assertEqual(self.rows(), self.before)
+
+    def test_a_mass_removal_is_refused_and_the_index_kept(self):
+        for number in range(55):
+            self.remove_page(f"acme/tool-{number:02d}")
+        code, out, err = self.run_refresh()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("55 of 60", err)
+        self.assertIn("--allow-shrink", err)
+        self.assertEqual(self.rows(), self.before)
+
+    def test_a_mass_removal_goes_through_when_asked_for(self):
+        for number in range(55):
+            self.remove_page(f"acme/tool-{number:02d}")
+        code, out, err = self.run_refresh("--allow-shrink")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.rows()), 5)
+        self.assertIn("55 gone", out)
+
+    def test_an_ordinary_removal_needs_no_permission(self):
+        for number in range(3):
+            self.remove_page(f"acme/tool-{number:02d}")
+        code, out, err = self.run_refresh()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.rows()), 57)
+
+    def test_with_meaning_off_nothing_is_reported_as_embedded(self):
+        settings = json.load(open(self.settings, encoding="utf-8"))
+        settings["meaning"]["enabled"] = False
+        json.dump(settings, open(self.settings, "w", encoding="utf-8"))
+        self.write_page("acme/tool-00", "a changed invented helper")
+        code, out, err = self.run_refresh()
+        self.assertEqual(code, 0, err)
+        self.assertIn("1 changed", out)
+        self.assertIn("0 embedded", out)
+
+
 if __name__ == "__main__":
     unittest.main()

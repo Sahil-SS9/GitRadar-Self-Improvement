@@ -1183,7 +1183,15 @@ def collect_sources(settings, settings_dir):
     return repos, notes, stats, warnings
 
 
-def run_refresh(settings, settings_dir):
+# A refresh runs unattended. Removing more than this share of the index (and
+# at least SHRINK_FLOOR rows) in one go is far more likely a source that went
+# missing than a real change, so it is refused unless asked for.
+SHRINK_SHARE = 0.05
+SHRINK_FLOOR = 50
+REQUIRED_SOURCES = ("index.library_dir", "index.radar_lists_dir", "index.radar_state_dir", "index.catalog_path")
+
+
+def run_refresh(settings, settings_dir, allow_shrink=False):
     """Bring an existing index up to date, atomically, without re-embedding what did not change.
 
     The build is always a full rebuild; this is the cheap daily step. It reads
@@ -1197,6 +1205,11 @@ def run_refresh(settings, settings_dir):
         raise IndexToolError(f"no index at {db_path}; run the build command first")
     with index_lock(db_path):
         repos, notes, stats, warnings = collect_sources(settings, settings_dir)
+        missing = [name for name in REQUIRED_SOURCES
+                   if settings.get(name) and f"{name} does not exist; skipped" in warnings]
+        if missing:
+            raise IndexToolError(f"refresh refused, last good index kept: {', '.join(missing)} "
+                                 "is set but does not exist")
         embedder = None
         if settings["meaning.enabled"]:
             embedder = open_embedder(settings)
@@ -1228,7 +1241,15 @@ def run_refresh(settings, settings_dir):
         changed = sorted(key for key in repos if key in known and stored.get(key) != current[key])
         removed = sorted(key for key in known if key not in repos)
         kept = len(repos) - len(added) - len(changed)
-        to_embed = sorted(repos) if model_changed else sorted(set(added) | set(changed))
+        if not allow_shrink and len(removed) > max(SHRINK_FLOOR, SHRINK_SHARE * len(known)):
+            raise IndexToolError(
+                f"refresh refused, last good index kept: it would remove {len(removed)} of {len(known)} "
+                "repos at once, which looks like a missing source; check the sources, or run again "
+                "with --allow-shrink if the removal is real")
+        if embedder is None:
+            to_embed = []
+        else:
+            to_embed = sorted(repos) if model_changed else sorted(set(added) | set(changed))
 
         folder = os.path.dirname(os.path.abspath(db_path))
         handle_fd, tmp_path = tempfile.mkstemp(prefix=os.path.basename(db_path) + ".refresh-tmp.", dir=folder)
@@ -2230,6 +2251,9 @@ def parse_args(args):
     as_json = "--json" in args
     if as_json:
         args = [arg for arg in args if arg != "--json"]
+    allow_shrink = "--allow-shrink" in args
+    if allow_shrink:
+        args = [arg for arg in args if arg != "--allow-shrink"]
     # Twenty rows by default: the ranking pass can only earn its keep if the
     # rows it puts first are actually shown.
     limit = 20
@@ -2252,7 +2276,7 @@ def parse_args(args):
     if command == "refresh":
         if rest:
             raise IndexToolError(f"refresh takes no arguments, got {rest[0]!r}")
-        return "refresh", {}, settings_path
+        return "refresh", {"allow_shrink": allow_shrink}, settings_path
     if command == "search":
         if not rest:
             raise IndexToolError("search needs text to look for")
@@ -2484,7 +2508,7 @@ def main(argv):
     if command == "refresh":
         started = time.monotonic()
         try:
-            summary = run_refresh(settings, settings_dir)
+            summary = run_refresh(settings, settings_dir, allow_shrink=options.get("allow_shrink", False))
         except IndexLocked as error:
             print(f"gitradar-index.py: {error}", file=sys.stderr)
             return 3
