@@ -41,10 +41,13 @@ class Embedder:
         self.timeout = float(timeout or DEFAULT_TIMEOUT)
         self.dim = 0
 
-    def _call(self, op, text):
+    def _call(self, op, text, timeout=None):
+        # The call may be given less than its own setting: the answer has a minute,
+        # and a socket that hangs for five seconds three hundred times is not one.
+        wait = self.timeout if timeout is None else min(self.timeout, float(timeout))
         try:
             client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            client.settimeout(self.timeout)
+            client.settimeout(wait)
             client.connect(self.path)
         except OSError as error:
             raise MeaningUnavailable(f"{self.path}: {error}") from error
@@ -75,11 +78,11 @@ class Embedder:
         self.dim = len(vector)
         return vector
 
-    def encode(self, text):
-        return self._call("encode", text)
+    def encode(self, text, timeout=None):
+        return self._call("encode", text, timeout=timeout)
 
-    def encode_query(self, text):
-        return self._call("encode_query", text)
+    def encode_query(self, text, timeout=None):
+        return self._call("encode_query", text, timeout=timeout)
 
     def describe(self):
         return {"model": self.model, "revision": self.revision, "dim": self.dim}
@@ -103,7 +106,7 @@ class Phrases:
         self.opener = opener
         self.error = ""          # why the last ask had no answer, for the lane to report
 
-    def ask(self, idea):
+    def ask(self, idea, timeout=None):
         """The model's keywords and phrases, or nothing - never a guess dressed as its answer."""
         import urllib.request
 
@@ -120,7 +123,8 @@ class Phrases:
                                          headers={"Content-Type": "application/json"})
         opener = self.opener or urllib.request.urlopen
         try:
-            with opener(request, timeout=self.timeout) as answer:
+            wait = self.timeout if timeout is None else min(self.timeout, float(timeout))
+            with opener(request, timeout=wait) as answer:
                 payload = json.loads(answer.read().decode("utf-8", "replace"))
         except Exception as error:                       # 503, refused, timeout
             self.error = str(error) or error.__class__.__name__

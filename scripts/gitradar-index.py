@@ -1454,10 +1454,20 @@ def _parse_instant(text):
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
-def label_one(full_name, now, token, fetch=None):
+def _labeller(token):
+    """The row check for one run, bounded by the clock when the checker takes a timeout."""
+    def check(name, at, timeout=None):
+        if timeout is not None and takes_timeout(label_one):
+            return label_one(name, at, token, timeout=timeout)
+        return label_one(name, at, token)
+    return check
+
+
+def label_one(full_name, now, token, fetch=None, timeout=None):
     """One core call: what this repo is doing now. Never guesses 'active'."""
     fetch = fetch or _fetch_repo
-    answer = fetch(full_name, token)
+    answer = (fetch(full_name, token, timeout=timeout) if timeout is not None
+              else fetch(full_name, token))
     if answer.get("state") in ("gone", "unchecked"):
         return answer
     # A repo that has moved is judged on the repo it is now: the same answer
@@ -1478,14 +1488,14 @@ def label_one(full_name, now, token, fetch=None):
             "detail": "; ".join(part for part in (renamed, f"last push {pushed.date().isoformat()}") if part)}
 
 
-def _fetch_repo(full_name, token):
+def _fetch_repo(full_name, token, timeout=10):
     url = f"https://api.github.com/repos/{full_name}"
     request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
                                                    "User-Agent": "GitRadar/1.0"})
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(request, timeout=10) as answer:
+        with urllib.request.urlopen(request, timeout=timeout) as answer:
             payload = json.loads(answer.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         if error.code in (404, 451):
@@ -1907,6 +1917,24 @@ def vote_order(rank_lists, limit):
                                         key))[:limit]
 
 
+class RankingRanOut(Exception):
+    """The ranking window closed with rows still to embed."""
+
+
+def _left(deadline, spent):
+    """The seconds a call may take: what is left of its window, never less than half."""
+    return max(0.5, deadline - spent())
+
+
+def _within(call, text, timeout):
+    """Ask a caller for its answer, giving it the time left if it takes one.
+
+    Every outbound call is bounded by the answer's clock; an object that does not take
+    a timeout is somebody's stand-in (the tests' fakes), not the socket.
+    """
+    return call(text, timeout=timeout) if takes_timeout(call) else call(text)
+
+
 def _scaled(values):
     """A list of numbers as 0 to 1 across the list; all equal reads as zero."""
     low, high = min(values), max(values)
@@ -2024,8 +2052,23 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     # itself is judged on both.
     if embedder is not None and candidates and spent() < RANK_DEADLINE:
         try:
-            idea_vector = embedder.encode_query(idea)
-            vectors = [embedder.encode(rank_text(row)) for row in candidates]
+            # Each socket call is given what is left of the ranking window, so a slow
+            # service costs the ranking lane and not the answer's minute.
+            idea_vector = _within(embedder.encode_query, idea, _left(RANK_DEADLINE, spent))
+            vectors = []
+            for row in candidates:
+                if spent() >= RANK_DEADLINE:
+                    raise RankingRanOut()
+                vectors.append(_within(embedder.encode, rank_text(row),
+                                       _left(RANK_DEADLINE, spent)))
+        except RankingRanOut:
+            ranking = {"state": "unavailable",
+                       "detail": "no time left to finish ranking on meaning",
+                       "candidates": len(candidates), "lifted": 0}
+            merged = candidates + [row for row in merged
+                                   if row["full_name"].lower() not in set(vote_keys)]
+            phases["ranking"] = round(spent() - rank_started, 1)
+            candidates = []
         except MeaningUnavailable as error:
             ranking = {"state": "unavailable", "detail": f"ranking unavailable: {error}",
                        "candidates": len(candidates), "lifted": 0}
@@ -2078,6 +2121,9 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
             labels[row["full_name"]] = {"state": "unchecked",
                                         "detail": "no time left to check this one"}
             late += 1
+        elif takes_timeout(labeller):
+            labels[row["full_name"]] = labeller(row["full_name"], now,
+                                                timeout=_left(LOOKUP_DEADLINE, spent))
         else:
             labels[row["full_name"]] = labeller(row["full_name"], now)
     phases["lookups"] = round(spent() - lookups_started, 1)
@@ -2458,7 +2504,14 @@ def main(argv):
         asked = stopwatch()
         if settings["phrases.enabled"]:
             maker = open_phrases(settings)
-            terms = maker.ask(options["idea"]) if maker else {"keywords": [], "phrases": []}
+            if maker is None:
+                terms = {"keywords": [], "phrases": []}
+            elif takes_timeout(maker.ask):
+                # The model's own setting is a ceiling; the answer's clock is the wall.
+                terms = maker.ask(options["idea"],
+                                  timeout=max(1.0, ANSWER_SECONDS - since(clock_started)))
+            else:
+                terms = maker.ask(options["idea"])
             keywords, phrases = terms.get("keywords") or [], terms.get("phrases") or []
             # Alternate the two kinds: the broad keywords and the narrow phrases
             # each get their turn before the clock closes, instead of the phrases
@@ -2487,7 +2540,7 @@ def main(argv):
         ranker = embedder if settings["meaning.enabled"] else None
         web = open_web(settings)
         answer = run_idea_check(options["idea"], now, options["wait"], repos, notes, searcher,
-                                lambda name, at: label_one(name, at, token),
+                                _labeller(token),
                                 lookup=lambda key: repo_row(db_path, key),
                                 clock=lambda: datetime.now(timezone.utc),
                                 meaning=meaning, queries=queries, phrase_method=phrase_method,
