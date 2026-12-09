@@ -256,6 +256,7 @@ SETTING_SPECS = {
     "meaning.model": Setting(_is_text, None, "a model name"),
     "meaning.revision": Setting(_is_text, None, "a revision"),
     "meaning.timeout": Setting(_is_count, 5, "a whole number, 0 or more"),
+    "github.search_workers": Setting(_is_count, 8, "a whole number, 1 or more"),
     # Stage 3G: repository searches use a search-only token, named here and read
     # at use. Without it the searches still run, anonymously and slower.
     "github.search_token_env": Setting(_is_text, "GITRADAR_GITHUB_TOKEN",

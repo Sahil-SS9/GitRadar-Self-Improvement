@@ -219,6 +219,7 @@ The file is checked before the run does anything. An unknown key (the message su
 | `web.max_searches` | `5` | The most phrase searches the web lane may make in one check. |
 | `web.limit` | `10` | Results asked of the server per search. |
 | `ranking.pool` | `300` | How many rows the meaning pass ranks. The pool is the union of the index's candidates and every search's rows, ordered by the searches' votes first; this is the ceiling on what gets embedded. |
+| `github.search_workers` | `8` | How many repository searches are asked at the same time. One search costs about four seconds of GitHub's time, so sixteen one after another spend the minute on eight of them; the answers are merged in the order the terms were written, so the votes do not depend on which call came back first. |
 | `github.search_token_env` | `"GITRADAR_GITHUB_TOKEN"` | The name of the environment variable that holds the search-only token for repository searches. The token is read at use, sent on search calls and nothing else, and never written or printed. Without it the searches still run, anonymously, at ten calls a minute instead of thirty, and the lane reads `reduced` with the reason rather than `ok`. |
 | `phrases.timeout` | `20` | Seconds allowed for one phrase call before the idea check falls back to its own words. It stays well inside the 55-second answer budget: a slow model must never be able to spend the whole answer. |
 

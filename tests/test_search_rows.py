@@ -77,18 +77,7 @@ class SearchTests(unittest.TestCase):
             search("notes index")
             search("notes index")
         self.assertIsNone(self.seen[0].get_header("Authorization"))
-        self.assertEqual(search.gap, 6.0)                  # ten calls a minute, not thirty
-
-    def test_a_token_buys_two_seconds_between_calls(self):
-        slept, now = [], [100.0]
-        with mock.patch("urllib.request.urlopen", self.answer()):
-            self.module.search_github(Radar(), "one", token="search-token",
-                                      clock=lambda: now[0], sleep=slept.append)
-            now[0] += 0.5                      # the first call cost half a second
-            self.module.search_github(Radar(), "two", token="search-token",
-                                      clock=lambda: now[0], sleep=slept.append)
-        self.assertEqual(len(slept), 1)
-        self.assertAlmostEqual(slept[0], 1.5, places=6)
+        self.assertTrue(search.reduced)
 
     def test_the_search_window_closes_on_the_clock(self):
         now = [100.0]

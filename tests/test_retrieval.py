@@ -105,7 +105,7 @@ class RetrievalTests(RetrievalCase):
         """No field qualifier and no second shape: each term is one hundred rows."""
         terms = ["one alpha", "two beta", "three gamma", "four delta"]
         self.run_main("local notes", {}, Maker(terms))
-        self.assertEqual(self.calls, [(term, 100) for term in terms])
+        self.assertEqual(sorted(self.calls), sorted((term, 100) for term in terms))
 
     def test_a_repo_the_live_search_finds_alone_still_reaches_the_answer(self):
         live_only = item("acme/live-only", "a tool")

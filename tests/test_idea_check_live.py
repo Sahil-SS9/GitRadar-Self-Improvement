@@ -150,9 +150,9 @@ class PlainSearchTests(LiveCase):
 
     def test_the_fallback_search_is_capped_at_eight_words(self):
         answer, github = self.answer(idea="one, two, three, four, five, six, seven, eight, nine, ten")
+        words = ["one", "two", "three", "four", "five", "six", "seven", "eight"]
         self.assertEqual(len(github.queries()), self.module.LIVE_SEARCH_CAP)
-        self.assertEqual(github.queries()[0], "one")
-        self.assertEqual(github.queries()[1], "two")
+        self.assertEqual(sorted(github.queries()), sorted(words))
 
 
 class TypedOutcomeTests(LiveCase):

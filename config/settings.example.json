@@ -147,6 +147,7 @@
     "limit": 10
   },
   "github": {
+    "search_workers": 8,
     "search_token_env": "GITRADAR_GITHUB_TOKEN"
   },
   "ranking": {

@@ -75,8 +75,10 @@ class PhrasesCase(unittest.TestCase):
 
     def test_the_live_search_uses_the_model_terms_not_the_sentence(self):
         answer, github = self.run_main()
-        self.assertEqual([query.split(" in:")[0] for query in github.queries()],
-                         ["local file", "local file recall", "on device", "on device index"])
+        # The calls leave in any order now that they go at once; the answer's own
+        # list is the plan's order, which is what the votes read.
+        self.assertEqual(sorted(query.split(" in:")[0] for query in github.queries()),
+                         sorted(["local file", "local file recall", "on device", "on device index"]))
         self.assertEqual(answer["live"]["phrases"],
                          ["local file", "local file recall", "on device", "on device index"])
         self.assertEqual(answer["live"]["phrase_method"], "model")
@@ -97,12 +99,16 @@ class PhrasesCase(unittest.TestCase):
         answer, github = self.run_main()
         lane = [one for one in answer["lanes"] if one["lane"] == "phrases"][0]
         self.assertIn("10 keywords and 6 phrases", lane["detail"])
-        # The search window, not the cap, decides how many of the sixteen are asked:
-        # two seconds a call and twenty seconds of searching is ten or eleven.
-        self.assertLessEqual(len(github.queries()), 16)
-        self.assertGreaterEqual(len(github.queries()), 8)
-        self.assertEqual(github.queries()[0], "one alpha")
-        self.assertEqual(github.queries()[1], "one beta")
+        # A cap, not a window: sixteen terms go out at once, so all of them are asked.
+        self.assertEqual(len(github.queries()), 16)
+        keywords = [f"{word} alpha" for word in
+                    ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")]
+        phrases = [f"{word} beta" for word in ("one", "two", "three", "four", "five", "six")]
+        self.assertEqual(sorted(github.queries()),
+                         sorted(keywords + phrases))
+        self.assertEqual(sorted(answer["live"]["phrases"]),
+                         sorted(term for pair in zip(keywords, phrases + [""] * 4)
+                                for term in pair if term))
 
     def test_a_long_or_one_word_phrase_from_the_model_is_dropped(self):
         self.chat_reply = json.dumps({

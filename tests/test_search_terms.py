@@ -136,8 +136,10 @@ class IndexTests(unittest.TestCase):
         answer = self.run_main({"keywords": ["notes index", "sqlite fts"],
                                 "phrases": ["search local notes"]})
         # The order is the model's; the shape a query is asked in is another item's business.
-        # The two kinds alternate, so neither queues behind the other.
-        self.assertEqual(self.seen, ["notes index", "search local notes", "sqlite fts"])
+        # The two kinds alternate, so neither queues behind the other, and they go at
+        # once - so what is pinned is which terms were asked, not who went first.
+        self.assertEqual(sorted(self.seen), sorted(["notes index", "search local notes", "sqlite fts"]))
+        self.assertEqual(answer["live"]["phrases"], ["notes index", "search local notes", "sqlite fts"])
         self.assertEqual(answer["live"]["phrase_method"], "model")
 
     def test_the_lane_counts_both_kinds(self):
