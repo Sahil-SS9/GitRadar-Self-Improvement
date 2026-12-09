@@ -686,7 +686,7 @@ NOTHING_FETCHED = Fetched([], 0, REASON_NONE, None)
 
 def fetch_issues(phrase, window, token):
     """One search of GitHub issues. Returns a Fetched (records, unreadable rows, note, matches)."""
-    query = f"{search_terms(phrase)} in:title,body -is:pr created:>{window['start']}"
+    query = f"{search_terms(phrase)} in:title,body is:issue created:>{window['start']}"
     url = (SEARCH_URL + "?q=" + urllib.parse.quote(query, safe="")
            + f"&per_page={PER_PAGE}&sort=comments&order=desc")
     payload = _decode(request_body(url, token))

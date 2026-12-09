@@ -139,14 +139,15 @@ class IssuesTests(DemandCase):
         self.assertEqual(covered["rows"], 2)
         self.assertEqual(len(calls), 1)
         self.assertIn("search/issues", calls[0][0])
-        self.assertIn("-is%3Apr", calls[0][0] + "".join(calls[0][0].split("?")))
+        self.assertIn("is%3Aissue", calls[0][0])
 
     def test_the_query_carries_the_window_and_asks_for_issues_only(self):
         page = answer({"total_count": 0, "items": []})
         _, calls, _ = self.run_check([page])
         url = calls[0][0]
         self.assertIn("created%3A%3E2025-12-07", url)
-        self.assertIn("-is%3Apr", url)
+        self.assertIn("is%3Aissue", url)
+        self.assertNotIn("-is%3Apr", url)
         self.assertIn("in%3Atitle%2Cbody", url)
 
     def test_a_row_older_than_the_window_is_dropped(self):
