@@ -1013,7 +1013,10 @@ def write_vectors(conn, vectors, describe):
     for key, vector in vectors.items():
         conn.execute("INSERT OR REPLACE INTO repo_vectors (key, vector) VALUES (?, ?)",
                      (key, pack_vector(vector)))
-    count = conn.execute("SELECT COUNT(*) FROM repo_vectors").fetchone()[0]
+    count, shortest, longest = conn.execute(
+        "SELECT COUNT(*), MIN(length(vector)), MAX(length(vector)) FROM repo_vectors").fetchone()
+    if shortest != longest:
+        raise IndexToolError("mixed vector dimensions; last good index kept")
     sample = conn.execute("SELECT vector FROM repo_vectors LIMIT 1").fetchone()
     dim = len(unpack_vector(sample[0])) if sample else (describe.get("dim") or 0)
     meta = {"embed_model": describe.get("model", ""), "embed_revision": describe.get("revision", ""),

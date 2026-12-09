@@ -307,6 +307,15 @@ class RefreshKeepsMeaningUsableTests(RefreshCase):
         self.assertEqual(self.meta()["embed_dim"], "3")
         self.assertTrue(self.meaning_search())
 
+    def test_mixed_dimensions_refuse_refresh_and_keep_the_good_vectors(self):
+        before = self.vectors()
+        self.write_page("acme/three", "another invented helper")
+        with mock.patch.object(self.embedder, "encode", return_value=[1.0, 2.0]):
+            code, out, err = self.run_command("refresh")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("dimension", err)
+        self.assertEqual(self.vectors(), before)
+
     def test_a_refresh_that_adds_one_counts_every_vector(self):
         self.write_page("acme/three", "a clipboard daemon")
         code, out, err = self.run_command("refresh", embedder=LikeTheRealAdapter())
