@@ -1880,7 +1880,7 @@ ANSWER_SECONDS = 55.0
 WEB_SECONDS = 8.0
 SEARCH_DEADLINE = 44.0
 WEB_DEADLINE = 44.0
-LOOKUP_DEADLINE = 52.0
+LOOKUP_DEADLINE = 54.0     # the searches finish in about ten seconds; the checks get the rest
 RANK_DEADLINE = 50.0
 LOOKUP_SECONDS = 2.0        # a lookup that cannot finish inside the deadline must not start
 
