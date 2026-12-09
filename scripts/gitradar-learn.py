@@ -94,10 +94,31 @@ def star_feature(stars):
     return "stars:0"
 
 
+def source_names(sources):
+    """The source names in a row's sources text.
+
+    The index stores them as a JSON list, and the idea check may add
+    "; live search"; hand-written rows use "a; b". All three forms are read.
+    """
+    names = set()
+    for part in (sources or "").split("; "):
+        part = part.strip()
+        if part.startswith("["):
+            try:
+                listed = json.loads(part)
+            except ValueError:
+                continue
+            if isinstance(listed, list):
+                names.update(item for item in listed if isinstance(item, str))
+        elif part:
+            names.add(part)
+    return names
+
+
 def features_of(row, idea):
     """The names of the features that are on for one shown repo, sorted."""
     on = {star_feature(row.get("stars"))}
-    held = {part for part in (row.get("sources") or "").split("; ") if part}
+    held = source_names(row.get("sources"))
     on.update(f"source:{name}" for name in KNOWN_SOURCES if name in held)
     if not held & set(KNOWN_SOURCES):
         on.add("source:other")
