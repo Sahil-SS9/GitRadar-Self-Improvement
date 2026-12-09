@@ -40,6 +40,7 @@ import html
 import importlib.util
 import inspect
 import itertools
+import threading
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -1565,8 +1566,24 @@ def run_searches(searcher, queries, workers, stopwatch, deadline, cap=SEARCH_CAL
     return results, skipped
 
 
+def read_limit(headers):
+    """What GitHub says is left: {remaining: int|None, reset: epoch seconds|None}.
+
+    Every reply carries it, refusals too - which is the point, since the reply that
+    says "no" is the one that knows how long the answer's searches must go without.
+    """
+    def one(name, cast):
+        try:
+            value = headers.get(name) if headers is not None else None
+            return cast(value) if value is not None else None
+        except (AttributeError, TypeError, ValueError):
+            return None
+    return {"remaining": one("X-RateLimit-Remaining", int),
+            "reset": one("X-RateLimit-Reset", float)}
+
+
 def search_github(radar, query, per_page=LIVE_ROWS_PER_SEARCH, token=None,
-                  clock=None, sleep=None, timeout=30):
+                  timeout=30):
     """One plain GitHub search for an idea: (rows, outcome).
 
     The radar's own github_search appends its discovery window (pushed since
@@ -1589,18 +1606,20 @@ def search_github(radar, query, per_page=LIVE_ROWS_PER_SEARCH, token=None,
     try:
         with urllib.request.urlopen(request, timeout=timeout) as answer:
             payload = json.loads(answer.read().decode("utf-8"))
+            limit = read_limit(getattr(answer, "headers", None))
     except urllib.error.HTTPError as error:
+        limit = read_limit(getattr(error, "headers", None))
         if error.code in (403, 429):
             # Reuse the radar's own reading of a refusal: a 403 that says it is
             # a limit is a rate limit; any other refusal is not.
             why = radar._refusal_outcome(error)
-            return [], {"state": "refused", "detail": f"HTTP {error.code}: {why}"}
-        return [], {"state": "failed", "detail": f"HTTP {error.code}: {error.reason}"}
+            return [], {"state": "refused", "detail": f"HTTP {error.code}: {why}", **limit}
+        return [], {"state": "failed", "detail": f"HTTP {error.code}: {error.reason}", **limit}
     except Exception as error:
         return [], {"state": "failed", "detail": type(error).__name__}
     if not isinstance(payload, dict):
-        return [], {"state": "failed", "detail": "the answer was not an object"}
-    return github_rows(payload.get("items")), {"state": "ok", "detail": ""}
+        return [], {"state": "failed", "detail": "the answer was not an object", **limit}
+    return github_rows(payload.get("items")), {"state": "ok", "detail": "", **limit}
 
 
 class Search:
@@ -1617,13 +1636,35 @@ class Search:
         self.radar, self.token, self.per_page = radar, token, per_page
         self.clock, self.sleep, self.deadline = clock, sleep, deadline
         self.made = 0
+        self.remaining = None       # what GitHub said was left, from its last reply
+        self.reset = None           # when that number goes back up
+        self.dropped = ""           # why some of the planned searches were not sent
+        self._lock = threading.Lock()
 
     @property
     def reduced(self):
         return not self.token
 
+    def plan(self, queries):
+        """The terms that may be sent, and the reason if the limit cuts them short.
+
+        The count comes from GitHub's own reply, so a limit with five left is five
+        searches and a sentence saying so, not sixteen calls of which eleven are
+        refused. Nothing is waited for: a reset an hour away cannot be spent inside a
+        minute, and sleeping for it would be the answer breaking its own promise.
+        """
+        queries = list(queries)
+        if self.remaining is None or self.remaining >= len(queries):
+            return queries, ""
+        allowed = max(0, int(self.remaining))
+        self.dropped = (f"the rate limit had {allowed} of {len(queries)} repository "
+                        "searches left")
+        return queries[:allowed], self.dropped
+
     def lane(self):
         """The lane this session's searches can honestly claim."""
+        if self.dropped:
+            return {"state": "reduced", "detail": f"{self.dropped}; {self.made} searches made"}
         if self.token:
             return {"state": "ok", "detail": f"{self.made} searches, thirty a minute"}
         return {"state": "reduced",
@@ -1633,9 +1674,20 @@ class Search:
     def __call__(self, query, timeout=None):
         if self.deadline is not None and self.clock() >= self.deadline():
             return [], {"state": "stopped", "detail": "the search window closed"}
+        with self._lock:
+            if self.remaining is not None and self.remaining <= 0:
+                return [], {"state": "stopped", "detail": "the rate limit had none left"}
+            if self.remaining is not None:
+                self.remaining -= 1
         self.made += 1
-        return search_github(self.radar, query, per_page=self.per_page, token=self.token,
-                             timeout=timeout or 30)
+        rows, outcome = search_github(self.radar, query, per_page=self.per_page,
+                                      token=self.token, timeout=timeout or 30)
+        with self._lock:
+            if outcome.get("remaining") is not None:
+                self.remaining = outcome["remaining"]
+            if outcome.get("reset") is not None:
+                self.reset = outcome["reset"]
+        return rows, outcome
 
 
 def summarise_web(outcomes):
@@ -1905,7 +1957,11 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
         # minute only holds the second. Each call is given what is left of the search
         # window as its own timeout, so one that never answers cannot hold the answer.
         search_started = spent()
-        results, cut_short = run_searches(searcher, queries, workers, stopwatch,
+        planned = queries
+        plan = getattr(searcher, "plan", None)
+        if callable(plan):
+            planned, _ = plan(queries)
+        results, cut_short = run_searches(searcher, planned, workers, stopwatch,
                                           SEARCH_DEADLINE - search_started)
         outcomes = [outcome for _, _, outcome in results]
         for _, rows, _ in results:
@@ -1916,7 +1972,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
         live_state, live_detail = summarise_live(outcomes)
         if cut_short:
             live_detail = (live_detail + "; " if live_detail else "") + (
-                f"stopped after {live_searches} of {len(queries)} searches to stay inside"
+                f"stopped after {live_searches} of {len(planned)} searches to stay inside"
                 f" the {int(ANSWER_SECONDS)}-second time budget")
             if live_state == "ok":
                 live_state = "partial"
