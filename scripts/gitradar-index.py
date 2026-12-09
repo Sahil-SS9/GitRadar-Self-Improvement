@@ -2115,7 +2115,9 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
         merged = merged[:limit]
     lookups_started = spent()
     labels, late = {}, 0
-    for row in merged:
+    # The shown rows, not every row the searches returned: a check on a row nobody
+    # sees spends the window the shown ones need.
+    for row in merged[:limit]:
         if spent() >= LOOKUP_DEADLINE - LOOKUP_SECONDS:
             # No time left: say so, rather than guess or spend more.
             labels[row["full_name"]] = {"state": "unchecked",

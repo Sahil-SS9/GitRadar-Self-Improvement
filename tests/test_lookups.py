@@ -88,6 +88,25 @@ class LookupWindowTests(unittest.TestCase):
                             for row in answer["parts"]["unchecked"]))
         self.assertTrue(all("time" in row["detail"] for row in answer["parts"]["unchecked"]))
 
+    def test_only_the_shown_rows_are_checked(self):
+        """Three of thirty shown means three checks, not thirty."""
+        def searcher(query, timeout=None):
+            self.clock.burn(1.0)
+            return [], {"state": "ok", "detail": ""}
+
+        checked = []
+
+        def labeller(name, at, token=None, timeout=None):
+            checked.append(name)
+            self.clock.burn(0.2)
+            return {"state": "active", "detail": "", "description": "", "stars": 1,
+                    "sources": "catalog"}
+
+        self.module.run_idea_check(
+            "a filesystem for local notes", NOW, False, self.rows, [], searcher, labeller,
+            stopwatch=self.clock, queries=["a", "b"], limit=3)
+        self.assertEqual(len(checked), 3, checked)
+
     def test_the_phases_are_all_reported_whatever_happens(self):
         def searcher(query, timeout=None):
             self.clock.burn(1.0)

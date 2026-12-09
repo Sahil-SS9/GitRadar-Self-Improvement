@@ -66,7 +66,10 @@ def one_idea(module, settings, idea, limit, phrases=None):
     out = io.StringIO()
     started = time.monotonic()
     with ExitStack() as stack:
-        stack.enter_context(mock.patch.object(module, "label_one", active))
+        if not os.environ.get("PRACTICE_REAL_LOOKUPS"):
+            stack.enter_context(mock.patch.object(module, "label_one", active))
+        else:
+            stack.enter_context(mock.patch.object(module, "label_one", module.label_one))
         if phrases:
             stack.enter_context(mock.patch.object(module, "open_phrases",
                                                   return_value=Injected(phrases)))
@@ -111,13 +114,21 @@ def main():
         wanted = [item["repo"].lower() for item in entry["answers"]]
         pool, top, ranks = measure(order, wanted)
         lanes = {lane["lane"]: lane["state"] for lane in answer["lanes"]}
+        live = answer.get("live", {})
         results.append({"id": entry["id"], "answers": wanted, "pool": pool, "top20": top,
                         "ranks": ranks,
                         "pool_rows": len(order), "seconds": took,
-                        "budget": answer["budget"].get("elapsed"), "lanes": lanes})
+                        "budget": answer["budget"].get("elapsed"),
+                        "phases": answer["budget"].get("phases"),
+                        "searches": next((lane["searches"] for lane in answer["lanes"]
+                                          if lane["lane"] == "github"), None), "planned": len(live.get("phrases") or []),
+                        "cut_short": answer["budget"].get("searches_cut_short"),
+                        "unchecked": answer["budget"].get("rows_left_unchecked"),
+                        "lanes": lanes})
         time.sleep(float(os.environ.get("PRACTICE_GAP", "8")))
         print(f"{entry['id']:20} pool {len(pool)}/{len(wanted)}  top20 {len(top)}/{len(wanted)}"
-              f"  rows {len(order)}  {took}s  {lanes}")
+              f"  rows {len(order)}  {took}s  searches {results[-1]['searches']}/{len(live.get('phrases') or [])}"
+              f"  {answer['budget'].get('phases')}  {lanes}", flush=True)
     with open(OUT, "w", encoding="utf-8") as handle:
         json.dump({"settings": options.settings, "limit": options.limit,
                    "ideas": results}, handle, indent=2)
