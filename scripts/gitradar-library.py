@@ -832,6 +832,22 @@ def _md_link_parts(target):
     return lead + (prefix + "/" if prefix else ""), base[:-3]
 
 
+def _markdown_lines(text):
+    """Yield (line, is_prose), preserving standalone fenced code blocks verbatim."""
+    fence = ""
+    for line in text.split("\n"):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            yield line, False
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+        elif marker and not (marker[1][0] == "`" and "`" in marker[2]):
+            fence = marker[1]
+            yield line, False
+        else:
+            yield line, True
+
+
 def _rewrite_links(text, targets):
     """Point [[removed]] and [text](removed.md) links at the survivor.
     targets: {lower stem: survivor stem}. Returns (text, count)."""
@@ -861,8 +877,9 @@ def _rewrite_links(text, targets):
         count[0] += 1
         return f"{match.group(1)}{lead}{new}.md{match.group(3) or ''}{match.group(4)}"
 
-    text = LINK.sub(swap, text)
-    return MD_LINK.sub(swap_md, text), count[0]
+    result = "\n".join(MD_LINK.sub(swap_md, LINK.sub(swap, line)) if prose else line
+                       for line, prose in _markdown_lines(text))
+    return result, count[0]
 
 
 def _index_line_stem(line):
@@ -880,11 +897,11 @@ def _index_line_stem(line):
 def _fix_index_rows(text, targets):
     """Drop a row or list line for a removed page when the survivor has one; else point it at the survivor.
     Stems compare as written, so a case-variant page's row goes only when the survivor's own row exists."""
-    lines = text.split("\n")
-    have = {_index_line_stem(line) for line in lines} - {None}
+    lines = list(_markdown_lines(text))
+    have = {_index_line_stem(line) for line, prose in lines if prose} - {None}
     out = []
-    for line in lines:
-        stem = _index_line_stem(line)
+    for line, prose in lines:
+        stem = _index_line_stem(line) if prose else None
         new = targets.get(stem.lower()) if stem else None
         if new is not None and new != stem and new in have:
             continue
@@ -1046,12 +1063,13 @@ def _merge_plan_check(plan, wiki_dir, originals):
     count = len(library_pages(wiki_dir))
     for path in _wiki_pages(wiki_dir):
         text = _text(_read_bytes(os.path.join(wiki_dir, path)))
-        for match in LINK.finditer(text):
+        link_text = "\n".join(line for line, prose in _markdown_lines(text) if prose)
+        for match in LINK.finditer(link_text):
             stem = _repo_link_stem(match.group(1))
             wanted = removed_stems.get(stem)
             if wanted is not None and match.group(1).strip().rpartition("/")[2].removesuffix(".md") != wanted:
                 bad(f"{path} still links to a removed page: [[{match.group(1).strip()}]]")
-        for match in MD_LINK.finditer(text):
+        for match in MD_LINK.finditer(link_text):
             parts = _md_link_parts(match.group(2))
             if parts is None:
                 continue

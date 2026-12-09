@@ -341,6 +341,14 @@ class SurvivorCase(MergeBase):
 
 
 class LinkCase(MergeBase):
+    def test_fenced_examples_are_not_links_or_index_rows(self):
+        targets = {"old": "kept"}
+        example = "~~~~ text\n- [entry](old.md)\n[[old|sample]]\n~~~\n- [entry](kept.md)\n~~~~\n"
+        outside = "- [entry](../repos/old.md#part)\n"
+        self.assertEqual(self.lib._rewrite_links(example + outside, targets),
+                         (example + outside.replace("old.md", "kept.md"), 1))
+        self.assertEqual(self.lib._fix_index_rows(example + outside, targets), example + outside)
+
     def test_links_to_a_removed_page_point_at_the_survivor_keeping_alias_and_heading(self):
         self.make()
         self.run_flow()
