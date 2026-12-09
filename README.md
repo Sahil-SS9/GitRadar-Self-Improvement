@@ -222,6 +222,23 @@ The file is checked before the run does anything. An unknown key (the message su
 | `github.search_workers` | `8` | How many repository searches are asked at the same time. One search costs about four seconds of GitHub's time, so sixteen one after another spend the minute on eight of them; the answers are merged in the order the terms were written, so the votes do not depend on which call came back first. |
 | `github.search_token_env` | `"GITRADAR_GITHUB_TOKEN"` | The name of the environment variable that holds the search-only token for repository searches. The token is read at use, sent on search calls and nothing else, and never written or printed. Without it the searches still run, anonymously, at ten calls a minute instead of thirty, and the lane reads `reduced` with the reason rather than `ok`. |
 | `phrases.timeout` | `20` | Seconds allowed for one phrase call before the idea check falls back to its own words. It stays well inside the 55-second answer budget: a slow model must never be able to spend the whole answer. |
+| `demand.db_path` | not set | Where the demand evidence (one SQLite file: what people asked for, its coverage and the day's budget) is written. The demand sources stay off until this is set. |
+| `demand.window_days` | `365` | How far back a demand search looks. Fixed: any value other than 365 is refused by name. A row dated before the window is dropped, and the count of rows dropped is reported. |
+| `demand.requests.per_phrase` | `2` | The most requests one phrase may spend in one source, counted before each request. Two allows one retry when an answer never arrives. |
+| `demand.requests.per_check` | `6` | The most requests one check may spend per source, counted before each request. |
+| `demand.requests.per_day` | `40` | The most requests a day may spend across every demand check, held in the evidence file so two checks cannot both spend the last one. `0` means no cap. |
+| `demand.requests.hn_per_day` | `40` | The same cap for Hacker News, kept in its own pool so a busy GitHub day cannot use it up. `0` means no cap. |
+| `demand.radar_shares_budget` | `false` | Off: the radar writes nothing to the demand file. On: the radar notes each GitHub search it makes there, and a demand check counts them against the same `per_day` cap, so a heavy check day cannot starve the scheduled run. The radar itself is never held back. |
+| `learning.enabled` | `false` | Off: the idea check never reads the learning script and the order is the text ranking, byte for byte. On: if a learned version has been activated the idea check applies it; with none active nothing changes. |
+| `learning.record_impressions` | `false` | Off: nothing is recorded. On: each idea check appends what it showed (the idea, the repos and their order) to a private local file, so a later mark can be tested against the list it came from. |
+| `learning.min_marks` | `100` | How many real, usable marks learning needs before it will train at all. Below it, training refuses and says how many more are needed. Values under 50 are refused. |
+| `demand.sources.github_issues` | `false` | Switches on GitHub issues as a demand source: who opened an issue asking for this, with a dated link. |
+| `demand.sources.github_discussions` | `false` | Switches on GitHub discussions as a demand source. Needs a login that may search discussions; if it may not, the source reports `not permitted` and stays off. |
+| `demand.sources.hacker_news` | `false` | Switches on Hacker News (stories and comments, through Algolia) as a demand source: one search per phrase, first page of 20, inside the 365-day window. No login is sent to it. |
+
+With `demand.db_path` set and at least one demand source on, `idea-check` ends with a **Who's asking** section (and a `whos_asking` key in `--json`): per source its honest state (ok, partial, refused, failed), the dated, linked posts it holds for the idea's phrases (ten shown, the rest counted), and the distinct people across sources. A name on two sources counts as two people. Inside a radar quiet window the section says it was skipped; a demand failure is shown in the answer and never changes what the idea check found. With everything off the answer is byte for byte what it was.
+
+`scripts/gitradar-demand.py report [--days N] [--json]` answers T1, "does each source earn its place", from what the demand file already holds and your own useful marks (`source` `idea-check`, state `useful`, inside the last 28 days by default). A source's useful finds are marked repos its stored posts name; a find counts for the source only if no other source made it and the idea index says the radar did not already know it (the catalogue alone does not count as the radar knowing). A source is judged only after at least 5 searches and 3 useful marks, and never on its silence: if it refused or failed at least as often as it answered, the verdict is "not answering". Otherwise it either earns its place or is switched off in the plan. The report reads only: it asks nothing, writes nothing and opens the demand file read-only.
 
 Words that describe your own projects belong in this file, not in the script: the defaults for the scoring words are short and generic.
 
@@ -370,7 +387,35 @@ Ranking is two orders, weighted, not a rerank of one. Every search's own result 
 - **mark** records what a repo was worth: `useful`, `not-useful` (recorded as irrelevant) or `tried`, through the radar's outcome recorder, so marks and its other outcomes live in one file. `--note` keeps a line of why. Marking needs no index.
 - **marks** lists the marks newest first with the recorder's summary; `--state` filters and `--json` gives the same data machine-readable.
 
+## Who Is Asking
+
+`scripts/gitradar-demand.py` answers the other question: not what exists, but who has recently asked for it. For an idea it searches the demand sources inside a window, and records each answer with a dated link, the person and a count of distinct people. It is off until `demand.db_path` is set and a source is switched on.
+
+```bash
+python3 scripts/gitradar-demand.py check --idea "a local memory store for agents" --settings config/settings.example.json
+```
+
+- **check** searches every enabled source once per phrase, inside the per-phrase, per-check and per-day budgets, and prints one line per source.
+- Every answer is typed: `ok`, `partial` (some rows were unreadable), `refused` (the login may not, or the quota is spent) or `failed` (no answer, or not the answer it claimed to be). A refused or failed source never reads as "nobody is asking": the last good evidence stays, marked stale, with the time it was fetched and the time of the failed attempt.
+- What each type means in practice: 401, 403 and 429 (and GraphQL's own quota and permission errors) are `refused`, with the reason `unauthorized`, `permission_denied`, `not_permitted` or `rate_limited`; a 5xx, any other HTTP error, a timeout or a dropped connection is `failed` (`server_error`, `http_error`, `timeout`, `unreachable`); a page GitHub marks `incomplete_results` is `partial`. Any of these exits non-zero. A refused or failed fetch records no fetch time and no rows.
+- A source with several phrases gets one honest state: if some phrases answered and some did not it is `partial (some_phrases_failed)` and the failed phrases are named; if the day's budget stopped it before any phrase ran it is `refused (budget_spent)`, never "no matches".
+- Every request is reserved against the budget before it is made, and a retry is a request. A check counts only the posts its own phrases found, never another idea's.
+- The search window is the one fixed `created:>` date and nothing else: the radar's `pushed:` and `created:` windows are never applied, and any `word:value` typed into the idea is turned into plain words so it cannot overrule the window.
+- A discussion search needs a login that may search discussions. When it may not, the source says `not permitted` and stays off; nothing is worked around.
+- The evidence keeps one record per text: the same words from two sources are one record with both links, and people are counted once.
+
 One record per repo, keyed by the lower-cased owner/name: description, topics, stars, language, first and last seen, the sources that know it, and its library pages. Duplicate pages fold into one record listing every page. Each idea note is one record, searchable side by side. The index is built from local files only: no network calls and no model calls.
+
+## Learning From Marks
+
+Off by default and inert. `scripts/gitradar-learn.py` learns a small, bounded nudge to the idea check's order from your own marks, and nothing else.
+
+- **Real marks only.** A label is a mark you made yourself (`source` `idea-check`) as useful or not useful. Nothing is seeded, imported or inferred from pages, plugins, notes or stars, and the script has no import command, no network code and no way to write a mark.
+- **What a mark is tested against.** A mark says "useful", not "it came seventh", so each mark is joined to the most recent list that showed that repo before it, within 30 days: the idea checks recorded with `learning.record_impressions` (a private file beside the outcomes, mode 600, 180 days and 5000 lines at most, holding the idea text and the repos in order), or the daily radar lists already saved in the lists folder, where position is the line order in the file. A mark with no list to join is counted as unusable, not guessed.
+- **The bar.** `gitradar-learn.py status` shows the numbers and `train` refuses, saying what is short and "Nothing was changed.", until there are at least `learning.min_marks` usable marks (100 by default, never below 50), 25 useful and 25 not useful, 20 in the held-back slice, and no bulk write (10 or more marks within 10 seconds).
+- **Train and test apart.** `train` fits eleven weights on the oldest 70% of the marks, each held to +-0.10 (+-0.25 in total on one repo), a feature needing 5 marks behind it, and scores the result on the newest 30% it never saw: wins, losses, ties, the mean gain, a 95% interval and a verdict of better, worse or cannot tell yet. The same marks always give the same weights.
+- **Versions.** Each `train` adds a numbered version, never active by itself. `activate vN` and `rollback [vN|none]` only move a pointer; no version is edited, and a version whose hash or bounds do not hold is refused. `versions` lists them and `report [vN]` shows a stored report.
+- **The idea check.** With `learning.enabled` off, or on with no active version, output is byte for byte unchanged and the learning script is not even read. With a version active the exists list is reordered and says which version was applied; a damaged version leaves the text order and says why.
 
 ## Requirements
 

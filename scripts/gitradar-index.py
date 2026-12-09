@@ -2372,6 +2372,53 @@ def repo_row(db_path, key):
             "topics": row["topics"] or "", "sources": row["sources"], "stars": row["stars"]}
 
 
+_DEMAND_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-demand.py")
+
+
+def whos_asking_hook(radar, idea, now, wait):
+    """The idea check's one call into the demand script, and its markdown.
+
+    Returns (answer part or None, markdown lines). With no demand source on the
+    script is never loaded and both are empty, so the answer is what it was.
+    """
+    settings = radar.SETTINGS
+    if not settings.get("demand.db_path") or not any(
+            value for key, value in settings.items() if key.startswith("demand.sources.")):
+        return None, []
+    spec = importlib.util.spec_from_file_location("gitradar_demand_for_index", _DEMAND_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    asking = module.whos_asking(radar, idea, now, wait)
+    return asking, (module.render_whos_asking(asking) if asking is not None else [])
+
+
+_LEARN_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-learn.py")
+
+
+def learning_hook(radar, idea, answer, now):
+    """The idea check's one call into the learning script, and its markdown.
+
+    Returns (note or None, markdown lines). With learning off and nothing being
+    recorded the script is never read, so the answer is what it was. A failure
+    in the script never changes what was found: it leaves the text ranking and,
+    only when learning is switched on, says why.
+    """
+    settings = radar.SETTINGS
+    wanted, recording = settings.get("learning.enabled"), settings.get("learning.record_impressions")
+    if not (wanted or recording):
+        return None, []
+    try:
+        spec = importlib.util.spec_from_file_location("gitradar_learn_for_index", _LEARN_SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        note = module.on_idea_check(radar, idea, answer, now)
+    except Exception as exc:
+        note = {"state": "unavailable", "reason": f"{type(exc).__name__}: {exc}"} if wanted else None
+    if note is None:
+        return None, []
+    return note, [f"", f"Ranking: {note['state']}" + (f" ({note['reason']})" if note.get("reason") else "")]
+
+
 def run_mark(radar, name, mark, note):
     """Record one mark through the existing outcome recorder."""
     event = radar.record_outcome(name, MARK_TO_STATE[mark], note=note, source="idea-check")
@@ -2555,9 +2602,17 @@ def main(argv):
                                 web_queries=queries, web_max=settings["web.max_searches"],
                                 stopwatch=stopwatch,
                                 workers=settings["github.search_workers"])
+        learned, learned_lines = learning_hook(radar, options["idea"], answer, now)
+        if learned is not None:
+            answer["learning"] = learned
+        asking, asking_lines = whos_asking_hook(radar, options["idea"], datetime.now(timezone.utc), options["wait"])
+        if asking is not None:
+            answer["whos_asking"] = asking
         answer["budget"]["phases"].update(phases)
         answer["budget"]["phases"]["total"] = since(clock_started)
-        print(render_json(answer) if options["json"] else render_markdown(answer))
+        extra_lines = [*learned_lines, *asking_lines]
+        print(render_json(answer) if options["json"] else "\n".join([render_markdown(answer), *extra_lines]).rstrip("\n")
+              if extra_lines else render_markdown(answer))
         return 0
     try:
         rows = run_search(db_path, options["query"], options["limit"])
