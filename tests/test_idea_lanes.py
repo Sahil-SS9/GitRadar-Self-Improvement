@@ -71,7 +71,7 @@ class LaneStatusTests(LaneCase):
         answer, _ = self.run_main()
         lanes = {lane["lane"]: lane for lane in answer["lanes"]}
         self.assertEqual(set(lanes),
-                         {"index", "meaning", "phrases", "ranking", "github", "web"})
+                         {"index", "meaning", "phrases", "ranking", "github", "web", "registries"})
         for lane in lanes.values():
             self.assertTrue(lane["state"], lane)
             self.assertIn("detail", lane)

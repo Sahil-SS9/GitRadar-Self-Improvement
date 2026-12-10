@@ -146,6 +146,14 @@
     "max_searches": 5,
     "limit": 10
   },
+  "registries": {
+    "enabled": false,
+    "sources": "hackernews, crates, npm",
+    "max_searches": 16,
+    "timeout": 6,
+    "limit": 30,
+    "workers": 4
+  },
   "github": {
     "search_workers": 8,
     "search_token_env": "GITRADAR_GITHUB_TOKEN"

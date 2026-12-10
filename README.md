@@ -218,6 +218,12 @@ The file is checked before the run does anything. An unknown key (the message su
 | `web.timeout` | `8` | Seconds allowed for one request to that server. Eight, not fifteen: a hanging web call is the one thing that can push an answer past its minute. |
 | `web.max_searches` | `5` | The most phrase searches the web lane may make in one check. |
 | `web.limit` | `10` | Results asked of the server per search. |
+| `registries.enabled` | `false` | When on, the idea check also asks Hacker News, crates.io and npm with the same terms it sends GitHub, at the same time as the GitHub searches, and keeps the GitHub repositories they link to. Many small projects are posted there before GitHub's search ranks them. No credential is sent; each call names the tool in its User-Agent. When off, nothing is asked and the lane reads `off`. |
+| `registries.sources` | `"hackernews, crates, npm"` | Which services the lane asks, comma-separated. An unknown name is refused when the check starts rather than skipped. |
+| `registries.max_searches` | `16` | The most terms sent to each service in one check. |
+| `registries.timeout` | `6` | Seconds allowed for one request to one service. crates.io is also held to one request a second, its published limit for automated clients; a request whose turn would come after its time is not sent and is reported as stopped. |
+| `registries.limit` | `30` | Results asked of each service per term (at most 50). |
+| `registries.workers` | `4` | How many terms are asked at the same time. Each term asks every named service at once. |
 | `ranking.pool` | `300` | How many rows the meaning pass ranks. The pool is the union of the index's candidates and every search's rows, ordered by the searches' votes first; this is the ceiling on what gets embedded. |
 | `github.search_workers` | `8` | How many repository searches are asked at the same time. One search costs about four seconds of GitHub's time, so sixteen one after another spend the minute on eight of them; the answers are merged in the order the terms were written, so the votes do not depend on which call came back first. |
 | `github.search_token_env` | `"GITRADAR_GITHUB_TOKEN"` | The name of the environment variable that holds the search-only token for repository searches. The token is read at use, sent on search calls and nothing else, and never written or printed. Without it the searches still run, anonymously, at ten calls a minute instead of thirty, and the lane reads `reduced` with the reason rather than `ok`. |

@@ -285,6 +285,15 @@ SETTING_SPECS = {
     "web.timeout": Setting(_is_count, 8, "a whole number, 0 or more"),
     "web.max_searches": Setting(_is_count, 5, "a whole number, 0 or more"),
     "web.limit": Setting(_is_count, 10, "a whole number, 0 or more"),
+    # The registries lane: Hacker News, crates.io and npm, asked with the same terms
+    # as the GitHub searches. Off by default; no credential is sent to any of them.
+    "registries.enabled": Setting(_is_flag, False, "true or false"),
+    "registries.sources": Setting(_is_text, "hackernews, crates, npm",
+                                  "a comma-separated list of hackernews, crates, npm"),
+    "registries.max_searches": Setting(_is_count, 16, "a whole number, 0 or more"),
+    "registries.timeout": Setting(_is_count, 6, "a whole number, 0 or more"),
+    "registries.limit": Setting(_is_count, 30, "a whole number, 0 or more"),
+    "registries.workers": Setting(_is_count, 4, "a whole number, 0 or more"),
     # ── Stage 4b: learning from marks ──
     # Off, and inert: nothing is read, written or reordered until a version is activated.
     "learning.enabled": Setting(_is_flag, False, "true or false"),
