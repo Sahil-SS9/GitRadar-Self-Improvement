@@ -13,6 +13,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Allow unprivileged user namespaces (the offline replay tests need their own network namespace)
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          unshare -rn true
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v
       - name: Compile scripts
