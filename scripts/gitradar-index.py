@@ -61,6 +61,7 @@ _RADAR_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-discover.py")
 _MEANING_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-meaning.py")
 _WEB_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-web.py")
 _REGISTRIES_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-registries.py")
+_JUDGE_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-judge.py")
 
 
 def _load_meaning():
@@ -110,6 +111,18 @@ def _load_registries():
 
 
 REGISTRIES = _load_registries()
+
+
+def _load_judge():
+    spec = importlib.util.spec_from_file_location("gitradar_judge", _JUDGE_SCRIPT)
+    if spec is None or spec.loader is None:
+        raise IndexToolError(f"cannot load the judge module at {_JUDGE_SCRIPT}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+JUDGE = _load_judge()
 WebSearch = WEB.WebSearch
 repo_from_url = WEB.repo_from_url
 web_token = WEB.token_from
@@ -1011,6 +1024,20 @@ def open_registries(settings):
                                  limit=settings["registries.limit"])
 
 
+def open_judge(settings, environ=None):
+    """The judge from the settings, or None when it is off.
+
+    The settings name the environment variable that holds the token; it is read here, at use, and
+    never written anywhere. Without one the judge is still returned, and reads unavailable.
+    """
+    if not settings["judge.enabled"]:
+        return None
+    token = (environ or os.environ).get(settings["judge.token_env"] or "", "") or ""
+    return JUDGE.Judge(settings["judge.url"], settings["judge.model"], token=token,
+                       timeout=settings["judge.timeout"], workers=settings["judge.workers"],
+                       batch=settings["judge.batch"], opener=JUDGE._default_opener())
+
+
 def open_phrases(settings):
     """The phrase maker from the settings, or None when it is off."""
     if not settings["phrases.enabled"]:
@@ -1818,7 +1845,7 @@ def lane_state(state, rows):
 
 def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
              meaning=None, phrases=None, phrase_method="sentence", budget=None, ranking=None,
-             phrases_lane=None, meaning_keys=None, web=None, registries=None):
+             phrases_lane=None, meaning_keys=None, web=None, registries=None, judge=None):
     """The four parts, every row linked to its source."""
     meaning = dict(meaning or {"state": "off", "detail": ""})
     if meaning_keys is not None and meaning["state"] == "ok":
@@ -1889,6 +1916,10 @@ def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
              "detail": (registries or {}).get("detail") or "",
              "searches": (registries or {}).get("searches", 0),
              "rows": (registries or {}).get("rows", 0)},
+            {"lane": "judge",
+             "state": lane_state((judge or {}).get("state", "off"), (judge or {}).get("judged", 0)),
+             "detail": (judge or {}).get("detail") or "",
+             "searches": (judge or {}).get("asked", 0), "rows": (judge or {}).get("judged", 0)},
         ],
         **({"web": dict(web)} if web is not None else {}),
         "parts": {
@@ -1958,6 +1989,7 @@ SEARCH_DEADLINE = 44.0
 WEB_DEADLINE = 44.0
 LOOKUP_DEADLINE = 54.0     # the searches finish in about ten seconds; the checks get the rest
 RANK_DEADLINE = 50.0
+JUDGE_DEADLINE = 46.0      # the judge must leave the shown rows' checks their eight seconds
 LOOKUP_SECONDS = 2.0        # a lookup that cannot finish inside the deadline must not start
 
 # The measured ranking: what the idea means decides, what the searches agree on
@@ -2026,7 +2058,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                    web_searcher=None, web_queries=None, web_max=5,
                    stopwatch=None, workers=SEARCH_WORKERS,
                    registry_searcher=None, registry_max=16, registry_workers=4,
-                   registry_sources=()):
+                   registry_sources=(), judge=None, judge_top=80):
     """Search the index and, when the clock allows, GitHub; label every row.
 
     Durations are wall time (``stopwatch``, monotonic seconds), not dates: the answer
@@ -2219,6 +2251,22 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                                if row["full_name"].lower() not in set(vote_keys)]
         ranking = {"state": "off", "detail": "", "candidates": len(candidates), "lifted": 0}
     phases["ranking"] = round(spent() - rank_started, 1)
+    judged = None
+    if judge is not None:
+        # The judge reorders only the top of the ranked list, inside what is left of its
+        # window; rows below the top keep their place, and a row it could not answer sits
+        # in the middle rather than being buried or lifted on no evidence.
+        judge_started = spent()
+        head = merged[:max(0, int(judge_top))]
+        left = JUDGE_DEADLINE - spent()
+        if left > 1.0 and head:
+            scores, judged = judge.judge(idea, head, left, stopwatch=stopwatch)
+            if scores:
+                merged = JUDGE.reorder(head, scores) + merged[len(head):]
+        else:
+            judged = {"state": "skipped", "detail": "no time left to judge the top rows",
+                      "judged": 0, "asked": 0}
+        phases["judge"] = round(spent() - judge_started, 1)
     if limit:
         # The answer is -n rows, and only those rows are worth a core call: a
         # check that looks up fifty repos to show ten is both slower than the
@@ -2249,7 +2297,8 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                      "live_searches": live_searches}, live_state, live_detail,
                     meaning=meaning, phrases=queries, phrase_method=phrase_method,
                     phrases_lane=phrases_lane, meaning_keys=meaning_keys,
-                    budget=budget, ranking=ranking, web=web, registries=registries)
+                    budget=budget, ranking=ranking, web=web, registries=registries,
+                    judge=judged)
 
 
 def render_json(answer):
@@ -2726,7 +2775,8 @@ def main(argv):
                                 if registries is not None else None,
                                 registry_max=settings["registries.max_searches"],
                                 registry_workers=settings["registries.workers"],
-                                registry_sources=registries.sources if registries else ())
+                                registry_sources=registries.sources if registries else (),
+                                judge=open_judge(settings), judge_top=settings["judge.top"])
         learned, learned_lines = learning_hook(radar, options["idea"], answer, now)
         if learned is not None:
             answer["learning"] = learned

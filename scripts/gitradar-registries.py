@@ -29,10 +29,10 @@ DEFAULT_TIMEOUT = 6.0
 LABELS = {"hackernews": "hacker news", "crates": "crates.io", "npm": "npm"}
 KNOWN = tuple(LABELS)
 # The least time between two calls to one service, in seconds. crates.io publishes
-# one request a second for automated clients. npm publishes no number but refused
-# (HTTP 429) about one call in eight when sixteen arrived together, so it is spaced
-# by half a second: sixteen terms still fit well inside the search window.
-GAP = {"hackernews": 0.0, "crates": 1.0, "npm": 0.5}
+# one request a second for automated clients. npm publishes no number but still refused
+# (HTTP 429) about one call in three at half a second apart, so it gets a second too:
+# sixteen terms then take as long as crates.io's, inside the search window.
+GAP = {"hackernews": 0.0, "crates": 1.0, "npm": 1.0}
 
 GITHUB_REPO = re.compile(r"github\.com[/:]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)", re.IGNORECASE)
 NOT_AN_OWNER = frozenset("""

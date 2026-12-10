@@ -223,6 +223,14 @@ The file is checked before the run does anything. An unknown key (the message su
 | `registries.max_searches` | `16` | The most terms sent to each service in one check. |
 | `registries.timeout` | `6` | Seconds allowed for one request to one service. crates.io is also held to one request a second, its published limit for automated clients; a request whose turn would come after its time is not sent and is reported as stopped. |
 | `registries.limit` | `30` | Results asked of each service per term (at most 50). |
+| `judge.enabled` | `false` | When on, a decision model is asked, for each of the top rows, whether the repo already builds the idea, and those rows are reordered by its answer. It finds the repo that is the product among the ones that only share its words. The idea's text and each judged repo's name, description and topics are sent to the judge's host, so leave it off for ideas you want to keep private. When off, nothing is sent and the lane reads `off`. |
+| `judge.url` | `"https://ollama.com/v1/systemone"` | Where the judge is asked, in the "systemone" request shape (a state, a question, a probability back). Ollama Cloud serves Clef there; any service with the same shape works. |
+| `judge.model` | `"clef:27b"` | The decision model's name at that address. |
+| `judge.token_env` | `"GITRADAR_JUDGE_TOKEN"` | The name of the environment variable that holds the judge's token. Only the name is written here; the token is read at use, sent only to `judge.url`, and never followed through a redirect. Without it the lane reads `unavailable` and the order is unchanged. |
+| `judge.top` | `80` | How many of the top rows are judged. Rows below keep their place. |
+| `judge.workers` | `8` | How many batches are asked at the same time. The judge stops starting new batches once its share of the answer's time is used, and says how many rows it judged. |
+| `judge.batch` | `5` | How many repos go into one question to the judge. The host answers about three requests a second, so eighty single questions take about twenty-five seconds and sixteen batches of five about six. Batches of five ranked as well as single questions on the test set; batches of ten did slightly worse. |
+| `judge.timeout` | `10` | Seconds allowed for one question. |
 | `registries.workers` | `4` | How many terms are asked at the same time. Each term asks every named service at once. |
 | `ranking.pool` | `300` | How many rows the meaning pass ranks. The pool is the union of the index's candidates and every search's rows, ordered by the searches' votes first; this is the ceiling on what gets embedded. |
 | `github.search_workers` | `8` | How many repository searches are asked at the same time. One search costs about four seconds of GitHub's time, so sixteen one after another spend the minute on eight of them; the answers are merged in the order the terms were written, so the votes do not depend on which call came back first. |

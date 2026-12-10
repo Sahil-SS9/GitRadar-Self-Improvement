@@ -294,6 +294,16 @@ SETTING_SPECS = {
     "registries.timeout": Setting(_is_count, 6, "a whole number, 0 or more"),
     "registries.limit": Setting(_is_count, 30, "a whole number, 0 or more"),
     "registries.workers": Setting(_is_count, 4, "a whole number, 0 or more"),
+    # The judge: a decision model reorders the top rows by "does this already build the idea?".
+    # Off by default. When on, the idea's text leaves the machine for the judge's host.
+    "judge.enabled": Setting(_is_flag, False, "true or false"),
+    "judge.url": Setting(_is_text, "https://ollama.com/v1/systemone", "an http(s) address"),
+    "judge.model": Setting(_is_text, "clef:27b", "a model name"),
+    "judge.token_env": Setting(_is_text, "GITRADAR_JUDGE_TOKEN", "an environment variable name"),
+    "judge.top": Setting(_is_count, 80, "a whole number, 0 or more"),
+    "judge.workers": Setting(_is_count, 8, "a whole number, 0 or more"),
+    "judge.batch": Setting(_is_count, 5, "a whole number, 0 or more"),
+    "judge.timeout": Setting(_is_count, 10, "a whole number, 0 or more"),
     # ── Stage 4b: learning from marks ──
     # Off, and inert: nothing is read, written or reordered until a version is activated.
     "learning.enabled": Setting(_is_flag, False, "true or false"),

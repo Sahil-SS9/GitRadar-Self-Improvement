@@ -286,7 +286,7 @@ class PacingTests(unittest.TestCase):
         for term in ("bookmark", "archive", "page copy"):
             lanes.search(term, timeout=10)
         gaps = [later - earlier for earlier, later in zip(moments, moments[1:])]
-        self.assertTrue(gaps and all(gap >= 0.5 for gap in gaps), gaps)
+        self.assertTrue(gaps and all(gap >= 1.0 for gap in gaps), gaps)
 
     def test_crates_calls_are_a_second_apart_even_from_parallel_searches(self):
         reg = load_registries()
