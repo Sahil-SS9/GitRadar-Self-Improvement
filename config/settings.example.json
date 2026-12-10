@@ -148,7 +148,7 @@
   },
   "registries": {
     "enabled": false,
-    "sources": "hackernews, crates, npm",
+    "sources": "hackernews, crates",
     "max_searches": 16,
     "timeout": 6,
     "limit": 30,

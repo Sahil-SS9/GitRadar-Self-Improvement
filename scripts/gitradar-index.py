@@ -2058,7 +2058,7 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                    web_searcher=None, web_queries=None, web_max=5,
                    stopwatch=None, workers=SEARCH_WORKERS,
                    registry_searcher=None, registry_max=16, registry_workers=4,
-                   registry_sources=(), judge=None, judge_top=80):
+                   registry_sources=(), judge=None, judge_top=80, opened=None):
     """Search the index and, when the clock allows, GitHub; label every row.
 
     Durations are wall time (``stopwatch``, monotonic seconds), not dates: the answer
@@ -2067,7 +2067,10 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     """
     sleeper = sleeper or time.sleep
     stopwatch = stopwatch or time.monotonic
-    opened = stopwatch()
+    # Every deadline counts from when the command started, not from when this function was
+    # reached: the index read and the phrase model come first, and their seconds are part of
+    # the same minute. ``opened`` is that moment on the same stopwatch.
+    opened = stopwatch() if opened is None else opened
 
     def spent():
         return max(0.0, stopwatch() - opened)
@@ -2768,7 +2771,7 @@ def main(argv):
                                 web_searcher=(lambda query: web.search(query))
                                 if web is not None else None,
                                 web_queries=queries, web_max=settings["web.max_searches"],
-                                stopwatch=stopwatch,
+                                stopwatch=stopwatch, opened=clock_started,
                                 workers=settings["github.search_workers"],
                                 registry_searcher=(lambda query, timeout=None:
                                                    registries.search(query, timeout=timeout))

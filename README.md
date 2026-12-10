@@ -219,7 +219,7 @@ The file is checked before the run does anything. An unknown key (the message su
 | `web.max_searches` | `5` | The most phrase searches the web lane may make in one check. |
 | `web.limit` | `10` | Results asked of the server per search. |
 | `registries.enabled` | `false` | When on, the idea check also asks Hacker News, crates.io and npm with the same terms it sends GitHub, at the same time as the GitHub searches, and keeps the GitHub repositories they link to. Many small projects are posted there before GitHub's search ranks them. No credential is sent; each call names the tool in its User-Agent. When off, nothing is asked and the lane reads `off`. |
-| `registries.sources` | `"hackernews, crates, npm"` | Which services the lane asks, comma-separated. An unknown name is refused when the check starts rather than skipped. |
+| `registries.sources` | `"hackernews, crates"` | Which services the lane asks, comma-separated: `hackernews`, `crates`, `npm`. npm is supported but not on by default: on the test set it reached no answer the other two missed, and it refuses fast clients. An unknown name is refused when the check starts rather than skipped. |
 | `registries.max_searches` | `16` | The most terms sent to each service in one check. |
 | `registries.timeout` | `6` | Seconds allowed for one request to one service. crates.io is also held to one request a second, its published limit for automated clients; a request whose turn would come after its time is not sent and is reported as stopped. |
 | `registries.limit` | `30` | Results asked of each service per term (at most 50). |
