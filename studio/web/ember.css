@@ -107,3 +107,6 @@ textarea.input{border-radius:14px}
 .table th{color:var(--ink-2)}
 .table th,.table td{border-bottom-color:var(--line-2)}
 .table .d{color:var(--ink-2)}
+
+/* The riso cells stay crisp when the half-size canvas is stretched to the window. */
+#fx-bg{image-rendering:pixelated}
