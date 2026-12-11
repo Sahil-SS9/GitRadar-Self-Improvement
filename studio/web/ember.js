@@ -1,34 +1,41 @@
-/* Variant C · Ember Grain: the ember field through fluted glass as a riso dither, tilting cards, gooey navigation, blurred-in titles. */
+/* Variant C · Ember Grain: ember flux lines as a riso dither, tilting cards, gooey navigation, blurred-in titles. */
 (function emberVariant() {
-  /* Ember field seen through fluted glass, printed as a risograph dither.
-     1. The field: the Grainient drift warp (hash2, noise, drift) pushing a coordinate through the
-        ember ramp, stirred by the pointer.
-     2. Fluted glass: vertical ribs act as cylindrical lenses. Each rib squeezes and mirrors the field
-        across its width and bends it slightly downwards at the rims; the rims catch light and the
-        far side of each rib falls into shade, so every line is displaced light, not painted on.
-     3. Riso dither: the result is quantised into a few ink steps through a 4x4 Bayer screen in chunky
-        cells, with a second, slightly misregistered pass for the brightest ink, as a two-drum press.
+  /* Ember flux lines, printed as a risograph dither.
+     1. Flux lines: a vanilla port of React Bits FluxLines (reactbits.dev, background "flux-lines"):
+        two drifting value-noise fields (vn, dbn) are soft-min blended, and the lines are where the
+        blend crosses one level, lit by a glow band and broken by shimmer. The pointer is the magnet:
+        it curls the field near it and brings the lines up. Tinted along the ember ramp.
+     2. Riso dither: the picture is built on a grid of chunky cells. Each cell is quantised into one
+        of five inks through a 4x4 Bayer screen, and the brightest ink gets a second pass a cell off
+        register, as a two-drum press. The slope the lines need is taken across neighbouring cells,
+        so every cell is one flat ink.
      Dark: charcoal, plum, ember and gold. Light: cream paper with peach, coral and rose inks. */
   const frag = `#version 300 es
 precision highp float;
 uniform vec2 uRes; uniform float uTime; uniform vec2 uPointer; uniform float uLight; uniform float uCell;
 out vec4 o;
-vec2 hash2(vec2 p){ vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.103, 0.0973)); q += dot(q, q.yzx + 33.33); return fract((q.xx + q.yz) * q.zy) * 2.0 - 1.0; }
-float noise(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  float a = dot(hash2(i), f), b = dot(hash2(i + vec2(1, 0)), f - vec2(1, 0)), c = dot(hash2(i + vec2(0, 1)), f - vec2(0, 1)), d = dot(hash2(i + vec2(1, 1)), f - vec2(1, 1));
-  return 0.5 + 0.5 * mix(mix(a, b, u.x), mix(c, d, u.x), u.y); }
-vec2 drift(vec2 p, float t){
-  vec2 w1 = vec2(noise(p * 0.85 + vec2(t * 0.11, t * 0.07)), noise(p * 0.85 + vec2(4.1, 1.7) - vec2(t * 0.08, t * 0.12)));
-  vec2 w2 = vec2(noise(p * 1.55 + w1 * 1.8 + vec2(1.3, 7.1) + t * 0.05), noise(p * 1.55 + w1 * 1.8 + vec2(6.4, 2.2) - t * 0.06));
-  return (w1 - 0.5) * 1.1 + (w2 - 0.5) * 0.55; }
-float field(vec2 uv, float asp, float t){
-  vec2 p = (uv - 0.5) * vec2(asp, 1.0);
-  vec2 pp = (uPointer - 0.5) * vec2(asp, 1.0); vec2 dp = p - pp;
-  p -= normalize(dp + 1e-4) * 0.06 * exp(-dot(dp, dp) / 0.05);
-  vec2 dir = normalize(vec2(0.55, 0.9));
-  vec2 q = p / 1.1 + vec2(-dir.y, dir.x) * t * 0.08;
-  vec2 w = p + drift(q, t) * 0.9;
-  return dot(w, dir) / 1.4 + 0.42; }
+float hash(vec3 p3){ p3 = fract(p3 * 0.1031); p3 += dot(p3, p3.zyx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float smin(float a, float b, float k){ return -k * log2(exp2(-a / k) + exp2(-b / k)); }
+float sinlerp(float a, float b, float w){ return mix(a, b, (sin(w * 3.14159265 - 1.5707963) + 1.0) * 0.5); }
+float vn(vec2 p, float s, float seed){
+  vec2 c = floor(p / s), r = mod(p, s);
+  float g1 = hash(vec3(c, seed)), g2 = hash(vec3(c.x + 1.0, c.y, seed)), g3 = hash(vec3(c + 1.0, seed)), g4 = hash(vec3(c.x, c.y + 1.0, seed));
+  return sinlerp(sinlerp(g1, g2, r.x / s), sinlerp(g4, g3, r.x / s), r.y / s); }
+float dbn(vec2 p, float s, float seed){
+  float h = s * 0.5;
+  return (2.0 * vn(p, s, seed) + 1.5 * vn(p + vec2(h, h), s, seed + 0.1) + 1.25 * vn(p + vec2(-h, h), s, seed + 0.2)
+        + 1.125 * vn(p + vec2(h, -h), s, seed + 0.3) + vn(p - h, s, seed + 0.4)) / 7.0; }
+const float REF = 700.0 / 1.6;        // FluxLines scale 1.6
+const vec2 DIR = vec2(0.0, -1.0);     // flowing down
+float spd; float t;
+vec2 warp(vec2 px, vec2 mag, float pull){
+  if (pull > 0.001) { float a = pull * 0.55; float c = cos(a), s = sin(a); px = mag + mat2(c, s, -s, c) * (px - mag); }
+  return px / uRes.y * REF; }
+vec3 flux(vec2 p){      // the two fields and their blend
+  vec2 perp = vec2(-DIR.y, DIR.x);
+  float d1 = vn(p + perp * t * spd, 60.0, 10.0) * 50.0, d2 = vn(p - perp * t * spd, 120.0, 15.0) * 100.0;
+  float a = dbn(p + d1 + DIR * t * spd * 0.5, 40.0, 1.0), b = dbn(p + d2 - DIR * t * spd * 0.5, 40.0, 0.0);
+  return vec3(smin(a, b, 0.1), a, b); }
 float bayer4(vec2 c){
   ivec2 i = ivec2(mod(c, 4.0));
   int m[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
@@ -36,46 +43,50 @@ float bayer4(vec2 c){
 vec3 ink(int k, bool light){
   if (light) {
     if (k <= 0) return vec3(0.985, 0.958, 0.928);
-    if (k == 1) return vec3(0.975, 0.875, 0.815);
-    if (k == 2) return vec3(0.965, 0.770, 0.680);
-    if (k == 3) return vec3(0.940, 0.690, 0.700);
-    return vec3(0.900, 0.560, 0.500);
+    if (k == 1) return vec3(0.975, 0.870, 0.805);
+    if (k == 2) return vec3(0.960, 0.755, 0.665);
+    if (k == 3) return vec3(0.935, 0.660, 0.680);
+    return vec3(0.890, 0.530, 0.470);
   }
   if (k <= 0) return vec3(0.034, 0.028, 0.031);
-  if (k == 1) return vec3(0.110, 0.040, 0.090);
-  if (k == 2) return vec3(0.250, 0.075, 0.100);
-  if (k == 3) return vec3(0.400, 0.125, 0.064);
-  return vec3(0.520, 0.295, 0.110); }
+  if (k == 1) return vec3(0.120, 0.042, 0.095);
+  if (k == 2) return vec3(0.270, 0.080, 0.100);
+  if (k == 3) return vec3(0.430, 0.135, 0.068);
+  return vec3(0.540, 0.305, 0.115); }
 void main(){
-  vec2 frag = gl_FragCoord.xy; float asp = uRes.x / uRes.y;
-  float t = uTime * 0.6; bool light = uLight > 0.5;
-  // Riso cells: the whole picture is built on a grid of chunky cells.
-  vec2 cell = floor(frag / uCell); vec2 cc = (cell + 0.5) * uCell;
-  // Fluted glass: ribs about 11 cells wide.
-  float ribW = uCell * 11.0;
-  float rib = floor(cc.x / ribW); float fx = (cc.x - rib * ribW) / ribW; float c = fx * 2.0 - 1.0;
-  float bulge = sqrt(max(0.0, 1.0 - c * c));
-  float sx = (rib + 0.5) * ribW - c * ribW * 0.55;          // squeezed and mirrored across the rib
-  float sy = cc.y - (1.0 - bulge) * uCell * 3.0;             // rims bend the light a little
-  vec2 uv = vec2(sx, sy) / uRes;
-  float s = field(uv, asp, t);
-  float shade = (light ? 0.16 : 0.10) * c - 0.05;           // the far side of each rib falls into shade
-  float rim = pow(abs(c), 7.0) * (light ? 0.38 : 0.26);      // rims pipe the light
-  float v = clamp(s + shade * (0.6 + s) + rim * (0.5 + s), 0.0, 1.0);
+  bool light = uLight > 0.5;
+  spd = 200.0 * 0.22; t = uTime;
+  vec2 cell = floor(gl_FragCoord.xy / uCell); vec2 cc = (cell + 0.5) * uCell;
+  vec2 mag = uPointer * uRes; vec2 tm = (cc - mag) / uRes.y;
+  float pull = 0.9 * exp(-dot(tm, tm) / (0.35 * 0.35));
+  // the field at this cell and one cell along each axis: the slope turns the level into a line
+  vec3 f = flux(warp(cc, mag, pull));
+  float fx = flux(warp(cc + vec2(uCell, 0.0), mag, pull)).x, fy = flux(warp(cc + vec2(0.0, uCell), mag, pull)).x;
+  float slope = length(vec2(fx - f.x, fy - f.x)) / uCell;
+  float gap = abs(f.x - 0.4);
+  float pixels = gap / max(slope, 1e-6);
+  float rim = 0.2;
+  float across = max(gap / (rim * 0.5), pixels / (28.0 * uCell * 0.5));
+  float band = 5.0 * rim * (1.0 - across);
+  float reveal = smoothstep(0.2, 0.85, pull);
+  float shimmer = vn(warp(cc, mag, pull) + DIR * t * spd * 0.5, 60.0, 12.0) * 1.5 * (1.0 - reveal * 0.75);
+  float lit = clamp(band - shimmer, 0.0, 1.0);
+  float glow = clamp(pow(lit, 2.5) * 2.0 * (1.0 + reveal * 0.25), 0.0, 1.0);
+  float core = smoothstep(1.75, 0.25, pixels) * max(smoothstep(0.08, 0.6, glow), reveal);
+  float energy = max(glow * glow, core * 0.85);
+  // a faint ember haze under the lines, so the paper is never flat
+  float haze = 0.16 * smoothstep(0.25, 0.75, f.y) + 0.10 * (1.0 - cc.y / uRes.y);
+  float v = clamp(haze + energy * 0.95, 0.0, 1.0);
   float d = bayer4(cell);
-  float levels = 4.0;
-  int k = int(floor(v * levels + d - 0.25));
-  // Second drum: the brightest ink, printed a cell off register.
-  vec2 cell2 = cell + vec2(1.0, -1.0);
-  float hot = field((uv * uRes + vec2(uCell, -uCell)) / uRes, asp, t);
-  if (hot + rim * 0.6 > 0.86 + (bayer4(cell2) - 0.5) * 0.12 && k < 4) k = max(k, 3);
+  int k = int(floor(v * 4.0 + d - 0.15));
+  // second drum: the brightest ink, a cell off register
+  float h = clamp(0.5 + (f.y - f.z) * 0.8, 0.0, 1.0);
+  if (energy > 0.55 + (bayer4(cell + vec2(1.0, -1.0)) - 0.5) * 0.3 && h > 0.45) k = max(k, 4);
   vec3 col = ink(clamp(k, 0, 4), light);
-  // a breath of paper grain inside each cell
-  float grain = fract(sin(dot(cell + floor(uTime * 8.0), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-  col += grain * (light ? 0.010 : 0.012);
-  o = vec4(col, 1.0);
+  float grain = fract(sin(dot(cell + floor(uTime * 6.0), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+  o = vec4(col + grain * (light ? 0.010 : 0.012), 1.0);
 }`;
-  FX.shader({frag, fps: 24, scale: 0.5, update: set => { set('uLight', document.documentElement.dataset.theme === 'light' ? 1 : 0); set('uCell', 2); }});
+  FX.shader({frag, fps: 24, scale: 0.5, update: set => { set('uLight', document.documentElement.dataset.theme === 'light' ? 1 : 0); set('uCell', 3); }});
 
   /* GooeyNav: the current place's pill flows to the new place through a goo filter. */
   const goo = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
