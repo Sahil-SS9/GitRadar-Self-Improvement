@@ -616,6 +616,7 @@ This release joins the community script and the one used in production into a si
 ## v5.2.0 Changelog
 
 - **Query writer**: the phrase model now names the kind of project in an author's words (MCP server, agent skill, CLI, browser extension, self-hosted) and joins it to the idea's concrete subjects, as eight queries of three to five words. Lone words, which only ever returned the popular repos sharing that word, are gone. Eight searches instead of sixteen.
+- **Measured on two sealed exams** before release: ideas with a known build in the top 20 rose from 12 to 15 of 34 and from 7 to 10 of 29. The cost: well-known projects are found less often (4 of 10 easy control ideas, from 7), because the queries now describe small projects. Both remain below the 25-of-34 bar; a local collection of small repos is being measured as the next step.
 
 ## v5.1.0 Changelog
 
