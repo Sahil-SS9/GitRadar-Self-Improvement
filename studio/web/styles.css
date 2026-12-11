@@ -85,6 +85,7 @@ svg.i.lg{width:18px;height:18px}
 .btn:active{transform:translateY(1px)}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 .btn.primary:hover{background:var(--accent);filter:brightness(1.08)}
+.btn.primary .cnt{color:inherit;opacity:.85}
 .btn.ghost{background:none;border-color:transparent;color:var(--ink-2)}
 .btn.ghost:hover{background:var(--hover);color:var(--ink)}
 .btn.danger{color:var(--bad);border-color:var(--line-2)}

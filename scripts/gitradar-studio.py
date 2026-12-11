@@ -210,6 +210,47 @@ def run_record(output_dir, day):
     return record
 
 
+# ── The weekly score ──────────────────────────────────────────────────────
+
+EXAM_LINE = re.compile(r"^IDEAS \S+: (\d+)/(\d+) .*\(bar (\d+)\)", re.M)
+
+
+def read_score(path):
+    """The weekly exam's score and its history.
+
+    ``path`` is either a JSON file (``found``, ``out_of``, ``bar``, optional ``source`` and ``history``)
+    or the folder the weekly exam writes ``exam-YYYYMMDD.log`` into; each log's IDEAS line is one week.
+    """
+    unknown = {"latest": None, "outOf": None, "pass_": None, "history": [],
+               "source": "No exam result is set (studio.score_path)."}
+    if not path:
+        return unknown
+    if os.path.isdir(path):
+        history = []
+        for name in sorted(os.listdir(path)):
+            m = re.match(r"^exam-(\d{4})(\d\d)(\d\d)\.log$", name)
+            if not m:
+                continue
+            try:
+                found = EXAM_LINE.search(read_text(os.path.join(path, name)))
+            except OSError:
+                continue
+            if found:
+                history.append({"date": f"{m.group(1)}-{m.group(2)}-{m.group(3)}", "found": int(found.group(1)),
+                                "out_of": int(found.group(2)), "bar": int(found.group(3))})
+        if not history:
+            return dict(unknown, source="The weekly exam has not written a result yet.")
+        last = history[-1]
+        return {"latest": last["found"], "outOf": last["out_of"], "pass_": last["bar"], "history": history,
+                "source": f"The weekly exam of {last['date']}"}
+    doc = read_json(path)
+    if isinstance(doc, dict) and all(isinstance(doc.get(k), int) for k in ("found", "out_of", "bar")):
+        return {"latest": doc["found"], "outOf": doc["out_of"], "pass_": doc["bar"],
+                "history": [h for h in doc.get("history") or [] if isinstance(h, dict)],
+                "source": doc.get("source") or "The exam result file"}
+    return dict(unknown, source="The exam result could not be read.")
+
+
 # ── The library ───────────────────────────────────────────────────────────
 
 FRONT = re.compile(r"---\n(.*?)\n---\n(.*)", re.S)
@@ -593,13 +634,7 @@ class Studio:
                   "perCheck": settings.get("demand.requests.per_check"),
                   "reasons": {}, "bands": {"high": radar_settings.get("scoring.bands.high"),
                                             "extract": radar_settings.get("scoring.bands.extract")}}
-        score = read_json(self.score_path) if self.score_path else None
-        if isinstance(score, dict) and all(k in score for k in ("found", "out_of", "bar")):
-            score = {"latest": score["found"], "outOf": score["out_of"], "pass_": score["bar"],
-                     "source": score.get("source") or "The latest idea-check exam result file"}
-        else:
-            score = {"latest": None, "outOf": None, "pass_": None,
-                     "source": "No exam result file is set (studio.score_path)."}
+        score = read_score(self.score_path)
         state = self.state()
         check = state.get("lastCheck") if isinstance(state.get("lastCheck"), dict) else None
         evidence = state.get("evidence") if isinstance(state.get("evidence"), dict) else {}

@@ -155,6 +155,24 @@ class DataTests(StudioCase):
     def test_a_missing_score_file_is_unknown_not_zero(self):
         self.assertIsNone(self.studio.data()["score"]["latest"])
 
+    def test_the_weekly_exam_logs_give_the_score_and_its_history(self):
+        logs = os.path.join(self.root, "exam-weekly")
+        write(os.path.join(logs, "exam-20261202.log"), "SCORE exam4: 6/89\nIDEAS exam4: 8/29 gating ideas (bar 21); x\n")
+        write(os.path.join(logs, "exam-20261209.log"), "IDEAS exam4: 7/29 gating ideas strict(checked); shown-anywhere 7/29 (bar 21); y\n")
+        write(os.path.join(logs, "exam-20261210.log"), "NOT RUN - the exam seal does not check\n")
+        write(os.path.join(logs, "notes.txt"), "IDEAS exam4: 29/29 (bar 21)\n")
+        score = self.module.read_score(logs)
+        self.assertEqual((score["latest"], score["outOf"], score["pass_"]), (7, 29, 21))
+        self.assertEqual([h["found"] for h in score["history"]], [8, 7])
+        self.assertIn("2026-12-09", score["source"])
+
+    def test_a_score_file_in_json_is_read_too(self):
+        path = os.path.join(self.root, "score.json")
+        write(path, json.dumps({"found": 12, "out_of": 29, "bar": 21}))
+        self.assertEqual(self.module.read_score(path)["latest"], 12)
+        write(path, "{not json")
+        self.assertIsNone(self.module.read_score(path)["latest"])
+
 
 class MarkTests(StudioCase):
     def test_a_mark_goes_through_the_radars_recorder(self):
