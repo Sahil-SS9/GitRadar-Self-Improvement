@@ -1489,6 +1489,20 @@ STOPWORDS = frozenset(
     "where which who why will with your you".split())
 
 
+def scoped_terms(queries, count, max_stars, months, now):
+    """The first ``count`` terms again, each limited to small repos pushed within ``months``.
+
+    GitHub ranks a plain best-match search so that a two-star repo that is exactly the idea
+    sits below a hundred popular repos sharing its words; the same words with
+    ``stars:0..N pushed:>DATE`` bring that population to the top. The date is a window back
+    from today, never a fixed day, so the search does not age.
+    """
+    if count <= 0 or not queries:
+        return []
+    since = (now - timedelta(days=round(30.44 * max(1, months)))).strftime("%Y-%m-%d")
+    return [f"{term} stars:0..{max(0, max_stars)} pushed:>{since}" for term in list(queries)[:count]]
+
+
 def deterministic_phrases(idea, cap=LIVE_SEARCH_CAP):
     """Short phrases from the idea's own words, when no model will make them.
 
@@ -2058,7 +2072,8 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                    web_searcher=None, web_queries=None, web_max=5,
                    stopwatch=None, workers=SEARCH_WORKERS,
                    registry_searcher=None, registry_max=16, registry_workers=4,
-                   registry_sources=(), judge=None, judge_top=80, opened=None):
+                   registry_sources=(), judge=None, judge_top=80, opened=None,
+                   scoped_searches=0, scoped_max_stars=200, scoped_months=18):
     """Search the index and, when the clock allows, GitHub; label every row.
 
     Durations are wall time (``stopwatch``, monotonic seconds), not dates: the answer
@@ -2107,10 +2122,13 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
         # minute only holds the second. Each call is given what is left of the search
         # window as its own timeout, so one that never answers cannot hold the answer.
         search_started = spent()
-        planned = queries
+        # The plain terms first, then the first few again scoped to small recent repos;
+        # only GitHub sees the scoped ones - the other lanes cannot read its qualifiers.
+        planned = queries + scoped_terms(queries, scoped_searches, scoped_max_stars,
+                                         scoped_months, now)
         plan = getattr(searcher, "plan", None)
         if callable(plan):
-            planned, _ = plan(queries)
+            planned, _ = plan(planned)
         results, cut_short = run_searches(searcher, planned, workers, stopwatch,
                                           SEARCH_DEADLINE - search_started)
         outcomes = [outcome for _, _, outcome in results]
@@ -2779,7 +2797,10 @@ def main(argv):
                                 registry_max=settings["registries.max_searches"],
                                 registry_workers=settings["registries.workers"],
                                 registry_sources=registries.sources if registries else (),
-                                judge=open_judge(settings), judge_top=settings["judge.top"])
+                                judge=open_judge(settings), judge_top=settings["judge.top"],
+                                scoped_searches=settings["github.scoped_searches"],
+                                scoped_max_stars=settings["github.scoped_max_stars"],
+                                scoped_months=settings["github.scoped_months"])
         learned, learned_lines = learning_hook(radar, options["idea"], answer, now)
         if learned is not None:
             answer["learning"] = learned

@@ -271,6 +271,12 @@ SETTING_SPECS = {
     # at use. Without it the searches still run, anonymously and slower.
     "github.search_token_env": Setting(_is_text, "GITRADAR_GITHUB_TOKEN",
                                        "an environment variable name"),
+    # Scoped searches: the first terms asked again for small, recently pushed repos only. On a
+    # plain best-match search a two-star repo that is exactly the idea sits under a hundred
+    # popular ones that share its words; this brings that population to the surface.
+    "github.scoped_searches": Setting(_is_count, 0, "a whole number, 0 or more"),
+    "github.scoped_max_stars": Setting(_is_count, 200, "a whole number, 0 or more"),
+    "github.scoped_months": Setting(_is_count, 18, "a whole number, 0 or more"),
     "phrases.enabled": Setting(_is_flag, False, "true or false"),
     "phrases.endpoint": Setting(_is_text, "http://127.0.0.1:8091/v1/chat/completions", "an http(s) address"),
     "phrases.model": Setting(_is_text, "auto", "a model name"),

@@ -166,7 +166,10 @@
   },
   "github": {
     "search_workers": 8,
-    "search_token_env": "GITRADAR_GITHUB_TOKEN"
+    "search_token_env": "GITRADAR_GITHUB_TOKEN",
+    "scoped_searches": 0,
+    "scoped_max_stars": 200,
+    "scoped_months": 18
   },
   "ranking": {
     "pool": 300
