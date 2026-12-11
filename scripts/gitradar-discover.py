@@ -291,6 +291,11 @@ SETTING_SPECS = {
     "studio.score_path": Setting(_is_text, None, "a file path", True),
     "studio.port": Setting(_is_count, 8823, "a whole number, 0 or more"),
     "studio.hide_words": Setting(_is_word_list, [], "a list of words"),
+    "studio.radar_settings_path": Setting(_is_text, None, "a file path", True),
+    "studio.agent_url": Setting(_is_text, None, "an http(s) address"),
+    "studio.agent_key_env": Setting(_is_text, None, "an environment variable name"),
+    "studio.agent_model": Setting(_is_text, "hermes-agent", "a model name"),
+    "studio.agent_timeout": Setting(_is_count, 150, "a whole number, 0 or more"),
     # ── Stage 4b: learning from marks ──
     # Off, and inert: nothing is read, written or reordered until a version is activated.
     "learning.enabled": Setting(_is_flag, False, "true or false"),

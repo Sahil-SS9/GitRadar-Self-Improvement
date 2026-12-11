@@ -909,8 +909,12 @@ def _fix_index_rows(text, targets):
     return "\n".join(out)
 
 
-def plan_merge(wiki_dir, now, limit=None, min_age_days=MIN_AGE_DAYS):
-    """Plan the merge of duplicate pages. Writes nothing."""
+def plan_merge(wiki_dir, now, limit=None, min_age_days=MIN_AGE_DAYS, keep=None):
+    """Plan the merge of duplicate pages. Writes nothing.
+
+    ``keep`` names one page: only its group is planned, that page survives under its own name, and
+    where the pages disagree (status, what was done) the kept page's values win - a person chose it.
+    """
     if limit is not None and limit > HARD_CEILING:
         raise LibraryToolError(f"a plan may not hold more than {HARD_CEILING} pages")
     index = _index_module()
@@ -923,8 +927,12 @@ def plan_merge(wiki_dir, now, limit=None, min_age_days=MIN_AGE_DAYS):
         if record is not None:
             by_key.setdefault(record[0], []).append(name)
     skipped, review, plans = {"too_new": 0, "over_limit": 0}, [], {}
+    if keep is not None and keep not in names:
+        raise LibraryToolError(f"no library page is called {keep}", "no_page")
     for key in sorted(k for k, v in by_key.items() if len(v) > 1):
         pages = sorted(by_key[key])
+        if keep is not None and keep not in pages:
+            continue
         fixed = {n: repair_header(texts[n]) for n in pages}
         fields = {n: index.front_matter(fixed[n])[0] for n in pages}
         days = [fields[n].get("created", "")[:10] for n in pages]
@@ -932,7 +940,9 @@ def plan_merge(wiki_dir, now, limit=None, min_age_days=MIN_AGE_DAYS):
             skipped["too_new"] += 1
             continue
         slug = key.replace("/", "-") + ".md"
-        if slug in pages:
+        if keep is not None:
+            canonical = keep
+        elif slug in pages:
             canonical = slug
         else:
             variants = sorted((n for n in pages if n.lower() == slug),
@@ -941,13 +951,13 @@ def plan_merge(wiki_dir, now, limit=None, min_age_days=MIN_AGE_DAYS):
                 review.append({"key": key, "pages": pages, "reason": "no_canonical"})
                 continue
             canonical = variants[0]
-        source = max(pages, key=lambda n: (fields[n].get("updated", ""), fields[n].get("created", ""),
-                                           n == canonical))
+        source = keep if keep is not None else max(
+            pages, key=lambda n: (fields[n].get("updated", ""), fields[n].get("created", ""), n == canonical))
         survivor = fixed[source]
         reason = None
         for field in ("what_we_did", "adoption_status"):
             values = {_field_value(fixed[n], field) for n in pages} - set(DEFAULTS[field])
-            if len(values) > 1:
+            if len(values) > 1 and keep is None:
                 reason = f"conflict_{field}"
                 break
             if values and _field_value(survivor, field) in DEFAULTS[field]:
@@ -1012,7 +1022,8 @@ def plan_merge(wiki_dir, now, limit=None, min_age_days=MIN_AGE_DAYS):
                 changes[path] = _bytes(new) if isinstance(new, str) else new
     changes = {p: (_bytes(v) if isinstance(v, str) else v) for p, v in changes.items()}
     groups = [{"key": k, "survivor": plans[k]["survivor"], "removed": sorted(plans[k]["removed"]),
-               "source": plans[k]["source"], "joined": plans[k]["joined"]} for k in keys]
+               "source": plans[k]["source"], "joined": plans[k]["joined"],
+               **({"kept_by_person": True} if keep is not None else {})} for k in keys]
     plan = make_plan(wiki_dir, ["merge"], changes, skipped, units=len(keys), groups=groups)
     plan["review"] = sorted(review, key=lambda r: (r["reason"], r["key"]))
     plan["stats"] = {"groups": len(keys), "removed": len(removed_paths), "links_rewritten": links}
@@ -1054,9 +1065,15 @@ def _merge_plan_check(plan, wiki_dir, originals):
         if created and fields.get("created", "") != min(created):
             bad(f"{group['survivor']} did not keep the earliest created date")
         for field in ("what_we_did", "adoption_status"):
+            kept = _field_value(survivor, field)
+            if group.get("kept_by_person") and kept not in DEFAULTS[field]:
+                # A person chose this page: its own value stands, and it must be one the group had.
+                if kept not in {_field_value(old, field) for old in olds}:
+                    bad(f"{group['survivor']} has a {field} none of its pages had")
+                continue
             for old in olds:
                 value = _field_value(old, field)
-                if value not in DEFAULTS[field] and _field_value(survivor, field) != value:
+                if value not in DEFAULTS[field] and kept != value:
                     bad(f"{group['survivor']} lost its {field}")
         for path in group["removed"]:
             removed_stems[_stem(path).lower()] = _stem(group["survivor"])
@@ -1147,7 +1164,7 @@ def kept_entries(text):
 
 # ── Command line ──────────────────────────────────────────────────────────
 
-USAGE = f"""Usage: {SCRIPT_NAME} plan --wiki DIR --out PLANDIR --transforms NAME[,NAME] [--limit N]
+USAGE = f"""Usage: {SCRIPT_NAME} plan --wiki DIR --out PLANDIR --transforms NAME[,NAME] [--limit N] [--keep PAGE.md]
        {SCRIPT_NAME} approve PLANDIR --by NAME [--note TEXT]
        {SCRIPT_NAME} apply PLANDIR --wiki DIR --backups DIR
        {SCRIPT_NAME} entries LISTFILE
@@ -1174,6 +1191,7 @@ def _parse(args):
     plan.add_argument("--out", required=True)
     plan.add_argument("--transforms", required=True)
     plan.add_argument("--limit", type=int)
+    plan.add_argument("--keep")
     approve = sub.add_parser("approve", add_help=False)
     approve.add_argument("plan_dir")
     approve.add_argument("--by", required=True)
@@ -1227,7 +1245,9 @@ def main(argv=None, now=None):
             names = [n.strip() for n in parsed.transforms.split(",") if n.strip()]
             if "merge" in names and names != ["merge"]:
                 raise LibraryToolError("merge is its own plan: name no other transform with it", "bad_command")
-            plan = (plan_merge(parsed.wiki, now=now, limit=parsed.limit) if names == ["merge"]
+            if parsed.keep is not None and names != ["merge"]:
+                raise LibraryToolError("--keep goes with the merge plan only", "bad_command")
+            plan = (plan_merge(parsed.wiki, now=now, limit=parsed.limit, keep=parsed.keep) if names == ["merge"]
                     else plan_changes(parsed.wiki, names, now=now, limit=parsed.limit))
             write_plan(parsed.out, parsed.wiki, plan)
             print(_summary_text(plan), end="")

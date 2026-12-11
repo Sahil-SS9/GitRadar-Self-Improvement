@@ -158,7 +158,12 @@
     "state_path": "../data/studio-state.json",
     "score_path": "../data/exam-score.json",
     "port": 8823,
-    "hide_words": []
+    "hide_words": [],
+    "radar_settings_path": "radar-settings.json",
+    "agent_url": "http://127.0.0.1:8642/v1/chat/completions",
+    "agent_key_env": "GITRADAR_AGENT_KEY",
+    "agent_model": "hermes-agent",
+    "agent_timeout": 150
   },
   "learning": {
     "enabled": false,

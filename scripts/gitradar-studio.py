@@ -528,6 +528,7 @@ class Studio:
 
     def data(self):
         settings = self.settings
+        radar_settings = self.radar_settings() or settings
         day, finds_today, listed = todays_finds(self.data_dir)
         today = self.today or day or date.today().isoformat()
         finds = {today: finds_today}
@@ -556,33 +557,33 @@ class Studio:
         interests = []
         for level, key, weight_key in (("strong", "scoring.relevance_words.high", "scoring.weights.high"),
                                        ("light", "scoring.relevance_words.generic", "scoring.weights.generic")):
-            for word in settings.get(key) or []:
-                interests.append({"word": word, "level": level, "weight": settings.get(weight_key),
+            for word in radar_settings.get(key) or []:
+                interests.append({"word": word, "level": level, "weight": radar_settings.get(weight_key),
                                   "todayListed": len(mentions(word, listed_texts)),
                                   "finds": mentions(word, texts)})
         sources = [
             {"id": "search", "name": "GitHub search",
-             "detail": f"Up to {settings.get('search.cap_per_run')} searches each run", "on": True},
+             "detail": f"Up to {radar_settings.get('search.cap_per_run')} searches each run", "on": True},
             {"id": "trending", "name": "GitHub trending",
-             "detail": f"Adds trending repos; the top {settings.get('trending.enrich_limit')} get a written summary",
+             "detail": f"Adds trending repos; the top {radar_settings.get('trending.enrich_limit')} get a written summary",
              "on": True},
             {"id": "catalogue", "name": "Hermes plugin catalogue", "detail": "Checks the Hermes plugin catalogue file",
-             "on": bool(settings.get("lanes.catalogue.enabled"))},
+             "on": bool(radar_settings.get("lanes.catalogue.enabled"))},
             {"id": "match", "name": "Repos that mention Hermes",
-             "detail": f"Name or description mentions \"{', '.join(settings.get('lanes.match.terms') or [])}\", "
-                       f"at least {settings.get('lanes.match.star_floor')} stars",
-             "on": bool(settings.get("lanes.match.enabled"))},
+             "detail": f"Name or description mentions \"{', '.join(radar_settings.get('lanes.match.terms') or [])}\", "
+                       f"at least {radar_settings.get('lanes.match.star_floor')} stars",
+             "on": bool(radar_settings.get("lanes.match.enabled"))},
             {"id": "small_new", "name": "Small new repos",
-             "detail": f"Created in the last {settings.get('lanes.small_new.created_days')} days on topics "
-                       f"{', '.join(settings.get('lanes.small_new.topics') or [])}",
-             "on": bool(settings.get("lanes.small_new.enabled"))},
+             "detail": f"Created in the last {radar_settings.get('lanes.small_new.created_days')} days on topics "
+                       f"{', '.join(radar_settings.get('lanes.small_new.topics') or [])}",
+             "on": bool(radar_settings.get("lanes.small_new.enabled"))},
         ]
         names = {"github_issues": "GitHub issues", "github_discussions": "GitHub discussions",
                  "hacker_news": "Hacker News"}
         demand = [{"id": k, "name": v, "on": bool(settings.get(f"demand.sources.{k}"))} for k, v in names.items()]
         config = {"sources": sources, "demandSources": demand,
-                  "judge": {"model": settings.get("enrich.model"), "audience": settings.get("enrich.audience"),
-                            "engine": settings.get("scoring.engine")},
+                  "judge": {"model": radar_settings.get("enrich.model"), "audience": radar_settings.get("enrich.audience"),
+                            "engine": radar_settings.get("scoring.engine")},
                   "meaningModel": settings.get("meaning.model"), "phraseModel": settings.get("phrases.model"),
                   "learning": {"enabled": settings.get("learning.enabled"),
                                "record_impressions": settings.get("learning.record_impressions"),
@@ -590,8 +591,8 @@ class Studio:
                   "demandWindow": settings.get("demand.window_days"),
                   "perDay": settings.get("demand.requests.per_day"),
                   "perCheck": settings.get("demand.requests.per_check"),
-                  "reasons": {}, "bands": {"high": settings.get("scoring.bands.high"),
-                                            "extract": settings.get("scoring.bands.extract")}}
+                  "reasons": {}, "bands": {"high": radar_settings.get("scoring.bands.high"),
+                                            "extract": radar_settings.get("scoring.bands.extract")}}
         score = read_json(self.score_path) if self.score_path else None
         if isinstance(score, dict) and all(k in score for k in ("found", "out_of", "bar")):
             score = {"latest": score["found"], "outOf": score["out_of"], "pass_": score["bar"],
@@ -613,7 +614,11 @@ class Studio:
                 "duplicates": library["duplicates"], "ideas": ideas, "check": check,
                 "interests": interests, "settings": config, "score": score, "todayListed": len(listed_texts) or listed,
                 "realMarks": self.mark_summary(), "marks": self.marks(),
-                "hideWords": list(settings.get("studio.hide_words") or []), "live": True}
+                "hideWords": list(settings.get("studio.hide_words") or []),
+                "editable": {"radar": bool(self.settings.get("studio.radar_settings_path")) and self.radar_settings() is not None,
+                             "own": bool(self.radar.SETTINGS_PATH)},
+                "web": {"enabled": bool(settings.get("web.enabled")) if "web.enabled" in settings else False},
+                "agent": Agent(settings).status(), "live": True}
 
     # -- the studio file
     def state(self):
@@ -649,6 +654,155 @@ class Studio:
             del history[50:]
             atomic_write(self.state_path, json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
 
+    # -- settings
+    def radar_settings(self):
+        """The daily radar's settings, read fresh (they can change outside the studio)."""
+        path = self.settings.get("studio.radar_settings_path")
+        if not path:
+            return None
+        try:
+            return self.radar.load_settings(path)
+        except self.radar.SettingsError:
+            return None
+
+    def edit_settings(self, changes):
+        if not isinstance(changes, list) or not changes:
+            raise StudioError(400, "send a list of changes")
+        by_file = {"radar": [], "own": []}
+        for change in changes:
+            if not isinstance(change, dict) or change.get("key") not in EDITABLE:
+                raise StudioError(400, f"that setting is not changed from here: {change!r}"[:200])
+            where, kind = EDITABLE[change["key"]]
+            if not _valid_value(kind, change.get("value")):
+                raise StudioError(400, f"{change['key']} must be {'true or false' if kind == 'flag' else 'a list of distinct lowercase words'}")
+            by_file[where].append((change["key"], change["value"]))
+        backups = []
+        with self.state_lock:
+            if by_file["radar"]:
+                path = self.settings.get("studio.radar_settings_path")
+                if not path:
+                    raise StudioError(409, "the daily radar's settings file is not named (studio.radar_settings_path)")
+                backups.append(edit_settings_file(self.radar, path, by_file["radar"], may_add=False))
+            if by_file["own"]:
+                path = self.radar.SETTINGS_PATH
+                if not path:
+                    raise StudioError(409, "the studio is running without a settings file")
+                backups.append(edit_settings_file(self.radar, path, by_file["own"], may_add=True))
+                fresh = self.radar.load_settings(path)
+                self.settings.clear()
+                self.settings.update(fresh)
+        return {"saved": True, "backups": [os.path.basename(b) for b in backups]}
+
+    # -- ideas
+    def create_idea(self, title, pitch, problem):
+        if not self.ideas_dir:
+            raise StudioError(409, "no ideas folder is set (studio.ideas_dir)")
+        for name, value, most in (("name", title, 80), ("one sentence", pitch, 600), ("problem", problem, 1200)):
+            if value is not None and (not isinstance(value, str) or len(value) > most):
+                raise StudioError(400, f"the {name} must be text, {most} characters at most")
+        title = (title or "").strip()
+        if not title:
+            raise StudioError(400, "give the idea a name")
+        slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:50] or "idea"
+        os.makedirs(self.ideas_dir, exist_ok=True)
+        existing = [f for f in os.listdir(self.ideas_dir) if f.endswith(".md")]
+        if any(re.sub(r"^\d+-", "", f[:-3]) in (slug, slug + "-idea") for f in existing):
+            raise StudioError(409, "an idea with that name already exists")
+        number = 1 + max([int(m.group(1)) for m in (re.match(r"^(\d+)-", f) for f in existing) if m] or [0])
+        filename = f"{number:02d}-{slug}-idea.md"
+        path = os.path.join(self.ideas_dir, filename)
+        text = new_brief_text(title, (pitch or "").strip(), (problem or "").strip(), date.today().strftime("%-d %B %Y"))
+        with open(path, "x", encoding="utf-8") as handle:
+            handle.write(text)
+        with self.state_lock:
+            doc = self.state()
+            doc.setdefault("createdIdeas", []).append(filename)
+            atomic_write(self.state_path, json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
+        idea = parse_brief(path, len(existing) + 1)
+        idea["mine"] = True
+        return idea
+
+    def remove_idea(self, idea_id):
+        """Take back an idea the studio created: its brief moves to the folder's .removed/, never deleted."""
+        with self.state_lock:
+            doc = self.state()
+            created = doc.get("createdIdeas") or []
+            match = [f for f in created if parse_brief(os.path.join(self.ideas_dir, f), 0)["id"] == idea_id
+                     and os.path.exists(os.path.join(self.ideas_dir, f))] if self.ideas_dir else []
+            if not match:
+                raise StudioError(409, "only an idea created here can be taken back here")
+            aside = os.path.join(self.ideas_dir, ".removed")
+            os.makedirs(aside, exist_ok=True)
+            os.replace(os.path.join(self.ideas_dir, match[0]), os.path.join(aside, match[0]))
+            doc["createdIdeas"] = [f for f in created if f != match[0]]
+            atomic_write(self.state_path, json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
+        return {"removed": idea_id}
+
+    # -- library
+    def library_search(self, query, limit=60):
+        """Every library page, not just the loaded ones: names first, then words in the page."""
+        words = [w for w in re.findall(r"[a-z0-9][a-z0-9.+_-]*", (query or "").lower()) if len(w) > 1][:8]
+        if not words or not self.library_dir:
+            return []
+        try:
+            files = [f for f in os.listdir(self.library_dir) if f.endswith(".md") and f != "index.md"]
+        except OSError:
+            return []
+        scored = []
+        for f in files:
+            name = f[:-3].lower()
+            name_hits = sum(1 for w in words if w in name)
+            try:
+                with open(os.path.join(self.library_dir, f), encoding="utf-8", errors="replace") as handle:
+                    head = handle.read(3000).lower()
+            except OSError:
+                continue
+            if not all(w in head or w in name for w in words):
+                continue
+            scored.append((-(name_hits * 10 + sum(head.count(w) for w in words)), f))
+        scored.sort()
+        return [parse_page(self.library_dir, f) for _, f in scored[:limit]]
+
+    def _library_tool(self, *args):
+        import subprocess
+        argv = [sys.executable, os.path.join(_SCRIPT_DIR, "gitradar-library.py"), *args]
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+        if done.returncode != 0:
+            said = (done.stderr or done.stdout or "").strip().splitlines()
+            raise StudioError(409, (said[-1] if said else f"the library tool stopped (exit {done.returncode})")[:400])
+        return done.stdout
+
+    def merge_pages(self, keep):
+        """Merge a duplicate pair, keeping the page the owner chose, through the library tool's own flow."""
+        if not self.library_dir:
+            raise StudioError(409, "no library folder is set (index.library_dir)")
+        if not isinstance(keep, str) or not re.match(r"^[A-Za-z0-9_.-]+$", keep):
+            raise StudioError(400, "name the page to keep")
+        wiki = os.path.dirname(os.path.abspath(self.library_dir))
+        work = os.path.join(self.data_dir, "studio-library")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        plan_dir = os.path.join(work, "plans", stamp)
+        self._library_tool("plan", "--wiki", wiki, "--out", plan_dir, "--transforms", "merge", "--keep", keep + ".md")
+        with open(os.path.join(plan_dir, "plan.json"), encoding="utf-8") as handle:
+            plan = json.load(handle)
+        if not plan.get("groups"):
+            reasons = [r.get("reason") for r in plan.get("review", [])]
+            raise StudioError(409, "the library tool would not merge these pages"
+                              + (f" ({', '.join(reasons)})" if reasons else ""))
+        self._library_tool("approve", plan_dir, "--by", "the owner, in GitRadar Studio")
+        said = self._library_tool("apply", plan_dir, "--wiki", wiki, "--backups", os.path.join(work, "backups"))
+        group = plan["groups"][0]
+        return {"kept": keep, "removed": [os.path.basename(p)[:-3] for p in group["removed"]],
+                "plan": plan["plan_id"], "said": said.strip()}
+
+    def undo_merge(self, plan_id):
+        if not isinstance(plan_id, str) or not re.match(r"^[0-9a-f]{12,128}$", plan_id):
+            raise StudioError(400, "name the merge to undo")
+        wiki = os.path.dirname(os.path.abspath(self.library_dir))
+        said = self._library_tool("undo", plan_id, "--wiki", wiki, "--backups",
+                                  os.path.join(self.data_dir, "studio-library", "backups"), "--yes")
+        return {"undone": plan_id, "said": said.strip()}
+
     # -- marks
     def mark(self, name, mark, undo_of=None):
         if not isinstance(name, str) or not REPO_NAME.match(name):
@@ -663,6 +817,179 @@ class Studio:
             self.radar.record_outcome(name, MARK_TO_STATE[mark], source="studio")
         current = self.marks().get(self.radar.finding_identity(name))
         return {"name": name, "mark": current["m"] if current else None, "marks": self.mark_summary()}
+
+
+# ── Settings the page may change ──────────────────────────────────────────
+
+# key -> (which file, what it must be). "radar" is the daily radar's own settings file
+# (studio.radar_settings_path); "own" is the settings file this studio runs with.
+EDITABLE = {
+    "scoring.relevance_words.high": ("radar", "words"),
+    "scoring.relevance_words.generic": ("radar", "words"),
+    "lanes.catalogue.enabled": ("radar", "flag"),
+    "lanes.match.enabled": ("radar", "flag"),
+    "lanes.small_new.enabled": ("radar", "flag"),
+    "demand.sources.github_issues": ("own", "flag"),
+    "demand.sources.github_discussions": ("own", "flag"),
+    "demand.sources.hacker_news": ("own", "flag"),
+    "learning.record_impressions": ("own", "flag"),
+}
+BACKUPS_KEPT = 10
+
+
+def _valid_value(kind, value):
+    if kind == "flag":
+        return isinstance(value, bool)
+    return (isinstance(value, list) and len(value) <= 200 and len(set(value)) == len(value)
+            and all(isinstance(w, str) and 0 < len(w.strip()) <= 60 and w == w.strip().lower() for w in value))
+
+
+def _dig(doc, dotted, create):
+    node = doc
+    parts = dotted.split(".")
+    for part in parts[:-1]:
+        if part not in node:
+            if not create:
+                return None, parts[-1]
+            node[part] = {}
+        node = node[part]
+        if not isinstance(node, dict):
+            return None, parts[-1]
+    return node, parts[-1]
+
+
+def edit_settings_file(radar, path, changes, may_add):
+    """Apply changes to one settings file: checked by the settings loader first, a backup kept, then written.
+
+    A key the file does not already hold is refused unless ``may_add``: the daily radar's file is read
+    by its own pinned code, which must never meet a key it does not know.
+    """
+    with open(path, encoding="utf-8") as handle:
+        doc = json.load(handle)
+    for dotted, value in changes:
+        node, leaf = _dig(doc, dotted, may_add)
+        if node is None or (leaf not in node and not may_add):
+            raise StudioError(409, f"{dotted} is not in that settings file, so it is not changed from here")
+        node[leaf] = value
+    text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+    folder = os.path.dirname(os.path.abspath(path))
+    fd, probe = tempfile.mkstemp(prefix=".studio-check-", suffix=".json", dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        try:
+            radar.load_settings(probe)
+        except radar.SettingsError as error:
+            raise StudioError(400, f"the settings would not load: {error}")
+    finally:
+        os.unlink(probe)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    backup = f"{path}.studio-bak-{stamp}"
+    with open(path, "rb") as source, open(backup, "wb") as target:
+        target.write(source.read())
+    os.chmod(backup, 0o600)
+    old = sorted(f for f in os.listdir(folder) if f.startswith(os.path.basename(path) + ".studio-bak-"))
+    for name in old[:-BACKUPS_KEPT]:
+        os.unlink(os.path.join(folder, name))
+    mode = stat_mode(path)
+    atomic_write(path, text)
+    os.chmod(path, mode)
+    return backup
+
+
+def stat_mode(path):
+    import stat
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+# ── Ask agent ─────────────────────────────────────────────────────────────
+
+AGENT_SYSTEM = (
+    "You are answering a question asked inside GitRadar Studio, the owner's page for repos found by "
+    "GitRadar, his idea briefs and his library. Answer from the context given; say plainly when the "
+    "context does not hold the answer. Be short and concrete, British English, no long dashes. "
+    "Do not take actions, run tools or change anything unless the question asks you to.")
+
+
+def is_loopback_url(url):
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return (parts.scheme in ("http", "https") and parts.hostname in ("127.0.0.1", "localhost", "::1")
+            and not parts.username and not parts.password)
+
+
+class Agent:
+    """The owner's own Hermes agent, through its local OpenAI-style API. Never a remote address."""
+
+    def __init__(self, settings, environ=None):
+        self.url = settings.get("studio.agent_url")
+        self.model = settings.get("studio.agent_model") or "hermes-agent"
+        self.timeout = settings.get("studio.agent_timeout") or 150
+        key_env = settings.get("studio.agent_key_env")
+        self.key = (environ if environ is not None else os.environ).get(key_env, "") if key_env else ""
+
+    def status(self):
+        if not self.url:
+            return {"ready": False, "why": "Ask agent is not set up: studio.agent_url names no address."}
+        if not is_loopback_url(self.url):
+            return {"ready": False, "why": "Ask agent only talks to an agent on this machine (127.0.0.1)."}
+        return {"ready": True, "why": ""}
+
+    def ask(self, question, scope, context, opener=None):
+        state = self.status()
+        if not state["ready"]:
+            raise StudioError(503, state["why"])
+        if not isinstance(question, str) or not question.strip() or len(question) > 4000:
+            raise StudioError(400, "ask a question (4,000 characters at most)")
+        context_text = json.dumps(context, ensure_ascii=False)[:60_000] if context is not None else "{}"
+        body = {"model": self.model, "messages": [
+            {"role": "system", "content": AGENT_SYSTEM},
+            {"role": "user", "content": f"Asking about: {scope}\n\nContext (JSON):\n{context_text}\n\nQuestion: {question.strip()}"}]}
+        import urllib.error
+        import urllib.request
+        request = urllib.request.Request(self.url, data=json.dumps(body).encode("utf-8"), method="POST",
+                                         headers={"Content-Type": "application/json",
+                                                  **({"Authorization": f"Bearer {self.key}"} if self.key else {})})
+        try:
+            with (opener or urllib.request.urlopen)(request, timeout=self.timeout) as answer:
+                reply = json.loads(answer.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            raise StudioError(502, f"the agent refused the question (HTTP {error.code})")
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            raise StudioError(502, f"the agent did not answer ({getattr(error, 'reason', error)})")
+        except ValueError:
+            raise StudioError(502, "the agent's answer was not JSON")
+        try:
+            text = reply["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            raise StudioError(502, "the agent's answer had no text")
+        return {"answer": tidy(text or ""), "html": tidy(markdown_to_html(text or ""))}
+
+    def file_build(self, idea, steps, opener=None):
+        """Ask the agent to file one build task on the owner's Kanban board; return its id."""
+        brief = (f"File exactly one Kanban task now, assigned to orchestrator, in triage, titled "
+                 f"\"Build: {idea['title']}\". Body: the idea brief file {idea.get('file') or '(none)'}; "
+                 f"in one line: {idea.get('pitch') or ''}; MVP: {idea.get('mvp') or 'not written'}; "
+                 f"open steps: {'; '.join(steps) or 'none'}. Source: GitRadar Studio, sent by the owner. "
+                 "Reply with the task id only.")
+        answer = self.ask(brief, f"Idea: {idea['title']}", None, opener=opener)["answer"]
+        found = re.search(r"\bt_[0-9a-f]{6,}\b", answer)
+        if not found:
+            raise StudioError(502, f"the agent did not file a task (it said: {answer[:200]})")
+        return found.group(0)
+
+
+# ── New ideas ─────────────────────────────────────────────────────────────
+
+def new_brief_text(title, pitch, problem, day):
+    lines = [f"# {title} - Idea brief", "", "**Product direction:** " + (pitch or "Not written yet") + "  ",
+             "**Status:** New idea, created in GitRadar Studio  ", f"**Prepared:** {day}", "",
+             "## 1. Product concept", "", pitch or "Not written yet.", ""]
+    if problem:
+        lines += [f"**Problem:** {problem}", ""]
+    return "\n".join(lines) + "\n"
 
 
 # ── Idea checks ───────────────────────────────────────────────────────────
@@ -838,6 +1165,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "GitRadarStudio/1"
     studio = None
     checks = None
+    agent = None
     token = None
     port = None
 
@@ -900,6 +1228,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(200, self.studio.state())
                 if path.startswith("/api/check/"):
                     return self._json(200, self.checks.status(path.rsplit("/", 1)[1]))
+                if path == "/api/library":
+                    query = parse_qs(urlsplit(self.path).query).get("q", [""])[0]
+                    return self._json(200, {"pages": self.studio.library_search(query)})
                 if path == "/api/marks":
                     return self._json(200, {"marks": self.studio.marks(), "summary": self.studio.mark_summary()})
             if method in ("PUT", "POST") and path.startswith("/api/"):
@@ -911,6 +1242,40 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(body, dict):
                         raise StudioError(400, "send an object")
                     return self._json(202, self.checks.start(body.get("text"), body.get("ideaId")))
+                if method == "PUT" and path == "/api/settings":
+                    if not isinstance(body, dict):
+                        raise StudioError(400, "send an object")
+                    return self._json(200, self.studio.edit_settings(body.get("changes")))
+                if method == "POST" and path == "/api/idea":
+                    if not isinstance(body, dict):
+                        raise StudioError(400, "send an object")
+                    return self._json(201, self.studio.create_idea(body.get("title"), body.get("pitch"),
+                                                                   body.get("problem")))
+                if method == "POST" and path == "/api/idea/remove":
+                    if not isinstance(body, dict):
+                        raise StudioError(400, "send an object")
+                    return self._json(200, self.studio.remove_idea(body.get("id")))
+                if method == "POST" and path == "/api/agent":
+                    if not isinstance(body, dict):
+                        raise StudioError(400, "send an object")
+                    return self._json(200, self.agent.ask(body.get("question"), str(body.get("scope") or "")[:300],
+                                                          body.get("context")))
+                if method == "POST" and path == "/api/build":
+                    if not isinstance(body, dict):
+                        raise StudioError(400, "send an object")
+                    idea = next((i for i in read_ideas(self.studio.ideas_dir) if i["id"] == body.get("ideaId")), None)
+                    if idea is None:
+                        raise StudioError(404, "no such idea")
+                    steps = [str(x)[:300] for x in (body.get("steps") or [])][:30]
+                    return self._json(200, {"task": self.agent.file_build(idea, steps)})
+                if method == "POST" and path == "/api/library/merge":
+                    if not isinstance(body, dict):
+                        raise StudioError(400, "send an object")
+                    return self._json(200, self.studio.merge_pages(body.get("keep")))
+                if method == "POST" and path == "/api/library/unmerge":
+                    if not isinstance(body, dict):
+                        raise StudioError(400, "send an object")
+                    return self._json(200, self.studio.undo_merge(body.get("plan")))
                 if method == "POST" and path == "/api/mark":
                     if not isinstance(body, dict):
                         raise StudioError(400, "send an object")
@@ -932,8 +1297,9 @@ class Handler(BaseHTTPRequestHandler):
         self._handle("PUT")
 
 
-def make_server(studio, port, token=None, checks=None):
+def make_server(studio, port, token=None, checks=None, agent=None):
     handler = type("StudioHandler", (Handler,), {"studio": studio, "checks": checks,
+                                                 "agent": agent or Agent(studio.settings),
                                                  "token": token or secrets.token_urlsafe(24)})
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     handler.port = server.server_address[1]

@@ -95,9 +95,7 @@ function findPane(name) {
       <button class="btn" data-act="add-idea" data-name="${attr(name)}">${icon('ideas')}Add to idea</button>
       <button class="btn" data-act="collect-repo" data-name="${attr(name)}">${icon('folderplus')}Add to collection</button>
       <button class="btn" data-act="ask-repo" data-name="${attr(name)}">${icon('agent')}Ask agent</button>
-      ${slug ? `<a class="btn ghost" href="#/library/page/${encodeURIComponent(slug)}">${icon('library')}Open library page</a>`
-        : libQueued(name) ? `<button class="btn ghost" data-act="lib-queue" data-name="${attr(name)}" aria-pressed="true">${icon('check')}Queued for your library</button>`
-        : `<button class="btn ghost" data-act="lib-queue" data-name="${attr(name)}">${icon('plus')}Add to library</button>`}
+      ${slug ? `<a class="btn ghost" href="#/library/page/${encodeURIComponent(slug)}">${icon('library')}Open library page</a>` : ''}
       <a class="btn ghost" href="${attr(f.url || 'https://github.com/' + name)}" target="_blank" rel="noopener">${icon('external')}Open on GitHub</a></div>
     <section class="section"><h2 style="margin-bottom:6px">Why GitRadar picked it</h2>
       ${f.why ? `<p class="prose" style="margin:0 0 6px">${esc(f.why)}</p>` : ''}
@@ -116,7 +114,6 @@ ACT['today-sel'] = el => { TODAY_UI.sel = el.dataset.name; AGENT.scope = null; r
 ACT.mark = el => { const nm = el.dataset.name; const was = markOf(nm); setMark(nm, el.dataset.m); if (ROUTE.place === 'today' && !was) { advanceAfterMark(nm); render(); } };
 ACT['today-filter'] = el => { TODAY_UI.filter = el.dataset.f; TODAY_UI.shown = TODAY_PAGE; render(); };
 ACT['today-more'] = () => { TODAY_UI.shown += TODAY_PAGE; render(); };
-ACT['lib-queue'] = el => { const k = repoKey(el.dataset.name); const was = !!S.libQueue[k]; doAction(was ? 'Removed from the library queue' : 'Queued for your library. It gets a page at the next refresh (preview: nothing is written)', () => { if (was) delete S.libQueue[k]; else S.libQueue[k] = true; }, () => { if (was) S.libQueue[k] = true; else delete S.libQueue[k]; }); };
 ACT['today-reset'] = () => { TODAY_UI.filter = 'all'; TODAY_UI.kind = ''; TODAY_UI.lang = ''; render(); };
 CHG['today-kind'] = el => { TODAY_UI.kind = el.value; render(); };
 CHG['today-lang'] = el => { TODAY_UI.lang = el.value; render(); };

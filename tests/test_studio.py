@@ -369,5 +369,215 @@ class MarkdownTests(unittest.TestCase):
         self.assertNotIn("href", self.module.markdown_to_html("[x](javascript:alert(1))"))
 
 
+class SettingsEditTests(StudioCase):
+    def setUp(self):
+        super().setUp()
+        self.radar_file = os.path.join(self.root, "radar-settings.json")
+        with open(ROOT / "config" / "settings.example.json", encoding="utf-8") as handle:
+            radar_doc = json.load(handle)
+        radar_doc.pop("studio", None)
+        radar_doc["scoring"]["relevance_words"] = {"high": ["agent"], "generic": ["cli"]}
+        radar_doc.setdefault("lanes", {}).setdefault("match", {})["enabled"] = True
+        radar_doc["lanes"].pop("small_new", None)  # an older radar file: this key is not in it
+        with open(self.radar_file, "w", encoding="utf-8") as handle:
+            json.dump(radar_doc, handle)
+        self.studio.settings["studio.radar_settings_path"] = self.radar_file
+
+    def radar_doc(self):
+        with open(self.radar_file, encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def test_interests_are_written_to_the_radars_file_with_a_backup(self):
+        self.studio.edit_settings([{"key": "scoring.relevance_words.high", "value": ["agent", "wayland"]}])
+        self.assertEqual(self.radar_doc()["scoring"]["relevance_words"]["high"], ["agent", "wayland"])
+        backups = [f for f in os.listdir(self.root) if f.startswith("radar-settings.json.studio-bak-")]
+        self.assertEqual(len(backups), 1)
+        words = [i["word"] for i in self.studio.data()["interests"]]
+        self.assertIn("wayland", words)
+
+    def test_only_the_last_ten_backups_are_kept(self):
+        for n in range(13):
+            self.studio.edit_settings([{"key": "lanes.match.enabled", "value": n % 2 == 0}])
+        backups = [f for f in os.listdir(self.root) if f.startswith("radar-settings.json.studio-bak-")]
+        self.assertEqual(len(backups), 10)
+
+    def test_a_key_the_radars_file_does_not_hold_is_refused(self):
+        with self.assertRaises(self.module.StudioError) as caught:
+            self.studio.edit_settings([{"key": "lanes.small_new.enabled", "value": True}])
+        self.assertEqual(caught.exception.status, 409)
+        self.assertNotIn("small_new", self.radar_doc()["lanes"])
+
+    def test_a_missing_key_in_a_section_the_file_has_is_refused_too(self):
+        doc = self.radar_doc()
+        doc["lanes"].setdefault("catalogue", {}).pop("enabled", None)
+        with open(self.radar_file, "w", encoding="utf-8") as handle:
+            json.dump(doc, handle)
+        with self.assertRaises(self.module.StudioError) as caught:
+            self.studio.edit_settings([{"key": "lanes.catalogue.enabled", "value": True}])
+        self.assertEqual(caught.exception.status, 409)
+        self.assertNotIn("enabled", self.radar_doc()["lanes"]["catalogue"])
+
+    def test_a_setting_not_on_the_list_or_a_bad_value_is_refused(self):
+        for change in ({"key": "enrich.model", "value": "x"}, {"key": "lanes.match.enabled", "value": "yes"},
+                       {"key": "scoring.relevance_words.high", "value": ["Agent"]},
+                       {"key": "scoring.relevance_words.high", "value": ["a", "a"]}):
+            with self.assertRaises(self.module.StudioError) as caught:
+                self.studio.edit_settings([change])
+            self.assertEqual(caught.exception.status, 400, change)
+
+    def test_a_change_the_loader_refuses_never_reaches_the_file(self):
+        before = self.radar_doc()
+        self.studio.edit_settings([{"key": "scoring.relevance_words.generic", "value": []}])  # allowed
+        with self.assertRaises(self.module.StudioError):
+            self.module.edit_settings_file(self.radar, self.radar_file, [("http.user_agent", "")], may_add=False)
+        self.assertEqual(self.radar_doc()["http"], before["http"])
+
+    def test_the_studios_own_settings_change_and_are_read_again(self):
+        self.studio.edit_settings([{"key": "demand.sources.hacker_news", "value": True}])
+        with open(self.settings_path, encoding="utf-8") as handle:
+            self.assertTrue(json.load(handle)["demand"]["sources"]["hacker_news"])
+        self.assertTrue(self.studio.settings["demand.sources.hacker_news"])
+
+    def test_without_the_radars_file_named_interests_cannot_change(self):
+        self.studio.settings["studio.radar_settings_path"] = None
+        with self.assertRaises(self.module.StudioError) as caught:
+            self.studio.edit_settings([{"key": "lanes.match.enabled", "value": False}])
+        self.assertEqual(caught.exception.status, 409)
+        self.assertFalse(self.studio.data()["editable"]["radar"])
+
+
+class IdeaWriteTests(StudioCase):
+    def test_a_new_idea_is_a_new_brief_file(self):
+        idea = self.studio.create_idea("Hermes Notebook", "Notes that write themselves.", "Notes go stale.")
+        self.assertEqual(idea["id"], "notebook")
+        self.assertEqual(idea["file"], "08-hermes-notebook-idea.md")
+        self.assertEqual(idea["problem"], "Notes go stale.")
+        self.assertIn("notebook", [i["id"] for i in self.studio.data()["ideas"]])
+
+    def test_the_same_name_twice_is_refused(self):
+        self.studio.create_idea("Hermes Notebook", "", "")
+        with self.assertRaises(self.module.StudioError) as caught:
+            self.studio.create_idea("Hermes Notebook", "", "")
+        self.assertEqual(caught.exception.status, 409)
+
+    def test_taking_an_idea_back_moves_it_aside(self):
+        idea = self.studio.create_idea("Hermes Notebook", "x", "")
+        self.studio.remove_idea(idea["id"])
+        self.assertFalse(os.path.exists(os.path.join(self.ideas, idea["file"])))
+        self.assertTrue(os.path.exists(os.path.join(self.ideas, ".removed", idea["file"])))
+
+    def test_only_an_idea_made_here_can_be_taken_back(self):
+        with self.assertRaises(self.module.StudioError) as caught:
+            self.studio.remove_idea("lens")
+        self.assertEqual(caught.exception.status, 409)
+        self.assertTrue(os.path.exists(os.path.join(self.ideas, "07-hermes-lens-idea.md")))
+
+
+class LibraryTests(StudioCase):
+    def test_search_reaches_every_page_not_just_the_loaded_ones(self):
+        self.module.LIBRARY_LOADED = 0
+        pages = self.studio.library_search("agents")
+        self.assertEqual([p["slug"] for p in pages], ["owner-repo1"])
+        self.assertEqual(self.studio.library_search("x"), [])
+
+    def test_a_merge_runs_the_library_tools_plan_approve_and_apply(self):
+        calls = []
+
+        def tool(*args):
+            calls.append(args[0])
+            if args[0] == "plan":
+                out = args[args.index("--out") + 1]
+                os.makedirs(out)
+                with open(os.path.join(out, "plan.json"), "w", encoding="utf-8") as handle:
+                    json.dump({"plan_id": "ab" * 32, "groups": [{"removed": ["repos/Owner-Dup.md"]}]}, handle)
+                self.assertEqual(args[args.index("--keep") + 1], "owner-dup.md")
+            return "applied 2 pages"
+
+        self.studio._library_tool = tool
+        answer = self.studio.merge_pages("owner-dup")
+        self.assertEqual(calls, ["plan", "approve", "apply"])
+        self.assertEqual(answer["removed"], ["Owner-Dup"])
+
+    def test_a_refusal_from_the_real_library_tool_is_passed_on(self):
+        with self.assertRaises(self.module.StudioError) as caught:
+            self.studio.merge_pages("nobody-here")
+        self.assertEqual(caught.exception.status, 409)
+
+    def test_a_merge_the_tool_will_not_plan_says_why(self):
+        def tool(*args):
+            if args[0] == "plan":
+                out = args[args.index("--out") + 1]
+                os.makedirs(out)
+                with open(os.path.join(out, "plan.json"), "w", encoding="utf-8") as handle:
+                    json.dump({"plan_id": "cd" * 32, "groups": [], "review": [{"reason": "too_new"}]}, handle)
+                return ""
+            self.fail("nothing is approved or applied when nothing is planned")
+
+        self.studio._library_tool = tool
+        with self.assertRaises(self.module.StudioError) as caught:
+            self.studio.merge_pages("owner-dup")
+        self.assertIn("too_new", str(caught.exception))
+
+
+class FakeAnswer(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+class AgentTests(unittest.TestCase):
+    def setUp(self):
+        self.module = load_module("studio_agent", STUDIO, argv=[STUDIO], testcase=self)
+
+    def agent(self, url="http://127.0.0.1:8642/v1/chat/completions"):
+        return self.module.Agent({"studio.agent_url": url, "studio.agent_key_env": "K", "studio.agent_model": "m",
+                                  "studio.agent_timeout": 5}, environ={"K": "secret"})
+
+    def test_it_sends_the_question_and_scope_to_the_local_agent(self):
+        seen = []
+
+        def opener(request, timeout=None):
+            seen.append((request.full_url, request.get_header("Authorization"), json.loads(request.data)))
+            return FakeAnswer(json.dumps({"choices": [{"message": {"content": "Use **it** \u2014 now."}}]}).encode())
+
+        answer = self.agent().ask("Is it good?", "Hermes Lens", {"idea": {"title": "Hermes Lens"}}, opener=opener)
+        url, auth, body = seen[0]
+        self.assertEqual((url, auth, body["model"]), ("http://127.0.0.1:8642/v1/chat/completions", "Bearer secret", "m"))
+        self.assertIn("Hermes Lens", body["messages"][1]["content"])
+        self.assertEqual(answer["html"], "<p>Use <strong>it</strong>, now.</p>")
+
+    def test_a_remote_address_is_never_used(self):
+        for url in ("https://api.example.com/v1/chat", "http://10.0.0.5/v1", "http://127.0.0.1@evil.example/v1"):
+            with self.assertRaises(self.module.StudioError) as caught:
+                self.agent(url).ask("q", "s", {}, opener=lambda *a, **k: self.fail("sent"))
+            self.assertEqual(caught.exception.status, 503)
+
+    def test_not_set_up_says_so(self):
+        agent = self.module.Agent({}, environ={})
+        self.assertFalse(agent.status()["ready"])
+
+    def test_a_failed_agent_is_an_error_not_an_answer(self):
+        def opener(request, timeout=None):
+            raise urllib.error.URLError("refused")
+        with self.assertRaises(self.module.StudioError) as caught:
+            self.agent().ask("q", "s", {}, opener=opener)
+        self.assertEqual(caught.exception.status, 502)
+
+    def test_send_to_build_returns_the_task_the_agent_filed(self):
+        def opener(request, timeout=None):
+            text = json.loads(request.data)["messages"][1]["content"]
+            self.assertIn("Build: Hermes Lens", text)
+            return FakeAnswer(json.dumps({"choices": [{"message": {"content": "Filed t_1a2b3c4d."}}]}).encode())
+        task = self.agent().file_build({"title": "Hermes Lens", "file": "07.md"}, ["Spike"], opener=opener)
+        self.assertEqual(task, "t_1a2b3c4d")
+
+    def test_an_answer_with_no_task_id_is_not_a_filed_task(self):
+        opener = lambda request, timeout=None: FakeAnswer(json.dumps({"choices": [{"message": {"content": "Sorry."}}]}).encode())
+        with self.assertRaises(self.module.StudioError):
+            self.agent().file_build({"title": "X"}, [], opener=opener)
+
+
 if __name__ == "__main__":
     unittest.main()

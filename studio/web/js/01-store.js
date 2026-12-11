@@ -1,5 +1,4 @@
-/* The one store. Real data from GR_DATA; the owner's actions live in S and persist to localStorage. */
-const KEY = 'gitradar-studio-r4';
+/* The one store. Live data from GR_DATA; the owner's actions live in S and are saved by the server. */
 const MARKS = [
   {id: 'useful', label: 'Useful', key: '1', icon: 'useful'},
   {id: 'tried', label: 'Tried', key: '2', icon: 'tried'},
@@ -22,31 +21,33 @@ const REL = Object.fromEntries(RELS.map(r => [r.id, r]));
 
 function freshState() {
   return {
-    marks: {}, ideaOrder: D.ideas.map(i => i.id), ideas: {}, newIdeas: [], lib: {}, collections: [], saved: [],
+    marks: {}, ideaOrder: D.ideas.map(i => i.id), ideas: {}, lib: {}, collections: [], saved: [],
     interests: D.interests.map(i => ({word: i.word, level: i.level})),
     settings: {sources: Object.fromEntries(D.settings.sources.map(s => [s.id, s.on])),
       demand: Object.fromEntries(D.settings.demandSources.map(s => [s.id, s.on])), judge: true, runAt: '04:31',
       impressions: !!D.settings.learning.record_impressions, theme: 'dark', agentScopeOnly: true},
-    notifRead: {}, tourDone: false, agent: [], checks: [], log: [], libQueue: {}
+    notifRead: {}, tourDone: false, agent: [], checks: [], log: []
   };
 }
-/* LIVE: served by gitradar-studio.py. The owner's arrangement lives in the studio file on the
-   server, and marks live in GitRadar's own marks file; nothing is kept only in this browser. */
-const LIVE = !!window.GR_API;
+/* The page is served by gitradar-studio.py. The owner's arrangement lives in the studio file on
+   the server, marks live in GitRadar's marks file, interests and sources in GitRadar's settings:
+   nothing is kept only in this browser. */
 function api(method, path, body) {
   return fetch(path, {method, headers: {'Content-Type': 'application/json', 'X-GitRadar-Studio': window.GR_API.token},
     body: body === undefined ? undefined : JSON.stringify(body)})
     .then(r => r.json().catch(() => ({})).then(j => { if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status)); return j; }));
 }
-let S;
-if (LIVE) {
-  S = Object.assign(freshState(), (window.GR_STATE && window.GR_STATE.studio) || {});
-  S.marks = Object.assign({}, D.marks || {});
-} else {
-  try { S = Object.assign(freshState(), JSON.parse(localStorage.getItem(KEY) || 'null') || {}); } catch (e) { S = freshState(); }
-}
+let S = Object.assign(freshState(), (window.GR_STATE && window.GR_STATE.studio) || {});
+/* What GitRadar itself holds always wins over anything remembered in the studio file. */
+S.marks = Object.assign({}, D.marks || {});
+S.interests = D.interests.map(i => ({word: i.word, level: i.level}));
+S.settings.sources = Object.fromEntries(D.settings.sources.map(s => [s.id, s.on]));
+S.settings.demand = Object.fromEntries(D.settings.demandSources.map(s => [s.id, s.on]));
+S.settings.impressions = !!D.settings.learning.record_impressions;
+delete S.newIdeas; delete S.libQueue;
+S.agent = (S.agent || []).filter(m => !m.pending);
 let saveTimer = null;
-let SYNCED_MARKS = LIVE ? JSON.parse(JSON.stringify(S.marks)) : null;
+let SYNCED_MARKS = JSON.parse(JSON.stringify(S.marks));
 let SAVE_FAILED = false;
 function syncMarks() {
   /* Send every mark that differs from what the server last confirmed: a new mark, a change,
@@ -67,25 +68,27 @@ function syncMarks() {
     });
   });
 }
-function saveLive() {
-  const keep = Object.assign({}, S); delete keep.marks;
-  api('PUT', '/api/state', keep).then(() => { if (SAVE_FAILED) { SAVE_FAILED = false; toast('Saved again', null); } })
+function arrangement() {
+  const keep = Object.assign({}, S);
+  ['marks', 'interests'].forEach(k => delete keep[k]);
+  keep.settings = {theme: S.settings.theme, agentScopeOnly: S.settings.agentScopeOnly};
+  return keep;
+}
+function saveNow() {
+  return api('PUT', '/api/state', arrangement()).then(() => { if (SAVE_FAILED) { SAVE_FAILED = false; toast('Saved again', null); } })
     .catch(e => { SAVE_FAILED = true; toast('Could not save your changes: ' + e.message, null); });
 }
-function save() {
-  clearTimeout(saveTimer);
-  if (LIVE) { syncMarks(); saveTimer = setTimeout(saveLive, 300); return; }
-  saveTimer = setTimeout(() => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }, 50);
+function save() { clearTimeout(saveTimer); syncMarks(); saveTimer = setTimeout(saveNow, 300); }
+/* A change to GitRadar's own settings: written (with a backup) before the page shows it as done. */
+function putSettings(changes, done, undo) {
+  return api('PUT', '/api/settings', {changes}).then(() => { if (done) done(); render(); })
+    .catch(e => { if (undo) undo(); toast('Not saved: ' + e.message, null); render(); });
 }
-function resetAll() {
-  const marks = S.marks; S = freshState(); S.tourDone = true;
-  if (LIVE) S.marks = marks; else { try { localStorage.removeItem(KEY); } catch (e) {} }
-  save();
-}
+function resetAll() { const keep = {marks: S.marks, interests: S.interests, settings: S.settings}; S = Object.assign(freshState(), keep); S.tourDone = true; save(); }
 
 /* ---- one word per concept, no private names: tidy the shown text once, at load ---- */
 (function tidyData() {
-  const src = s => String(s || '').replace(/Today's radar/g, "Today's finds").replace(/earlier radar finds/g, 'earlier finds').replace(/earlier radar lists/g, 'earlier daily lists').replace(/this prototype/g, 'this preview');
+  const src = s => String(s || '').replace(/Today's radar/g, "Today's finds").replace(/earlier radar finds/g, 'earlier finds').replace(/earlier radar lists/g, 'earlier daily lists');
   Object.values(D.finds).forEach(list => list.forEach(f => { f.why = publicText(f.why); f.description = publicText(f.description); }));
   D.library.forEach(p => { p.why = publicText(p.why); p.desc = publicText(p.desc); });
   D.ideas.forEach(i => (i.evidence || []).forEach(e => { e.source = src(e.source); e.why = publicText(e.why); }));
@@ -99,11 +102,10 @@ function evidenceOrigins(i) {
 
 /* ---- marks: the owner's real count comes from GitRadar's own marks file, read at build time (read-only) ---- */
 function realMarks() { return D.realMarks && D.realMarks.count != null ? D.realMarks.count : null; }
-function marksTotal() { const r = realMarks(); return r == null ? null : (LIVE ? r : r + marksCount()); }
+function marksTotal() { return realMarks(); }
 function marksMeter() {
-  const t = marksTotal(); const here = marksCount();
-  if (t != null) return `<div class="meter" role="img" aria-label="${t} of 100 marks"><i style="width:${Math.min(100, t)}%"></i></div><div class="small ink2">${t} of 100 marks. GitRadar starts learning what you like at 100.</div>`;
-  return `${here ? `<div class="meter" role="img" aria-label="${here} of 100 marks made in this preview"><i style="width:${Math.min(100, here)}%"></i></div>` : ''}<div class="small ink2">Your real count is not known in this preview${here ? `; you have made ${here} here` : ''}. GitRadar starts learning what you like at 100.</div>`;
+  const t = marksTotal() || 0; const need = D.settings.learning.min_marks || 100;
+  return `<div class="meter" role="img" aria-label="${t} of ${need} marks"><i style="width:${Math.min(100, 100 * t / need)}%"></i></div><div class="small ink2">${t} of ${need} marks. GitRadar starts learning what you like at ${need}.</div>`;
 }
 
 /* ---- undo ---- */
@@ -119,6 +121,21 @@ function logEvent(text, ideaId) { S.log.unshift({at: new Date().toISOString(), t
 /* ---- repos: one record per GitHub repo, joined from finds and library pages ---- */
 const REPOS = new Map();
 function repoKey(name) { return String(name || '').toLowerCase(); }
+function addLibraryPage(p) {
+  /* A library page: registered once, from the loaded set at start or from a full-library search later. */
+  if (PAGES && PAGES.has(p.slug)) return;
+  if (PAGES) { PAGES.set(p.slug, p); D.library.push(p); }
+  const name = p.title.includes('/') ? p.title : p.slug;
+  const k = repoKey(name);
+  const r = REPOS.get(k) || {full_name: name, libSlugs: [], findDays: []};
+  if (!r.libSlugs.includes(p.slug)) r.libSlugs.push(p.slug);
+  if (!r.description && p.desc) r.description = p.desc;
+  if (r.stars == null && p.stars != null) r.stars = p.stars;
+  r.language = r.language || p.language; r.classification = r.classification || p.classification;
+  r.why = r.why || p.why; r.url = r.url || p.url;
+  REPOS.set(k, r);
+}
+var PAGES = null;
 (function indexRepos() {
   for (const [day, list] of Object.entries(D.finds)) {
     list.forEach((f, i) => {
@@ -132,19 +149,9 @@ function repoKey(name) { return String(name || '').toLowerCase(); }
       REPOS.set(k, r);
     });
   }
-  D.library.forEach(p => {
-    const name = p.title.includes('/') ? p.title : p.slug;
-    const k = repoKey(name);
-    const r = REPOS.get(k) || {full_name: name, libSlugs: [], findDays: []};
-    r.libSlugs.push(p.slug);
-    if (!r.description && p.desc) r.description = p.desc;
-    if (r.stars == null && p.stars != null) r.stars = p.stars;
-    r.language = r.language || p.language; r.classification = r.classification || p.classification;
-    r.why = r.why || p.why; r.url = r.url || p.url;
-    REPOS.set(k, r);
-  });
+  D.library.forEach(addLibraryPage);
 })();
-const PAGES = new Map(D.library.map(p => [p.slug, p]));
+PAGES = new Map(D.library.map(p => [p.slug, p]));
 function repo(name) { return REPOS.get(repoKey(name)); }
 function pageState(slug) { return S.lib[slug] || (S.lib[slug] = {}); }
 function pageTags(p) { return (S.lib[p.slug] && S.lib[p.slug].tags) || p.tags; }
@@ -164,7 +171,7 @@ function marksCount() { return Object.keys(S.marks).length; }
 
 /* ---- ideas ---- */
 function ideaState(id) { return S.ideas[id] || (S.ideas[id] = {}); }
-function allIdeas() { return D.ideas.concat(S.newIdeas); }
+function allIdeas() { return D.ideas; }
 function idea(id) { return allIdeas().find(i => i.id === id); }
 function ideasOrdered() {
   const all = allIdeas(); const order = S.ideaOrder.filter(id => all.some(i => i.id === id));
@@ -189,7 +196,7 @@ function needsAttention(i) {
   if (ideaStatus(i) === 'exploring' && !ideaTasks(i).some(t => t.done)) reasons.push('No plan steps done');
   return reasons;
 }
-/* When the idea last changed: your own latest change in this preview, else the date its brief was prepared. */
+/* When the idea last changed: your own latest change, else the date its brief was prepared. */
 function ideaTouched(i) {
   const mine = S.log.find(x => x.ideaId === i.id);
   if (mine) return fdate(mine.at.slice(0, 10)) + ' at ' + new Date(mine.at).toTimeString().slice(0, 5);
@@ -200,8 +207,6 @@ function ideaNext(i) {
   if (t) return t.text;
   return ideaChecked(i) ? 'Add the first plan step' : 'Run an idea check';
 }
-/* Library queue: "Add to library" on a find that has no page yet (preview: kept in this browser only). */
-function libQueued(name) { return !!(S.libQueue && S.libQueue[repoKey(name)]); }
 
 /* ---- collections ---- */
 function collection(id) { return S.collections.find(c => c.id === id); }

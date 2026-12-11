@@ -232,7 +232,12 @@ The file is checked before the run does anything. An unknown key (the message su
 | `studio.ideas_dir` | not set | Folder of idea briefs, one Markdown file per idea, that GitRadar Studio shows on its Ideas page. Not set: the page has no ideas until you create one. |
 | `studio.state_path` | not set: `studio-state.json` in `paths.data_dir` | The studio's own private file (mode 600): idea order and status, steps, notes, collections, saved searches, idea-check results and the page's preferences. Marks are never kept here; they go through the outcome recorder like `mark`. |
 | `studio.score_path` | not set | A JSON file with the latest exam result (`found`, `out_of`, `bar`, optional `source`), shown as the weekly score. Not set: the score shows as unknown. |
-| `studio.hide_words` | `[]`: see `config/settings.example.json` | Names the studio keeps out of the reasons it shows: a sentence that contains one is dropped. For internal names that appear in library pages. |
+| `studio.hide_words` | `[]`: see `config/settings.example.json` | Names the studio keeps out of the reasons it shows, matched whatever their capitals: a sentence that contains one is dropped. For internal names that appear in library pages. |
+| `studio.radar_settings_path` | not set | The daily radar's own settings file. Named: the studio shows its interests and sources from it, and its switches change it (only keys the file already holds, checked by the settings loader, with a backup each time; the last 10 are kept). Not set: they show this file's values and cannot be switched. |
+| `studio.agent_url` | not set | Address of your own agent's OpenAI-style chat endpoint on this machine (for example a Hermes API server). Ask agent and "Send to build" use it. Only a loopback address is ever used. Not set: the agent panel says it is not set up. |
+| `studio.agent_key_env` | not set | Name of the environment variable that holds the agent's key. The key itself is never written in a settings file. |
+| `studio.agent_model` | `"hermes-agent"` | The model name sent to the agent endpoint. |
+| `studio.agent_timeout` | `150` | Seconds to wait for the agent's answer. |
 | `studio.port` | `8823` | The loopback port `gitradar-studio.py serve` listens on when `--port` is not given. |
 | `learning.enabled` | `false` | Off: the idea check never reads the learning script and the order is the text ranking, byte for byte. On: if a learned version has been activated the idea check applies it; with none active nothing changes. |
 | `learning.record_impressions` | `false` | Off: nothing is recorded. On: each idea check appends what it showed (the idea, the repos and their order) to a private local file, so a later mark can be tested against the list it came from. |
@@ -425,6 +430,10 @@ python3 scripts/gitradar-studio.py data --settings config/settings.json       # 
 - **Live, not a copy.** Every page load reads the latest daily run, the run folders, the library pages (`index.library_dir`), the idea briefs (`studio.ideas_dir`) and the settings. A value that is not there shows as unknown, never as zero.
 - **Marks are real.** Marking a find (keys 1 to 4: useful, tried, not for me, already known) writes through the same outcome recorder as `mark`, with source `studio`. Undo takes the record back; changing a mark takes back the old one.
 - **Idea checks are real.** Running a check runs `gitradar-index.py idea-check` in the background with the same settings; its answer becomes the idea's evidence and the latest check. One check runs at a time.
+- **Settings are real.** Interests (strong and light) and the radar's optional sources change the daily radar's settings file (`studio.radar_settings_path`); the "people asking" sources and "remember what idea checks showed" change the studio's own settings file. Every change is checked by the settings loader before it is written, a backup is kept, and undo writes the old value back.
+- **New ideas are files.** "New idea" writes a short brief into `studio.ideas_dir`; undo moves that file into `.removed/` there, never deletes it, and only an idea made in the studio can be taken back from it.
+- **Library merges are the library tool's.** Merging two pages runs `gitradar-library.py plan --transforms merge --keep PAGE.md`, records the owner's yes and applies it with a backup, in the library's quiet hours only; undo runs the tool's own undo. Search looks through every library page, not only the ones the page has loaded.
+- **Ask agent and Send to build** go to your own agent (`studio.agent_url`, loopback only) with what you are looking at; Send to build asks it to file one Kanban task and shows the task id it filed.
 - **Everything else you arrange** (idea order, status, steps, notes, collections, saved searches) is kept in the studio file (`studio.state_path`, mode 600).
 - **Local only.** The server listens on 127.0.0.1, refuses any other host name, and every read of private data and every write needs the token the page was served with, so another web page open in the same browser cannot use it.
 - The page carries its own fonts (Geist, SIL Open Font License 1.1) and icons (Tabler Icons, MIT); see `studio/assets/`.
@@ -455,7 +464,8 @@ python3 scripts/gitradar-library.py undo PLAN_ID --wiki DIR --backups DIR --yes
 - **approve** records who said yes to exactly that plan; a plan that changes afterwards is refused.
 - **apply** writes an approved plan under the library's own lock, keeps a backup, checks the result and makes one local commit. It writes only inside its quiet windows and grows in steps: 20 pages, then up to 200, then the rest.
 - **undo** puts a plan's pages back; without `--yes` it only says what it would do.
-- Transforms: `headers` repairs a broken front-matter block; `merge` folds duplicate pages for one repo into a single page, keeps every index row and points every link (wiki links, Markdown links, index list lines) at the kept page. Groups it cannot settle safely, such as names that differ only in capitals, are listed for a person to decide. Code examples inside fenced blocks are left exactly as written.
+- `--keep PAGE.md` (merge only) plans one group: the named page survives under its own name, and where the pages disagree its values stand, because a person chose it. The plan records that, so the check after writing knows the choice was made.
+- Transforms: `headers` repairs a broken front-matter block; `merge` folds duplicate pages for one repo into a single page, keeps every index row and points every link (wiki links, Markdown links, index list lines) at the kept page. Groups it cannot settle safely, such as names that differ only in capitals, are listed for a person to decide, who settles them with `--keep` or with Merge in GitRadar Studio. Code examples inside fenced blocks are left exactly as written.
 
 ## Requirements
 

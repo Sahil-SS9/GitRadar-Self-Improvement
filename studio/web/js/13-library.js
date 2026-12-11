@@ -31,7 +31,7 @@ function libBrowse(dups) {
   const tags = Object.entries(tagc).sort((a, b) => b[1] - a[1]).slice(0, 40).map(x => x[0]).sort();
   const checked = [...LIB_UI.checked]; const pairs = dupPairs();
   return `<div class="page wide" style="max-width:1320px"><div class="page-head"><div class="titles"><h1>Library</h1>
-      <p class="sub">${n(libraryTotal())} repos in your library: what each one is, why it matters, its status and its tags. ${n(live.length)} of them are loaded in this preview, and the filters below cover those.</p></div>
+      <p class="sub">${n(libraryTotal())} repos in your library: what each one is, why it matters, its status and its tags. The ${n(live.length)} updated most recently are listed here, and the filters cover those; Search looks through every page.</p></div>
       <button class="btn ${dups ? 'primary' : ''}" data-act="lib-dups" aria-pressed="${dups}">${icon('merge')}${labelCount('Possible duplicates', pairs.length)}</button></div>
     ${dups ? dupView(pairs) : `<div class="toolbar">
       <input class="input" id="lib-q" data-input="lib-q" value="${attr(LIB_UI.q)}" placeholder="Filter by name, words or tag" aria-label="Filter the library" style="width:240px">
@@ -74,18 +74,23 @@ function openMerge(sa, sb) {
   const opt = (p, chk) => `<label class="merge-opt"><input type="radio" name="keep" value="${attr(p.slug)}" ${chk ? 'checked' : ''}><div><div><strong>Keep ${esc(p.file)}</strong></div>
     <div class="small ink2">Updated ${fdate(p.updated)}. ${p.lines} lines. Status: ${esc(LIB_STATUS_WORD[pageStatus(p)])}.</div><div class="small muted">Tags: ${esc(pageTags(p).join(', ') || 'none')}</div></div></label>`;
   const keepFirst = (a.updated || '') >= (b.updated || '');
-  confirmDialog({title: 'Merge two library pages', ok: 'Merge pages', body: `<p class="ink2" style="margin-top:0">${same ? 'Both pages point at ' + esc(a.url) + '.' : '<strong>These pages point at different addresses.</strong> Merge only if they describe the same repo.'} Choose the page to keep. Its tags gain the other page's tags, and the other page is recorded as merged into it. Nothing is deleted, and you can undo.</p>
+  confirmDialog({title: 'Merge two library pages', ok: 'Merge pages', body: `<p class="ink2" style="margin-top:0">${same ? 'Both pages point at ' + esc(a.url) + '.' : '<strong>These pages point at different addresses.</strong> Merge only if they describe the same repo.'} Choose the page to keep. It keeps its name and status; anything written by hand on the other page is added to it, links are pointed at it, and the other page is removed with a backup. The library is only changed in its quiet hours (06:45 to 09:30 and 10:00 to 13:30 UTC). You can undo.</p>
     <div class="merge-grid">${opt(a, keepFirst)}${opt(b, !keepFirst)}</div>`,
   onOk: () => {}});
   ACT['confirm-ok'] = () => {
     const keep = $('input[name=keep]:checked').value; const drop = keep === sa ? sb : sa; closeModal();
     const kp = PAGES.get(keep), dp = PAGES.get(drop);
-    const prevK = JSON.stringify(S.lib[keep] || {}), prevD = JSON.stringify(S.lib[drop] || {});
-    doAction(`Merged ${dp.file} into ${kp.file}`, () => {
-      const ks = pageState(keep); ks.tags = [...new Set(pageTags(kp).concat(pageTags(dp)))]; ks.mergedFrom = (ks.mergedFrom || []).concat(dp.file);
-      pageState(drop).merged = keep; LIB_UI.checked.clear();
-    }, () => { S.lib[keep] = JSON.parse(prevK); S.lib[drop] = JSON.parse(prevD); });
-    if (ROUTE.parts[1] === drop) go('#/library/page/' + encodeURIComponent(keep));
+    toast(`Merging ${dp.file} into ${kp.file}${ELL}`, null);
+    /* The library tool plans, records your yes and applies the merge with a backup; undo restores both pages. */
+    api('POST', '/api/library/merge', {keep}).then(res => {
+      pageState(drop).merged = keep; LIB_UI.checked.clear(); D.duplicates = D.duplicates.filter(pair => !pair.includes(drop));
+      logEvent(`Merged ${dp.file} into ${kp.file}`); save();
+      UNDO.push({label: `Merged ${dp.file} into ${kp.file}`, revert: () => api('POST', '/api/library/unmerge', {plan: res.plan}).then(() => {
+        delete pageState(drop).merged; D.duplicates.push([keep, drop]); save(); render(); toast('Both pages are back', null);
+      }).catch(e => toast('Could not undo the merge: ' + e.message, null))});
+      toast(`Merged ${dp.file} into ${kp.file}`, () => undoLast());
+      if (ROUTE.parts[1] === drop) go('#/library/page/' + encodeURIComponent(keep)); else render();
+    }).catch(e => toast('Not merged: ' + e.message, null));
   };
 }
 function libPage(p) {
@@ -109,7 +114,7 @@ function repoDetail(r, p, twin) {
   return `<div class="page"><div class="page-head"><div class="titles"><h1>${esc(name)}</h1><p class="sub">${esc(r.description || (p && p.desc) || 'No description.')}</p></div>
       <div class="actions"><button class="btn" data-act="ask-repo" data-name="${attr(name)}">${icon('agent')}Ask agent</button><a class="btn ghost" href="${attr(r.url || 'https://github.com/' + name)}" target="_blank" rel="noopener">${icon('external')}Open on GitHub</a></div></div>
     ${twin ? `<div class="note warn" style="margin-bottom:16px">${icon('warn')}<div class="grow"><strong>Possible duplicate.</strong> <a href="#/library/page/${encodeURIComponent(twin.slug)}">${esc(twin.file)}</a> points at the same GitHub address.</div><button class="btn sm" data-act="lib-merge" data-a="${attr(p.slug)}" data-b="${attr(twin.slug)}">${icon('merge')}Merge pages</button></div>` : ''}
-    ${!p ? `<div class="note" style="margin-bottom:16px">${icon('info')}<div class="grow">This repo is not in your library${libQueued(name) ? '; it is queued for the next refresh' : ''}. It came from ${r.findDays.length ? 'the daily finds of ' + r.findDays.map(fday).join(', ') : 'an idea check'}.</div></div>` : ''}
+    ${!p ? `<div class="note" style="margin-bottom:16px">${icon('info')}<div class="grow">This repo is not in your library yet. Each morning's finds get a library page from the librarian; this one came from ${r.findDays.length ? 'the daily finds of ' + r.findDays.map(fday).join(', ') : 'an idea check'}.</div></div>` : ''}
     <div style="display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:32px">
       <div>
         <section class="section"><h2 style="margin-bottom:6px">Why it matters</h2><p class="prose" style="margin:0">${esc((p && p.why) || pickedBecause(r))}</p></section>

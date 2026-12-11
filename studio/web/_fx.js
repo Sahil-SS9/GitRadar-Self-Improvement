@@ -223,7 +223,7 @@ function fxKpiCards() {
     return card('#/today', 'Found today', n(finds.length), `${n(unmarked)} not marked yet`) +
       card('#/ideas', 'Your ideas', n(ideas.length), `${n(needing)} need attention`) +
       card('#/library', 'In your library', n(lib), 'repos you keep') +
-      card('#/activity/scores', 'Weekly score', `${s.latest} of ${s.outOf}`, `the target is ${s.pass_}`, 'warn');
+      (s.latest != null ? card('#/activity/scores', 'Weekly score', `${s.latest} of ${s.outOf}`, `the target is ${s.pass_}`, s.latest >= s.pass_ ? '' : 'warn') : card('#/activity/scores', 'Weekly score', 'None yet', 'no exam result recorded'));
   } catch (e) { return ''; }
 }
 

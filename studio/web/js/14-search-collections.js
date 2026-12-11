@@ -1,5 +1,5 @@
 /* Search: everything (repos, ideas, notes) with filters and saved searches. */
-const SEARCH_UI = {kind: '', lang: '', where: ''};
+const SEARCH_UI = {kind: '', lang: '', where: '', full: null, asked: null};
 function hl(text, q) {
   const t = esc(text || ''); if (!q) return t;
   const re = new RegExp('(' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').split(/\s+/).filter(Boolean).join('|') + ')', 'ig');
@@ -33,6 +33,14 @@ function searchAll(q) {
 VIEWS.search = {
   render(r) {
     const q = (r.q.get('q') || '').trim(); const type = r.q.get('type') || 'all';
+    if (q && SEARCH_UI.asked !== q) {
+      /* The page holds the most recent library pages; the server searches every one. */
+      SEARCH_UI.asked = q;
+      api('GET', '/api/library?q=' + encodeURIComponent(q)).then(res => {
+        res.pages.forEach(addLibraryPage); SEARCH_UI.full = q;
+        if (ROUTE.place === 'search') render();
+      }).catch(e => { SEARCH_UI.asked = null; toast('Could not search the whole library: ' + e.message, null); });
+    }
     const res = q ? searchAll(q) : {repos: [], ideas: [], notes: []};
     const total = res.repos.length + res.ideas.length + res.notes.length;
     const qs = t => '#/search?q=' + encodeURIComponent(q) + (t !== 'all' ? '&type=' + t : '');
@@ -51,7 +59,7 @@ VIEWS.search = {
           <div class="toolbar"><select class="input" data-change="search-f" data-k="where" aria-label="Where"><option value="">Anywhere</option><option value="library" ${SEARCH_UI.where === 'library' ? 'selected' : ''}>In the library</option><option value="finds" ${SEARCH_UI.where === 'finds' ? 'selected' : ''}>In daily finds</option><option value="marked" ${SEARCH_UI.where === 'marked' ? 'selected' : ''}>Marked by you</option></select>
             <select class="input" data-change="search-f" data-k="kind" aria-label="Kind"><option value="">Any kind</option>${kinds.map(k => `<option value="${attr(k)}" ${SEARCH_UI.kind === k ? 'selected' : ''}>${esc(classWord(k))}</option>`).join('')}</select>
             <select class="input" data-change="search-f" data-k="lang" aria-label="Language"><option value="">Any language</option>${langs.map(k => `<option ${SEARCH_UI.lang === k ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select>
-            <span class="muted small">Repo filters apply to repos only. Searching ${n(REPOS.size)} repos loaded in this preview.</span></div>
+            <span class="muted small">Repo filters apply to repos only. ${SEARCH_UI.full === q ? `Searched all ${n(D.libraryTotal)} library pages.` : `Searching all ${n(D.libraryTotal)} library pages${ELL}`}</span></div>
           ${total ? '' : `<div class="state-box"><p>Nothing yet for "${esc(q)}". Try fewer words, or <button class="btn sm" data-act="check-from-search">run an idea check on it</button></p></div>`}
           ${show('ideas') && res.ideas.length ? `<section class="section"><h2 style="margin-bottom:6px">${labelCount('Ideas', res.ideas.length)}</h2>${res.ideas.map(i => `<div class="row" data-href="#/ideas/${i.id}"><span class="rk">${ideaRank(i.id)}</span><div class="main"><div class="t">${hl(i.title, q)}</div><div class="d">${hl(i.pitch, q)}</div></div><span class="meta">${STATUSES.find(s => s.id === ideaStatus(i)).label}</span></div>`).join('')}</section>` : ''}
           ${show('repos') && res.repos.length ? `<section class="section"><h2 style="margin-bottom:6px">${labelCount('Repos', res.repos.length)}</h2>${res.repos.slice(0, type === 'repos' ? 200 : 25).map(x => `<div class="row" data-href="${repoHref(x.full_name)}"><div class="main"><div class="t" data-peek="${attr(x.full_name)}">${hl(x.full_name, q)}</div><div class="d">${hl(x.description, q)}</div></div><span class="meta">${mainSlug(x) ? 'In your library' : 'Finds ' + fday(x.findDays[0])}</span>${markOf(x.full_name) ? `<span class="mark-word">${MARK[markOf(x.full_name)].label}</span>` : ''}</div>`).join('')}

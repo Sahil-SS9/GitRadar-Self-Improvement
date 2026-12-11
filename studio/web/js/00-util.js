@@ -1,5 +1,5 @@
 /* Utilities: escaping, formatting, icons, DOM helpers. Plain DOM, no framework: a Hermes Desktop disk plugin
-   must build interactive panels as real DOM inside a host container (see NOTES.md), so the prototype does too. */
+   can host the page in a frame, so the page needs nothing from the host. */
 const D = window.GR_DATA, ICONS = window.GR_ICONS;
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -33,7 +33,7 @@ const EMPTY = 'Nothing yet.';
 /* Reasons and descriptions shown to the owner never carry private or internal names. A sentence that names one is
    dropped; when nothing is left the reason counts as internal and views fall back to the interest matches. */
 const PRIVATE_RE = (window.GR_DATA && (window.GR_DATA.hideWords || []).length)
-  ? new RegExp('\\b(' + window.GR_DATA.hideWords.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')(?![\\w])')
+  ? new RegExp('\\b(' + window.GR_DATA.hideWords.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')(?![\\w])', 'i')
   : /(?!)/;
 function publicText(s) {
   if (!s) return s;

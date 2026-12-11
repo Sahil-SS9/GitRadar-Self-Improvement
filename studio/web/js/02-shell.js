@@ -80,15 +80,14 @@ function render() {
   const active = document.activeElement; const activeId = active && active.id; const selStart = active && active.selectionStart;
   renderSide(); renderTop();
   const v = VIEWS[ROUTE.place];
-  const st = ROUTE.q.get('state');
   let html;
-  try { html = st && !LIVE ? stateView(st) : v.render(ROUTE); } catch (e) { console.warn(e); html = errorView(e); }
+  try { html = v.render(ROUTE); } catch (e) { console.warn(e); html = errorView(e); }
   content.innerHTML = html;
   const placeKey = location.hash.split('?')[0];
   if (placeKey === lastPlaceKey) { content.scrollTop = contentTop; $$('[data-scroll]').forEach(el => { if (keep[el.dataset.scroll] != null) el.scrollTop = keep[el.dataset.scroll]; }); }
   else { content.scrollTop = 0; }
   lastPlaceKey = placeKey;
-  if (v.after && !st) v.after(ROUTE);
+  if (v.after) v.after(ROUTE);
   hideTip(); clampAll(content);
   if (activeId && document.getElementById(activeId) && activeId !== 'gsearch') {
     const el = document.getElementById(activeId); el.focus();

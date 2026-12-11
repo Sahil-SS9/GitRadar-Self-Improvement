@@ -68,7 +68,7 @@ function peekHtml(name) {
   return `<h3>${esc(r.full_name)}</h3><div class="d">${esc(r.description || 'No description.')}</div>
     <dl class="facts small"><dt>Stars</dt><dd>${n(r.stars)}</dd><dt>Language</dt><dd>${esc(r.language || 'unknown')}</dd>
     <dt>Kind</dt><dd>${esc(classWord(r.classification))}</dd><dt>Your mark</dt><dd>${m ? esc(MARK[m].label) : 'Not marked'}</dd>
-    <dt>In your library</dt><dd>${mainSlug(r) ? 'Yes' : libQueued(r.full_name) ? 'Queued' : 'No'}</dd></dl>
+    <dt>In your library</dt><dd>${mainSlug(r) ? 'Yes' : 'Not yet'}</dd></dl>
     <p class="small ink2" style="margin:8px 0 0">Why it was picked: ${esc(pickedBecause(r))}</p>`;
 }
 function showPeek(anchor, name) {
@@ -277,11 +277,17 @@ SUB['idea-new'] = () => ACT['idea-create']();
 ACT['idea-create'] = () => {
   const title = $('#ni-title').value.trim(); if (!title) { $('#ni-title').focus(); toast('Give the idea a name first', null); return; }
   const pitch = $('#ni-pitch').value.trim(), problem = $('#ni-problem').value.trim();
-  const id = 'idea-' + uid();
   closeModal(true);
-  const rec = {id, title, short: title, pitch: pitch || 'No description yet.', problem: problem || null, concept: pitch || null, evidence: [], milestones: [], status: 'exploring', created: new Date().toISOString(), mine: true};
-  doAction(`Created idea ${title}`, () => { S.newIdeas.push(rec); S.ideaOrder.push(id); logEvent('Created the idea', id); }, () => { S.newIdeas = S.newIdeas.filter(x => x.id !== id); S.ideaOrder = S.ideaOrder.filter(x => x !== id); });
-  go('#/ideas/' + id + '/brief');
+  /* A new idea is a new brief file in your ideas folder; undo moves it aside, never deletes it. */
+  api('POST', '/api/idea', {title, pitch, problem}).then(rec => {
+    D.ideas.push(rec); S.ideaOrder.push(rec.id); logEvent('Created the idea', rec.id); save();
+    UNDO.push({label: `Created idea ${title}`, revert: () => api('POST', '/api/idea/remove', {id: rec.id}).then(() => {
+      D.ideas = D.ideas.filter(x => x.id !== rec.id); S.ideaOrder = S.ideaOrder.filter(x => x !== rec.id); save(); render();
+      if (ROUTE.place === 'ideas' && ROUTE.parts[0] === rec.id) go('#/ideas');
+    }).catch(e => toast('Could not take it back: ' + e.message, null))});
+    toast(`Created idea ${title}. Its brief is ${rec.file}.`, () => undoLast());
+    go('#/ideas/' + rec.id + '/brief');
+  }).catch(e => toast('The idea was not created: ' + e.message, null));
 };
 ACT['new-idea'] = () => openNewIdea();
 

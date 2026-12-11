@@ -160,7 +160,6 @@ dl.facts dd{margin:0;font-variant-numeric:tabular-nums}
 .note.bad{background:var(--bad-soft);border-color:transparent;color:var(--ink)}
 .note.bad > svg{color:var(--bad)}
 .note .grow{flex:1}
-.sample-tag{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:4px;border:1px solid var(--line-2);color:var(--ink-2);font-size:12px;font-weight:500}
 .st-ok{color:var(--good)} .st-warn{color:var(--warn)} .st-bad{color:var(--bad)}
 .status-word{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .status-word svg{width:14px;height:14px}

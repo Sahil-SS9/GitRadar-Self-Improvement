@@ -121,7 +121,7 @@ function evidenceBanner(i) {
   if (c.check) parts.push(`${c.check} from an idea check`);
   if (c.you) parts.push(`${c.you} you added`);
   const from = parts.length ? parts.length === 1 ? parts[0] : parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : 'nothing yet';
-  return `<div class="note" style="margin-bottom:20px">${icon('info')}<div class="grow">${ideaChecked(i) ? 'An idea check was replayed on this idea in this session; the recorded results live on the bookmark manager idea. ' : `No idea check ${tip('idea check')} has been run on this idea yet; use Run idea check above. `}The ${plural(ideaEvidence(i).length, 'item')} below: ${esc(from)}.</div></div>`;
+  return `<div class="note" style="margin-bottom:20px">${icon('info')}<div class="grow">${ideaChecked(i) ? 'An idea check has been run on this idea; run it again to refresh what it found. ' : `No idea check ${tip('idea check')} has been run on this idea yet; use Run idea check above. `}The ${plural(ideaEvidence(i).length, 'item')} below: ${esc(from)}.</div></div>`;
 }
 /* One shape for every evidence row: name (a link if it is a repo), one line, source, stars if a repo.
    A sentence the brief uses for several items is shown once; later items point back to the first. */
@@ -151,10 +151,12 @@ ACT['ev-remove'] = el => { const st = ideaState(el.dataset.idea); const before =
 function ideaMap(i) {
   const ev = ideaEvidence(i); const W = 760, H = 480, cx = W / 2, cy = H / 2, G = 6;
   const quad = {exists: [-1, -1], build: [1, -1], asking: [1, 1], notes: [-1, 1]};
-  const nodes = []; const MAXROWS = 8;
+  const nodes = []; const more = []; const MAXROWS = 8;
   RELS.forEach(rel => {
-    const items = ev.filter(e => e.rel === rel.id); const [sx, sy] = quad[rel.id]; const k = items.length;
-    const cols = Math.max(1, Math.ceil(k / MAXROWS)); const rows = Math.min(k, MAXROWS); const labelled = cols === 1;
+    /* At most eight named dots per group; the rest are counted, and the list beside the map holds every one. */
+    const all = ev.filter(e => e.rel === rel.id); const items = all.slice(0, MAXROWS); const [sx, sy] = quad[rel.id]; const k = items.length;
+    const cols = 1; const rows = k; const labelled = true;
+    if (all.length > MAXROWS) more.push({rel: rel.id, n: all.length - MAXROWS, sx, sy});
     const yNear = cy + sy * 46, yFar = sy < 0 ? 60 : H - 50;
     items.forEach((e, j) => {
       const col = Math.floor(j / MAXROWS), row = j % MAXROWS;
@@ -172,6 +174,7 @@ function ideaMap(i) {
     <svg class="map-svg chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Map of the evidence around ${attr(i.title)}">
       ${RELS.map(rel => panel(...quad[rel.id])).join('')}
       ${RELS.map(rel => { const [sx, sy] = quad[rel.id]; const c = ev.filter(e => e.rel === rel.id).length; return `<text class="qlabel" x="${sx < 0 ? 16 : W - 16}" y="${sy < 0 ? 28 : H - 14}" text-anchor="${sx < 0 ? 'start' : 'end'}">${esc(rel.label)} \u00b7 ${c}</text>${c ? '' : `<text class="qempty" x="${cx + sx * cx / 2}" y="${cy + sy * cy / 2 + 4}" text-anchor="middle">${EMPTY}</text>`}`; }).join('')}
+      ${more.map(m => `<text class="qempty" x="${m.sx < 0 ? 16 : W - 16}" y="${m.sy < 0 ? 46 : H - 32}" text-anchor="${m.sx < 0 ? 'start' : 'end'}">and ${m.n} more in the list</text>`).join('')}
       ${nodes.map(nd => `<line class="ray" x1="${cx}" y1="${cy}" x2="${nd.x.toFixed(1)}" y2="${nd.y.toFixed(1)}"/>`).join('')}
       <rect class="centre" x="${cx - pw / 2}" y="${cy - ph / 2}" width="${pw}" height="${ph}" rx="${Math.min(22, ph / 2)}"/>
       ${lines.map((l, k) => `<text class="centre-t" x="${cx}" y="${(cy - (lines.length - 1) * 9 + k * 18 + 5).toFixed(1)}" text-anchor="middle">${esc(l)}</text>`).join('')}
@@ -211,7 +214,13 @@ ACT['send-build'] = el => {
   const i = idea(el.dataset.id); const open = ideaTasks(i).filter(t => !t.done);
   confirmDialog({title: 'Send to build', ok: 'File the build task', body: `<p class="ink2" style="margin-top:0">Your agent will file this task on your Kanban board. Check it first.</p>
     <div class="note" style="display:block"><strong>Build: ${esc(i.title)}</strong><p style="margin:6px 0">${inlineMd(i.mvp || i.pitch || '')}</p><div class="small">Steps: ${open.length ? open.map(t => esc(t.text)).join('; ') : 'none open'}</div></div>`,
-    onOk: () => { logEvent('Sent to build (preview: nothing was filed)', i.id); save(); toast('Preview: nothing was sent. In the plugin your agent files this on the Kanban board.', null); render(); }});
+    onOk: () => {
+      toast('Asking your agent to file the build task' + ELL, null);
+      api('POST', '/api/build', {ideaId: i.id, steps: open.map(t => t.text)}).then(res => {
+        logEvent('Sent to build: Kanban task ' + res.task, i.id); save(); render();
+        toast('Filed on your Kanban board as ' + res.task + '.', null);
+      }).catch(e => toast('The build task was not filed: ' + e.message, null));
+    }});
 };
 function ideaHistory(i) {
   const ev = S.log.filter(x => x.ideaId === i.id).map(x => ({when: fdate(x.at.slice(0, 10)) + ', ' + new Date(x.at).toTimeString().slice(0, 5), text: x.text}));
