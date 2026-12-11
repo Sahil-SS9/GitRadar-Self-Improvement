@@ -643,7 +643,7 @@ class Studio:
             if isinstance(rows, list):
                 idea["evidence"] = rows
                 idea["checked"] = any(r.get("origin") == "check" for r in rows if isinstance(r, dict))
-        return {"today": today, "finds": finds, "runs": runs,
+        return {"today": today, "now": date.today().isoformat(), "finds": finds, "runs": runs,
                 "refreshes": library_refreshes(self.library_dir, start.isoformat()) if self.library_dir else [],
                 "library": library["pages"], "libraryTotal": library["total"],
                 "duplicates": library["duplicates"], "ideas": ideas, "check": check,

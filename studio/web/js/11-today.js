@@ -49,7 +49,7 @@ VIEWS.today = {
       <div class="list-col">
         <div class="list-head">
           <div class="actions" style="margin-bottom:4px"><h1 style="flex:1">${day === D.today ? "Today's finds" : 'Finds for ' + fdate(day)}</h1>
-            <select class="input" data-change="today-day" aria-label="Which day">${Object.keys(D.finds).sort().reverse().map(d => `<option value="${d}" ${d === day ? 'selected' : ''}>${d === D.today ? 'Today, ' + fday(d) : weekday(d).slice(0, 3) + ' ' + fday(d)}</option>`).join('')}</select></div>
+            <select class="input" data-change="today-day" aria-label="Which day">${Object.keys(D.finds).sort().reverse().map(d => `<option value="${d}" ${d === day ? 'selected' : ''}>${d === D.today ? (D.now && D.now !== D.today ? 'Latest run, ' : 'Today, ') + fday(d) : weekday(d).slice(0, 3) + ' ' + fday(d)}</option>`).join('')}</select></div>
           <p class="help-line">Repos GitRadar picked for you${day === D.today ? ' this morning' : ''}. Give each one a mark ${tip('marks')} so it learns what you like.</p>
           <p class="muted small" style="margin:0 0 10px">${all.length} picked from ${n(run.listed)} repos listed at ${esc(run.finished || run.time || 'an unknown time')}. ${marked} of ${all.length} marked.</p>
           <div class="actions">

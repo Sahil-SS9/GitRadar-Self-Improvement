@@ -8,6 +8,7 @@ proved with a stand-in command, so no test reaches GitHub or a model.
 
 import io
 import json
+from datetime import date
 import os
 import shutil
 import stat
@@ -117,6 +118,7 @@ class DataTests(StudioCase):
     def test_todays_finds_are_the_runs_best_forty_from_the_radars_own_file(self):
         data = self.studio.data()
         self.assertEqual(data["today"], "2026-12-10")
+        self.assertEqual(data["now"], date.today().isoformat())  # the run's day and the real day can differ
         finds = data["finds"]["2026-12-10"]
         self.assertEqual(len(finds), 40)
         self.assertEqual(finds[0]["full_name"], "owner/repo1")

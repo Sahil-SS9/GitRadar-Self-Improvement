@@ -31,21 +31,21 @@ VIEWS.home = {
   render() {
     const finds = D.finds[D.today]; const unmarked = finds.filter(f => !markOf(f.full_name));
     const run = D.runs[D.runs.length - 1]; const ref = D.refreshes[D.refreshes.length - 1];
-    const attention = ideasOrdered().filter(i => needsAttention(i).length && ideaStatus(i) !== 'dropped').slice(0, 4);
+    const needing = ideasOrdered().filter(i => needsAttention(i).length && ideaStatus(i) !== 'dropped'); const attention = needing.slice(0, 4);
     const first = unmarked[0];
     const cta = first ? {href: '#/today?sel=' + encodeURIComponent(first.full_name), label: 'Mark the first find', why: `${unmarked.length} of today's ${finds.length} finds are not marked yet. First up: ${first.full_name}.`}
       : attention[0] ? {href: '#/ideas/' + attention[0].id, label: 'Open ' + attention[0].title, why: `Every find is marked. ${attention[0].title} needs you next: ${ideaNext(attention[0]).toLowerCase()}.`}
       : {href: '#/ideas', label: 'Open your ideas', why: 'Every find is marked and every idea has had a check.'};
     const s = D.score; const missed = D.check ? D.check.lanes.filter(l => l.state !== 'ok' && l.state !== 'off') : [];
     return `<div class="page">
-      <div class="page-head"><div class="titles"><h1>${weekday(D.today)} ${fdate(D.today, true)}</h1><p class="sub">${esc(cta.why)}</p></div>
+      <div class="page-head"><div class="titles"><h1>${weekday(D.now || D.today)} ${fdate(D.now || D.today, true)}</h1><p class="sub">${D.now && D.now !== D.today ? `This morning's run has not finished yet, so these are the finds from ${weekday(D.today)}'s run. ` : ''}${esc(cta.why)}</p></div>
         <a class="btn primary" href="${cta.href}">${icon(first ? 'finds' : 'ideas')}${esc(cta.label)}</a></div>
       <div class="home-grid">
         <div>
           <section class="section"><div class="section-head"><h2>${labelCount('Not marked yet', unmarked.length)}</h2>${tip('marks')}<span class="grow"></span><a class="btn ghost sm" href="#/today">See all ${finds.length} finds</a></div>
             ${unmarked.length ? `<div class="rows">${unmarked.slice(0, 5).map(f => findRow(f)).join('')}</div>`
               : `<p class="muted">${EMPTY} All ${finds.length} of today's finds are marked. The next run is tomorrow at ${esc(S.settings.runAt)}.</p>`}</section>
-          <section class="section"><div class="section-head"><h2>${labelCount('Ideas needing attention', attention.length)}</h2><span class="grow"></span><a class="btn ghost sm" href="#/ideas">All ideas</a></div>
+          <section class="section"><div class="section-head"><h2>${labelCount('Ideas needing attention', needing.length)}</h2><span class="grow"></span><a class="btn ghost sm" href="#/ideas">All ideas</a></div>
             ${attention.length ? `<div class="rows">${attention.map(ideaAttentionRow).join('')}</div>`
               : `<p class="muted">${EMPTY} Every idea has had a check and has a step done.</p>`}</section>
         </div>
