@@ -127,11 +127,11 @@ class RetrievalTests(RetrievalCase):
         self.assertTrue(any(name.startswith("acme/live-") for name in shown), shown[:25])
         self.assertGreaterEqual(len(shown), 20, shown)
 
-    def test_the_phrase_prompt_asks_for_what_it_does_who_for_and_other_words(self):
+    def test_the_phrase_prompt_asks_for_author_words_and_behaviour(self):
         system = self.module.PHRASES_SYSTEM.lower()
-        self.assertIn("what it does", system)
-        self.assertIn("who it is for", system)
-        self.assertIn("other words", system)
+        self.assertIn("name, description or topics", system)
+        self.assertIn("describing the behaviour", system)
+        self.assertIn("no brand names", system)
 
     def test_the_live_search_cap_covers_more_angles_than_before(self):
         self.assertGreaterEqual(self.module.LIVE_SEARCH_CAP, 8)

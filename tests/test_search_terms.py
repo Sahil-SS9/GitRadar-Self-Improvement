@@ -35,16 +35,16 @@ class TermTests(unittest.TestCase):
 
     def test_the_reply_is_split_into_keywords_and_phrases_with_the_caps(self):
         terms = self.module.clean_terms(json.dumps(REPLY))
-        self.assertEqual(len(terms["keywords"]), 10)
+        self.assertEqual(len(terms["keywords"]), 8)
         self.assertEqual(terms["phrases"], ["search local notes", "index markdown folder",
                                             "command line notes"])
 
-    def test_a_keyword_is_one_to_three_words_and_a_phrase_two_to_four(self):
+    def test_a_keyword_is_one_to_three_words_and_a_phrase_two_to_five(self):
         terms = self.module.clean_terms(json.dumps({
             "keywords": ["notes", "one two three", "one two three four"],
-            "phrases": ["one", "one two", "one two three four five"]}))
+            "phrases": ["one", "one two", "one two three four five", "one two three four five six"]}))
         self.assertEqual(terms["keywords"], ["notes", "one two three"])
-        self.assertEqual(terms["phrases"], ["one two"])
+        self.assertEqual(terms["phrases"], ["one two", "one two three four five"])
 
     def test_a_term_appears_once_across_both_lists(self):
         terms = self.module.clean_terms(json.dumps({

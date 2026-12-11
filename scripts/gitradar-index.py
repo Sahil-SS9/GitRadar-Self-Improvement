@@ -1473,7 +1473,7 @@ def print_search_results(rows):
 BUSY_WINDOWS = ((4 * 60 + 25, 5 * 60 + 45), (6 * 60 + 10, 6 * 60 + 45), (9 * 60 + 35, 9 * 60 + 50))
 LIVE_SEARCH_CAP = 8          # the word-pair fallback's own cap
 LIVE_ROWS_PER_SEARCH = 100
-MAX_QUERIES = 16            # ten keywords and six phrases, deduped, from one model call
+MAX_QUERIES = 12            # eight keywords and four phrases, deduped, from one model call
 # Every lane's rows go into one pool, and the pool has a ceiling the meaning pass
 # can still rank inside the answer's clock.
 RANK_POOL = 300
@@ -2748,7 +2748,7 @@ def main(argv):
             keywords, phrases = terms.get("keywords") or [], terms.get("phrases") or []
             # Alternate the two kinds: the broad keywords and the narrow phrases
             # each get their turn before the clock closes, instead of the phrases
-            # queueing behind ten keywords that may never finish.
+            # queueing behind eight keywords that may never finish.
             queries = [term for pair in itertools.zip_longest(keywords, phrases) for term in pair
                        if term][:MAX_QUERIES] or None
             if queries:

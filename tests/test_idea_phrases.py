@@ -89,7 +89,7 @@ class PhrasesCase(unittest.TestCase):
         self.assertEqual(self.chat_calls[0]["temperature"], 0)
         self.assertIn("keywords", self.chat_calls[0]["messages"][0]["content"])
 
-    def test_more_terms_than_the_caps_keep_the_first_ten_and_six(self):
+    def test_more_terms_than_the_caps_keep_the_first_eight_and_four(self):
         self.chat_reply = json.dumps({
             "keywords": [f"{word} alpha" for word in
                          ("one", "two", "three", "four", "five", "six", "seven", "eight",
@@ -98,12 +98,12 @@ class PhrasesCase(unittest.TestCase):
                         ("one", "two", "three", "four", "five", "six", "seven", "eight")]})
         answer, github = self.run_main()
         lane = [one for one in answer["lanes"] if one["lane"] == "phrases"][0]
-        self.assertIn("10 keywords and 6 phrases", lane["detail"])
-        # A cap, not a window: sixteen terms go out at once, so all of them are asked.
-        self.assertEqual(len(github.queries()), 16)
+        self.assertIn("8 keywords and 4 phrases", lane["detail"])
+        # A cap, not a window: twelve terms go out at once, so all of them are asked.
+        self.assertEqual(len(github.queries()), 12)
         keywords = [f"{word} alpha" for word in
-                    ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")]
-        phrases = [f"{word} beta" for word in ("one", "two", "three", "four", "five", "six")]
+                    ("one", "two", "three", "four", "five", "six", "seven", "eight")]
+        phrases = [f"{word} beta" for word in ("one", "two", "three", "four")]
         self.assertEqual(sorted(github.queries()),
                          sorted(keywords + phrases))
         self.assertEqual(sorted(answer["live"]["phrases"]),

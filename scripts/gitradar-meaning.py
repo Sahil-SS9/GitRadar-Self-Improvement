@@ -89,16 +89,18 @@ class Embedder:
 
 
 class Phrases:
-    """GitHub search terms from the local chat model: wide keywords and angled phrases."""
+    """GitHub search terms from the local chat model: author keywords and behaviour phrases."""
 
-    SYSTEM = ("You turn a product idea into GitHub search terms. GitHub matches every word of a "
-              "query and does not stem, so short terms win. Answer with one JSON object and nothing "
-              "else: {\"keywords\": [...], \"phrases\": [...]}. keywords: at most ten, each 1 to 3 "
-              "lowercase words - the concrete nouns, formats, protocols and short forms a repository "
-              "author puts in a name or one-line description, plus \"x to y\" or \"x converter\" "
-              "forms where they fit; no brand names and no filler words such as tool, app or simple. "
-              "phrases: at most six, each 2 to 4 lowercase words, covering what "
-              "it does, who it is for, and other words for the same thing. No marketing.")
+    # The query writer, in the shape measured before it was built: written for someone who knows no
+    # project names, eight short author keywords and four behaviour phrases, no brands and no filler.
+    SYSTEM = ("You write GitHub search queries for a user who has a product idea but does not know any "
+              "project names. GitHub matches every word of a query and does not stem, so short terms "
+              "win. Answer with one JSON object and nothing else: {\"keywords\": [...], \"phrases\": "
+              "[...]}. keywords: 8 queries of 1 to 3 lowercase words, the words a repository author "
+              "would actually put in a name, description or topics field: concrete nouns, file "
+              "formats, protocols, abbreviations, domain words. No brand names. No filler words such "
+              "as tool, app or simple. phrases: 4 queries of 3 to 5 lowercase words describing the "
+              "behaviour, as an author would write it. No marketing.")
 
     def __init__(self, endpoint, model="", timeout=CHAT_TIMEOUT, opener=None):
         self.endpoint = endpoint
@@ -141,8 +143,8 @@ class Phrases:
         return terms
 
 
-PHRASE_CAP = 6
-KEYWORD_CAP = 10
+PHRASE_CAP = 4
+KEYWORD_CAP = 8
 MAX_ANSWER_TOKENS = 300
 EMPTY_TERMS = {"keywords": (), "phrases": ()}
 
@@ -194,7 +196,7 @@ def clean_terms(text):
             document = {"phrases": text.replace("\\n", ",").split(",")}
     taken = set()
     return {"keywords": _terms(document.get("keywords"), 1, 3, KEYWORD_CAP, taken),
-            "phrases": _terms(document.get("phrases"), 2, 4, PHRASE_CAP, taken)}
+            "phrases": _terms(document.get("phrases"), 2, 5, PHRASE_CAP, taken)}
 
 
 def pack_vector(vector):
