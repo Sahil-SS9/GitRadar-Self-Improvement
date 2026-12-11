@@ -147,6 +147,15 @@ class BudgetCase(unittest.TestCase):
         self.assertTrue(all(given is not None for given in seen), seen)
         self.assertLessEqual(max(seen), 30.0)
 
+    def test_the_whole_answer_including_the_phrase_model_stays_inside_the_budget(self):
+        """The deadlines count from when the command started, not from after the phrase model:
+        a 20-second model call must leave the searches and checks less time, not push the answer
+        past its minute (a sealed-exam answer took 63 s this way)."""
+        code, answer, searches, lookups = self.run_main(chat_seconds=20.0, search_seconds=8.0,
+                                                        lookup_seconds=5.0, rows=30)
+        self.assertEqual(code, 0)
+        self.assertLessEqual(answer["budget"]["phases"]["total"], 56, answer["budget"])
+
     def test_rows_that_run_out_of_time_are_not_checked_rather_than_invented(self):
         code, answer, searches, lookups = self.run_main(search_seconds=8.0, lookup_seconds=5.0,
                                                         rows=30)

@@ -271,6 +271,12 @@ SETTING_SPECS = {
     # at use. Without it the searches still run, anonymously and slower.
     "github.search_token_env": Setting(_is_text, "GITRADAR_GITHUB_TOKEN",
                                        "an environment variable name"),
+    # Scoped searches: the first terms asked again for small, recently pushed repos only. On a
+    # plain best-match search a two-star repo that is exactly the idea sits under a hundred
+    # popular ones that share its words; this brings that population to the surface.
+    "github.scoped_searches": Setting(_is_count, 0, "a whole number, 0 or more"),
+    "github.scoped_max_stars": Setting(_is_count, 200, "a whole number, 0 or more"),
+    "github.scoped_months": Setting(_is_count, 18, "a whole number, 0 or more"),
     "phrases.enabled": Setting(_is_flag, False, "true or false"),
     "phrases.endpoint": Setting(_is_text, "http://127.0.0.1:8091/v1/chat/completions", "an http(s) address"),
     "phrases.model": Setting(_is_text, "auto", "a model name"),
@@ -285,6 +291,25 @@ SETTING_SPECS = {
     "web.timeout": Setting(_is_count, 8, "a whole number, 0 or more"),
     "web.max_searches": Setting(_is_count, 5, "a whole number, 0 or more"),
     "web.limit": Setting(_is_count, 10, "a whole number, 0 or more"),
+    # The registries lane: Hacker News, crates.io and npm, asked with the same terms
+    # as the GitHub searches. Off by default; no credential is sent to any of them.
+    "registries.enabled": Setting(_is_flag, False, "true or false"),
+    "registries.sources": Setting(_is_text, "hackernews, crates",
+                                  "a comma-separated list of hackernews, crates, npm"),
+    "registries.max_searches": Setting(_is_count, 16, "a whole number, 0 or more"),
+    "registries.timeout": Setting(_is_count, 6, "a whole number, 0 or more"),
+    "registries.limit": Setting(_is_count, 30, "a whole number, 0 or more"),
+    "registries.workers": Setting(_is_count, 4, "a whole number, 0 or more"),
+    # The judge: a decision model reorders the top rows by "does this already build the idea?".
+    # Off by default. When on, the idea's text leaves the machine for the judge's host.
+    "judge.enabled": Setting(_is_flag, False, "true or false"),
+    "judge.url": Setting(_is_text, "https://ollama.com/v1/systemone", "an http(s) address"),
+    "judge.model": Setting(_is_text, "clef:27b", "a model name"),
+    "judge.token_env": Setting(_is_text, "GITRADAR_JUDGE_TOKEN", "an environment variable name"),
+    "judge.top": Setting(_is_count, 80, "a whole number, 0 or more"),
+    "judge.workers": Setting(_is_count, 8, "a whole number, 0 or more"),
+    "judge.batch": Setting(_is_count, 5, "a whole number, 0 or more"),
+    "judge.timeout": Setting(_is_count, 10, "a whole number, 0 or more"),
     # GitRadar Studio, the local page for working through finds, ideas and the library.
     "studio.ideas_dir": Setting(_is_text, None, "a folder path", True),
     "studio.state_path": Setting(_is_text, None, "a file path", True),

@@ -96,7 +96,8 @@ class Phrases:
               "else: {\"keywords\": [...], \"phrases\": [...]}. keywords: at most ten, each 1 to 3 "
               "lowercase words - the concrete nouns, formats, protocols and short forms a repository "
               "author puts in a name or one-line description, plus \"x to y\" or \"x converter\" "
-              "forms where they fit. phrases: at most six, each 2 to 4 lowercase words, covering what "
+              "forms where they fit; no brand names and no filler words such as tool, app or simple. "
+              "phrases: at most six, each 2 to 4 lowercase words, covering what "
               "it does, who it is for, and other words for the same thing. No marketing.")
 
     def __init__(self, endpoint, model="", timeout=CHAT_TIMEOUT, opener=None):

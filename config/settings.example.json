@@ -146,9 +146,30 @@
     "max_searches": 5,
     "limit": 10
   },
+  "registries": {
+    "enabled": false,
+    "sources": "hackernews, crates",
+    "max_searches": 16,
+    "timeout": 6,
+    "limit": 30,
+    "workers": 4
+  },
+  "judge": {
+    "enabled": false,
+    "url": "https://ollama.com/v1/systemone",
+    "model": "clef:27b",
+    "token_env": "GITRADAR_JUDGE_TOKEN",
+    "top": 80,
+    "workers": 8,
+    "batch": 5,
+    "timeout": 10
+  },
   "github": {
     "search_workers": 8,
-    "search_token_env": "GITRADAR_GITHUB_TOKEN"
+    "search_token_env": "GITRADAR_GITHUB_TOKEN",
+    "scoped_searches": 0,
+    "scoped_max_stars": 200,
+    "scoped_months": 18
   },
   "ranking": {
     "pool": 300

@@ -60,6 +60,8 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _RADAR_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-discover.py")
 _MEANING_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-meaning.py")
 _WEB_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-web.py")
+_REGISTRIES_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-registries.py")
+_JUDGE_SCRIPT = os.path.join(_SCRIPT_DIR, "gitradar-judge.py")
 
 
 def _load_meaning():
@@ -97,6 +99,30 @@ def _load_web():
 
 
 WEB = _load_web()
+
+
+def _load_registries():
+    spec = importlib.util.spec_from_file_location("gitradar_registries", _REGISTRIES_SCRIPT)
+    if spec is None or spec.loader is None:
+        raise IndexToolError(f"cannot load the registries module at {_REGISTRIES_SCRIPT}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+REGISTRIES = _load_registries()
+
+
+def _load_judge():
+    spec = importlib.util.spec_from_file_location("gitradar_judge", _JUDGE_SCRIPT)
+    if spec is None or spec.loader is None:
+        raise IndexToolError(f"cannot load the judge module at {_JUDGE_SCRIPT}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+JUDGE = _load_judge()
 WebSearch = WEB.WebSearch
 repo_from_url = WEB.repo_from_url
 web_token = WEB.token_from
@@ -980,6 +1006,38 @@ def open_web(settings, environ=None):
                      timeout=settings["web.timeout"], limit=settings["web.limit"])
 
 
+def open_registries(settings):
+    """The registries lane from the settings, or None when it is off.
+
+    An unknown service name is a settings mistake, refused here rather than
+    quietly skipped, so a typo cannot read as a service that found nothing.
+    """
+    if not settings["registries.enabled"]:
+        return None
+    try:
+        sources = REGISTRIES.parse_sources(settings["registries.sources"])
+    except ValueError as error:
+        raise IndexToolError(f"registries.sources: {error}") from error
+    if not sources:
+        return None
+    return REGISTRIES.Registries(sources, timeout=settings["registries.timeout"],
+                                 limit=settings["registries.limit"])
+
+
+def open_judge(settings, environ=None):
+    """The judge from the settings, or None when it is off.
+
+    The settings name the environment variable that holds the token; it is read here, at use, and
+    never written anywhere. Without one the judge is still returned, and reads unavailable.
+    """
+    if not settings["judge.enabled"]:
+        return None
+    token = (environ or os.environ).get(settings["judge.token_env"] or "", "") or ""
+    return JUDGE.Judge(settings["judge.url"], settings["judge.model"], token=token,
+                       timeout=settings["judge.timeout"], workers=settings["judge.workers"],
+                       batch=settings["judge.batch"], opener=JUDGE._default_opener())
+
+
 def open_phrases(settings):
     """The phrase maker from the settings, or None when it is off."""
     if not settings["phrases.enabled"]:
@@ -1431,6 +1489,20 @@ STOPWORDS = frozenset(
     "where which who why will with your you".split())
 
 
+def scoped_terms(queries, count, max_stars, months, now):
+    """The first ``count`` terms again, each limited to small repos pushed within ``months``.
+
+    GitHub ranks a plain best-match search so that a two-star repo that is exactly the idea
+    sits below a hundred popular repos sharing its words; the same words with
+    ``stars:0..N pushed:>DATE`` bring that population to the top. The date is a window back
+    from today, never a fixed day, so the search does not age.
+    """
+    if count <= 0 or not queries:
+        return []
+    since = (now - timedelta(days=round(30.44 * max(1, months)))).strftime("%Y-%m-%d")
+    return [f"{term} stars:0..{max(0, max_stars)} pushed:>{since}" for term in list(queries)[:count]]
+
+
 def deterministic_phrases(idea, cap=LIVE_SEARCH_CAP):
     """Short phrases from the idea's own words, when no model will make them.
 
@@ -1787,7 +1859,7 @@ def lane_state(state, rows):
 
 def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
              meaning=None, phrases=None, phrase_method="sentence", budget=None, ranking=None,
-             phrases_lane=None, meaning_keys=None, web=None):
+             phrases_lane=None, meaning_keys=None, web=None, registries=None, judge=None):
     """The four parts, every row linked to its source."""
     meaning = dict(meaning or {"state": "off", "detail": ""})
     if meaning_keys is not None and meaning["state"] == "ok":
@@ -1853,6 +1925,15 @@ def assemble(idea, repos, notes, labels, searched, live_state, live_detail="",
             {"lane": "web", "state": lane_state((web or {}).get("state", "off"), (web or {}).get("rows", 0)),
              "detail": (web or {}).get("detail") or "",
              "searches": (web or {}).get("searches", 0), "rows": (web or {}).get("rows", 0)},
+            {"lane": "registries",
+             "state": lane_state((registries or {}).get("state", "off"), (registries or {}).get("rows", 0)),
+             "detail": (registries or {}).get("detail") or "",
+             "searches": (registries or {}).get("searches", 0),
+             "rows": (registries or {}).get("rows", 0)},
+            {"lane": "judge",
+             "state": lane_state((judge or {}).get("state", "off"), (judge or {}).get("judged", 0)),
+             "detail": (judge or {}).get("detail") or "",
+             "searches": (judge or {}).get("asked", 0), "rows": (judge or {}).get("judged", 0)},
         ],
         **({"web": dict(web)} if web is not None else {}),
         "parts": {
@@ -1876,6 +1957,10 @@ def _sources_with(row, extra):
     return "; ".join(parts)
 
 
+# Lanes that name themselves on their rows; anything else found live is "live search".
+SIDE_SOURCES = ("web search", *REGISTRIES.LABELS.values())
+
+
 def merge_live(index_rows, live_rows, lookup=None):
     """Index rows plus live rows, one row per repo, keyed the way the index keys.
 
@@ -1892,7 +1977,8 @@ def merge_live(index_rows, live_rows, lookup=None):
     for row in live_rows:
         key = row["full_name"].lower()
         held = seen.get(key) or (lookup(key) if lookup else None)
-        source = "web search" if (row.get("sources") or "").startswith("web search") else "live search"
+        own = (row.get("sources") or "").split("; ")[0]
+        source = own if own in SIDE_SOURCES else "live search"
         if key in seen:
             seen[key]["sources"] = _sources_with(seen[key], source)
             continue
@@ -1912,10 +1998,12 @@ def merge_live(index_rows, live_rows, lookup=None):
 # A row that cannot be checked in time is reported unchecked rather than guessed.
 ANSWER_SECONDS = 55.0
 WEB_SECONDS = 8.0
+REGISTRY_DEADLINE = 40.0   # the registries are asked beside the GitHub searches, not after
 SEARCH_DEADLINE = 44.0
 WEB_DEADLINE = 44.0
 LOOKUP_DEADLINE = 54.0     # the searches finish in about ten seconds; the checks get the rest
 RANK_DEADLINE = 50.0
+JUDGE_DEADLINE = 46.0      # the judge must leave the shown rows' checks their eight seconds
 LOOKUP_SECONDS = 2.0        # a lookup that cannot finish inside the deadline must not start
 
 # The measured ranking: what the idea means decides, what the searches agree on
@@ -1982,7 +2070,10 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                    phrases_lane=None, meaning_keys=None,
                    phrase_method="sentence", limit=None, embedder=None, pool=RANK_POOL,
                    web_searcher=None, web_queries=None, web_max=5,
-                   stopwatch=None, workers=SEARCH_WORKERS):
+                   stopwatch=None, workers=SEARCH_WORKERS,
+                   registry_searcher=None, registry_max=16, registry_workers=4,
+                   registry_sources=(), judge=None, judge_top=80, opened=None,
+                   scoped_searches=0, scoped_max_stars=200, scoped_months=18):
     """Search the index and, when the clock allows, GitHub; label every row.
 
     Durations are wall time (``stopwatch``, monotonic seconds), not dates: the answer
@@ -1991,7 +2082,10 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
     """
     sleeper = sleeper or time.sleep
     stopwatch = stopwatch or time.monotonic
-    opened = stopwatch()
+    # Every deadline counts from when the command started, not from when this function was
+    # reached: the index read and the phrase model come first, and their seconds are part of
+    # the same minute. ``opened`` is that moment on the same stopwatch.
+    opened = stopwatch() if opened is None else opened
 
     def spent():
         return max(0.0, stopwatch() - opened)
@@ -2013,16 +2107,28 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
             # time the command was typed, or a repo pushed during the wait is
             # measured against a clock that stopped.
             now = clock() if clock else now + timedelta(seconds=waited)
+    # The registries are other services, so they are asked at the same time as the
+    # GitHub searches rather than after them: their seconds then cost the answer
+    # nothing it was not already spending. They are joined after the web lane.
+    registry_job, registry_pool, registry_started = None, None, spent()
+    if registry_searcher is not None:
+        registry_pool = ThreadPoolExecutor(max_workers=1)
+        registry_job = registry_pool.submit(
+            run_searches, registry_searcher, queries[:max(0, int(registry_max))],
+            registry_workers, stopwatch, REGISTRY_DEADLINE - registry_started)
     if live_state == "ok":
         # All of the terms at once. Sixteen searches at four seconds each are eight
         # rounds of waiting one after another and two rounds eight at a time, and the
         # minute only holds the second. Each call is given what is left of the search
         # window as its own timeout, so one that never answers cannot hold the answer.
         search_started = spent()
-        planned = queries
+        # The plain terms first, then the first few again scoped to small recent repos;
+        # only GitHub sees the scoped ones - the other lanes cannot read its qualifiers.
+        planned = queries + scoped_terms(queries, scoped_searches, scoped_max_stars,
+                                         scoped_months, now)
         plan = getattr(searcher, "plan", None)
         if callable(plan):
-            planned, _ = plan(queries)
+            planned, _ = plan(planned)
         results, cut_short = run_searches(searcher, planned, workers, stopwatch,
                                           SEARCH_DEADLINE - search_started)
         outcomes = [outcome for _, _, outcome in results]
@@ -2070,6 +2176,30 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
         if web_rows:
             live_lists.append([row["full_name"].lower() for row in web_rows])
         live_rows.extend(web_rows)
+    registries = None
+    if registry_job is not None:
+        try:
+            registry_results, _ = registry_job.result()
+        finally:
+            if registry_pool is not None:
+                registry_pool.shutdown(wait=False)
+        registry_outcomes = [outcome for _, _, outcome in registry_results]
+        registry_rows = []
+        for _, rows, _ in registry_results:
+            # Each service's list votes on its own: three services agreeing on a repo
+            # is three votes, not one list that happens to be long.
+            for label in dict.fromkeys(row["sources"] for row in rows):
+                own = [row for row in rows if row["sources"] == label]
+                live_lists.append([row["full_name"].lower() for row in own])
+            registry_rows.extend(rows)
+        phases["registries"] = round(spent() - registry_started, 1)
+        state, detail = REGISTRIES.summarise(registry_outcomes, list(registry_sources))
+        asked = sum(1 for outcome in registry_outcomes
+                    for own in (outcome.get("sources") or {}).values()
+                    if own.get("state") != "stopped")
+        registries = {"state": state, "detail": detail, "searches": asked,
+                      "rows": len({row["full_name"] for row in registry_rows})}
+        live_rows.extend(registry_rows)
     # Every list votes. Each search's own order is one, and the index's own
     # candidates are another, so a repo three searches agree on beats one that only
     # one of them found. The pool is the union of all of them, three hundred rows at
@@ -2142,6 +2272,22 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                                if row["full_name"].lower() not in set(vote_keys)]
         ranking = {"state": "off", "detail": "", "candidates": len(candidates), "lifted": 0}
     phases["ranking"] = round(spent() - rank_started, 1)
+    judged = None
+    if judge is not None:
+        # The judge reorders only the top of the ranked list, inside what is left of its
+        # window; rows below the top keep their place, and a row it could not answer sits
+        # in the middle rather than being buried or lifted on no evidence.
+        judge_started = spent()
+        head = merged[:max(0, int(judge_top))]
+        left = JUDGE_DEADLINE - spent()
+        if left > 1.0 and head:
+            scores, judged = judge.judge(idea, head, left, stopwatch=stopwatch)
+            if scores:
+                merged = JUDGE.reorder(head, scores) + merged[len(head):]
+        else:
+            judged = {"state": "skipped", "detail": "no time left to judge the top rows",
+                      "judged": 0, "asked": 0}
+        phases["judge"] = round(spent() - judge_started, 1)
     if limit:
         # The answer is -n rows, and only those rows are worth a core call: a
         # check that looks up fifty repos to show ten is both slower than the
@@ -2172,7 +2318,8 @@ def run_idea_check(idea, now, wait, index_rows, note_rows, searcher, labeller, s
                      "live_searches": live_searches}, live_state, live_detail,
                     meaning=meaning, phrases=queries, phrase_method=phrase_method,
                     phrases_lane=phrases_lane, meaning_keys=meaning_keys,
-                    budget=budget, ranking=ranking, web=web)
+                    budget=budget, ranking=ranking, web=web, registries=registries,
+                    judge=judged)
 
 
 def render_json(answer):
@@ -2625,6 +2772,11 @@ def main(argv):
 
         ranker = embedder if settings["meaning.enabled"] else None
         web = open_web(settings)
+        try:
+            registries = open_registries(settings)
+        except IndexToolError as exc:
+            print(f"{SCRIPT_NAME}: {exc}", file=sys.stderr)
+            return 2
         answer = run_idea_check(options["idea"], now, options["wait"], repos, notes, searcher,
                                 _labeller(token),
                                 lookup=lambda key: repo_row(db_path, key),
@@ -2637,8 +2789,18 @@ def main(argv):
                                 web_searcher=(lambda query: web.search(query))
                                 if web is not None else None,
                                 web_queries=queries, web_max=settings["web.max_searches"],
-                                stopwatch=stopwatch,
-                                workers=settings["github.search_workers"])
+                                stopwatch=stopwatch, opened=clock_started,
+                                workers=settings["github.search_workers"],
+                                registry_searcher=(lambda query, timeout=None:
+                                                   registries.search(query, timeout=timeout))
+                                if registries is not None else None,
+                                registry_max=settings["registries.max_searches"],
+                                registry_workers=settings["registries.workers"],
+                                registry_sources=registries.sources if registries else (),
+                                judge=open_judge(settings), judge_top=settings["judge.top"],
+                                scoped_searches=settings["github.scoped_searches"],
+                                scoped_max_stars=settings["github.scoped_max_stars"],
+                                scoped_months=settings["github.scoped_months"])
         learned, learned_lines = learning_hook(radar, options["idea"], answer, now)
         if learned is not None:
             answer["learning"] = learned
