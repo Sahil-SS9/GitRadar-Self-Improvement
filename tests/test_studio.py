@@ -31,17 +31,17 @@ def write(path, text):
         handle.write(text)
 
 
-BRIEF = """# Hermes Lens \u2014 Idea brief
+BRIEF = """# Hermes Prism \u2014 Idea brief
 
 **Product direction:** Contextual visual selection  \n**Status:** Confirmed concept  \n**Prepared:** 2 December 2026
 
 ## 1. Product concept
 
-Lens selects what is on screen. It then offers actions.
+Prism selects what is on screen. It then offers actions.
 
 **Problem:** Information is trapped in apps.
 
-**Positioning:** Unlike Guide, Lens starts from what you select.
+**Positioning:** Unlike Lantern, Prism starts from what you select.
 
 ## 9. Competition and risks
 
@@ -88,8 +88,8 @@ class StudioCase(unittest.TestCase):
         write(os.path.join(self.library, "owner-dup.md"), "---\ntitle: owner/dup\n---\nTwo.\n")
         write(os.path.join(self.root, "wiki", "log.md"),
               "## [2026-12-10] ingest | GitRadar daily, 3 new repos\n- stamp 10/12/2026 04:40\n")
-        write(os.path.join(self.ideas, "07-hermes-lens-idea.md"), BRIEF)
-        write(os.path.join(self.ideas, "05-hermes-guide-idea.md"), BRIEF.replace("Lens", "Guide"))
+        write(os.path.join(self.ideas, "07-hermes-prism-idea.md"), BRIEF)
+        write(os.path.join(self.ideas, "05-hermes-lantern-idea.md"), BRIEF.replace("Prism", "Lantern"))
         self.settings_path = os.path.join(self.root, "settings.json")
         with open(ROOT / "config" / "settings.example.json", encoding="utf-8") as handle:
             settings = json.load(handle)
@@ -140,14 +140,14 @@ class DataTests(StudioCase):
 
     def test_ideas_are_read_from_the_briefs_folder(self):
         ideas = {i["id"]: i for i in self.studio.data()["ideas"]}
-        lens = ideas["lens"]
-        self.assertEqual((lens["title"], lens["short"]), ("Hermes Lens", "Lens"))
-        self.assertEqual(lens["problem"], "Information is trapped in apps.")
-        self.assertEqual(lens["pitch"], "Lens selects what is on screen.")
-        self.assertEqual([m["when"] for m in lens["milestones"]], ["Week 1", "Week 2"])
-        self.assertEqual(lens["shares"], ["guide"])
-        self.assertIn("<table>", lens["briefHtml"])
-        self.assertIn("<code>capture_region</code>", lens["briefHtml"])
+        prism = ideas["prism"]
+        self.assertEqual((prism["title"], prism["short"]), ("Hermes Prism", "Prism"))
+        self.assertEqual(prism["problem"], "Information is trapped in apps.")
+        self.assertEqual(prism["pitch"], "Prism selects what is on screen.")
+        self.assertEqual([m["when"] for m in prism["milestones"]], ["Week 1", "Week 2"])
+        self.assertEqual(prism["shares"], ["lantern"])
+        self.assertIn("<table>", prism["briefHtml"])
+        self.assertIn("<code>capture_region</code>", prism["briefHtml"])
 
     def test_interest_words_are_counted_against_today(self):
         interest = self.studio.data()["interests"][0]
@@ -214,19 +214,19 @@ class MarkTests(StudioCase):
 
 class StateTests(StudioCase):
     def test_the_arrangement_is_saved_privately_and_never_holds_marks(self):
-        self.studio.save_state({"ideaOrder": ["lens", "guide"], "marks": {"x/y": {"m": "useful"}}})
+        self.studio.save_state({"ideaOrder": ["prism", "lantern"], "marks": {"x/y": {"m": "useful"}}})
         path = os.path.join(self.root, "studio.json")
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         with open(path, encoding="utf-8") as handle:
             doc = json.load(handle)
-        self.assertEqual(doc["studio"], {"ideaOrder": ["lens", "guide"]})
+        self.assertEqual(doc["studio"], {"ideaOrder": ["prism", "lantern"]})
 
     def test_saving_the_arrangement_keeps_evidence_and_checks(self):
-        self.studio.save_check(self.module.check_record(SAMPLE_ANSWER, "screen selection", "lens", "2026-12-11"))
-        self.studio.save_state({"ideaOrder": ["guide", "lens"]})
+        self.studio.save_check(self.module.check_record(SAMPLE_ANSWER, "screen selection", "prism", "2026-12-11"))
+        self.studio.save_state({"ideaOrder": ["lantern", "prism"]})
         data = self.studio.data()
-        lens = next(i for i in data["ideas"] if i["id"] == "lens")
-        self.assertTrue(lens["checked"])
+        prism = next(i for i in data["ideas"] if i["id"] == "prism")
+        self.assertTrue(prism["checked"])
         self.assertEqual(data["check"]["idea"], "screen selection")
 
     def test_an_oversized_arrangement_is_refused(self):
@@ -253,7 +253,7 @@ SAMPLE_ANSWER = {
 
 class CheckTests(StudioCase):
     def test_a_check_answer_becomes_lanes_and_evidence(self):
-        record = self.module.check_record(SAMPLE_ANSWER, "screen selection", "lens", "2026-12-11")
+        record = self.module.check_record(SAMPLE_ANSWER, "screen selection", "prism", "2026-12-11")
         self.assertEqual([l["state"] for l in record["lanes"]], ["ok", "off"])
         self.assertEqual(record["lanes"][1]["consequence"], "Products that are not on GitHub were not looked for.")
         rels = [(e["rel"], e["name"], e["inLibrary"]) for e in record["evidence"]]
@@ -262,13 +262,13 @@ class CheckTests(StudioCase):
         self.assertNotIn("\u2014", record["evidence"][0]["why"])
 
     def test_a_new_check_replaces_only_the_old_checks_rows(self):
-        state = {"evidence": {"lens": [{"id": "mine", "rel": "notes", "origin": "owner"}]}}
+        state = {"evidence": {"prism": [{"id": "mine", "rel": "notes", "origin": "owner"}]}}
         with open(os.path.join(self.root, "studio.json"), "w", encoding="utf-8") as handle:
             json.dump(state, handle)
-        record = self.module.check_record(SAMPLE_ANSWER, "screen selection", "lens", "2026-12-11")
+        record = self.module.check_record(SAMPLE_ANSWER, "screen selection", "prism", "2026-12-11")
         self.studio.save_check(record)
         self.studio.save_check(record)
-        rows = self.studio.state()["evidence"]["lens"]
+        rows = self.studio.state()["evidence"]["prism"]
         self.assertEqual(sum(1 for r in rows if r.get("origin") == "check"), len(record["evidence"]))
         self.assertEqual(rows[0]["id"], "mine")
 
@@ -276,7 +276,7 @@ class CheckTests(StudioCase):
         fake = os.path.join(self.root, "fake-check.py")
         write(fake, script)
         runner = self.module.CheckRunner(self.studio, self.settings_path, command=[sys.executable, fake])
-        job = runner.start("screen selection", "lens")
+        job = runner.start("screen selection", "prism")
         for _ in range(100):
             status = runner.status(job["id"])
             if status["state"] != "running":
@@ -288,7 +288,7 @@ class CheckTests(StudioCase):
         runner, status = self.run_check("import json,sys\nassert sys.argv[1:3]==['idea-check','screen selection']\n"
                                         f"print(json.dumps({SAMPLE_ANSWER!r}))\n")
         self.assertEqual(status["state"], "done")
-        self.assertEqual(self.studio.state()["lastCheck"]["ideaId"], "lens")
+        self.assertEqual(self.studio.state()["lastCheck"]["ideaId"], "prism")
 
     def test_a_failed_command_is_reported_not_saved(self):
         runner, status = self.run_check("import sys\nprint('no token', file=sys.stderr)\nsys.exit(2)\n")
@@ -488,9 +488,9 @@ class IdeaWriteTests(StudioCase):
 
     def test_only_an_idea_made_here_can_be_taken_back(self):
         with self.assertRaises(self.module.StudioError) as caught:
-            self.studio.remove_idea("lens")
+            self.studio.remove_idea("prism")
         self.assertEqual(caught.exception.status, 409)
-        self.assertTrue(os.path.exists(os.path.join(self.ideas, "07-hermes-lens-idea.md")))
+        self.assertTrue(os.path.exists(os.path.join(self.ideas, "07-hermes-prism-idea.md")))
 
 
 class LibraryTests(StudioCase):
@@ -562,10 +562,10 @@ class AgentTests(unittest.TestCase):
             seen.append((request.full_url, request.get_header("Authorization"), json.loads(request.data)))
             return FakeAnswer(json.dumps({"choices": [{"message": {"content": "Use **it** \u2014 now."}}]}).encode())
 
-        answer = self.agent().ask("Is it good?", "Hermes Lens", {"idea": {"title": "Hermes Lens"}}, opener=opener)
+        answer = self.agent().ask("Is it good?", "Hermes Prism", {"idea": {"title": "Hermes Prism"}}, opener=opener)
         url, auth, body = seen[0]
         self.assertEqual((url, auth, body["model"]), ("http://127.0.0.1:8642/v1/chat/completions", "Bearer secret", "m"))
-        self.assertIn("Hermes Lens", body["messages"][1]["content"])
+        self.assertIn("Hermes Prism", body["messages"][1]["content"])
         self.assertEqual(answer["html"], "<p>Use <strong>it</strong>, now.</p>")
 
     def test_a_remote_address_is_never_used(self):
@@ -588,9 +588,9 @@ class AgentTests(unittest.TestCase):
     def test_send_to_build_returns_the_task_the_agent_filed(self):
         def opener(request, timeout=None):
             text = json.loads(request.data)["messages"][1]["content"]
-            self.assertIn("Build: Hermes Lens", text)
+            self.assertIn("Build: Hermes Prism", text)
             return FakeAnswer(json.dumps({"choices": [{"message": {"content": "Filed t_1a2b3c4d."}}]}).encode())
-        task = self.agent().file_build({"title": "Hermes Lens", "file": "07.md"}, ["Spike"], opener=opener)
+        task = self.agent().file_build({"title": "Hermes Prism", "file": "07.md"}, ["Spike"], opener=opener)
         self.assertEqual(task, "t_1a2b3c4d")
 
     def test_an_answer_with_no_task_id_is_not_a_filed_task(self):
