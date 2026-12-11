@@ -19,6 +19,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from test_gitradar import ROOT, load_module
 
@@ -327,8 +328,10 @@ class ServerTests(StudioCase):
         request.add_header("Host", host or f"127.0.0.1:{self.port}")
         for key, value in (headers or {}).items():
             request.add_header(key, value)
+        # The studio is on this machine; a proxy named in the environment must not be in the way.
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            with urllib.request.urlopen(request, timeout=10) as answer:
+            with direct.open(request, timeout=10) as answer:
                 return answer.status, answer.read().decode()
         except urllib.error.HTTPError as error:
             with error:
@@ -573,6 +576,40 @@ class AgentTests(unittest.TestCase):
             with self.assertRaises(self.module.StudioError) as caught:
                 self.agent(url).ask("q", "s", {}, opener=lambda *a, **k: self.fail("sent"))
             self.assertEqual(caught.exception.status, 503)
+
+    def test_a_proxy_in_the_environment_is_not_used_for_the_local_agent(self):
+        seen = []
+
+        class Agent(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                seen.append(self.path)
+                raw = json.dumps({"choices": [{"message": {"content": "Hello."}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Agent)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        dead = "http://127.0.0.1:9"
+        saved = {k: os.environ.get(k) for k in ("http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY")}
+        os.environ.update(http_proxy=dead, HTTP_PROXY=dead, no_proxy="", NO_PROXY="")
+        try:
+            answer = self.agent(f"http://127.0.0.1:{server.server_address[1]}/v1/chat/completions").ask("q", "s", {})
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.assertEqual(answer["answer"], "Hello.")
+        self.assertEqual(seen, ["/v1/chat/completions"])
 
     def test_not_set_up_says_so(self):
         agent = self.module.Agent({}, environ={})

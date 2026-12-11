@@ -987,8 +987,10 @@ class Agent:
         request = urllib.request.Request(self.url, data=json.dumps(body).encode("utf-8"), method="POST",
                                          headers={"Content-Type": "application/json",
                                                   **({"Authorization": f"Bearer {self.key}"} if self.key else {})})
+        # The agent is on this machine: never send its question through a proxy named in the environment.
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
         try:
-            with (opener or urllib.request.urlopen)(request, timeout=self.timeout) as answer:
+            with (opener or direct)(request, timeout=self.timeout) as answer:
                 reply = json.loads(answer.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             raise StudioError(502, f"the agent refused the question (HTTP {error.code})")
