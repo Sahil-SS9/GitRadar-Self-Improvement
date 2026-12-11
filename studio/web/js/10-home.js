@@ -33,7 +33,7 @@ VIEWS.home = {
     const run = D.runs[D.runs.length - 1]; const ref = D.refreshes[D.refreshes.length - 1];
     const needing = ideasOrdered().filter(i => needsAttention(i).length && ideaStatus(i) !== 'dropped'); const attention = needing.slice(0, 4);
     const first = unmarked[0];
-    const cta = first ? {href: '#/today?sel=' + encodeURIComponent(first.full_name), label: 'Mark the first find', why: `${unmarked.length} of today's ${finds.length} finds are not marked yet. First up: ${first.full_name}.`}
+    const cta = first ? {href: '#/today?sel=' + encodeURIComponent(first.full_name), label: 'Mark the first find', why: `${unmarked.length} of ${D.now && D.now !== D.today ? 'the' : "today's"} ${finds.length} finds are not marked yet. First up: ${first.full_name}.`}
       : attention[0] ? {href: '#/ideas/' + attention[0].id, label: 'Open ' + attention[0].title, why: `Every find is marked. ${attention[0].title} needs you next: ${ideaNext(attention[0]).toLowerCase()}.`}
       : {href: '#/ideas', label: 'Open your ideas', why: 'Every find is marked and every idea has had a check.'};
     const s = D.score; const missed = D.check ? D.check.lanes.filter(l => l.state !== 'ok' && l.state !== 'off') : [];
