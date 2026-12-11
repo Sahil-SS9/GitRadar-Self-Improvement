@@ -1,0 +1,109 @@
+/* ==========================================================================================
+   Variant C · "Ember Grain"
+   Warm, tactile and alive. Dark: a grainy ember-to-gold field (React Bits Grainient) drifting
+   under charcoal glass; Light: the same field as a peach dusk over warm cream. Big soft radii,
+   pill buttons with a gradient glare (GlareHover) that lean toward the pointer (Magnet), cards
+   that tilt in 3D (TiltedCard), a gooey pill that flows between places in the sidebar
+   (GooeyNav), titles that resolve out of blur word by word (BlurText) and a pointer-angled
+   gradient border on cards (BorderGlow). Type: Geist with a heavier, larger title.
+   ========================================================================================== */
+[data-theme=dark]{
+  --fx-ground:#0e0b0c; --fx-fallback:linear-gradient(160deg,#0e0b0c,#2a0f22 60%,#5c1f12);
+  --fx-chrome:rgba(18,13,15,.72); --fx-blur:26px;
+  --chrome:rgba(18,13,15,.72); --canvas:rgba(14,11,12,0); --raised:rgba(30,22,25,.84); --overlay:#21171a;
+  --hover:rgba(255,190,140,.07); --selected:rgba(255,150,90,.15);
+  --line:rgba(255,215,190,.09); --line-2:rgba(255,215,190,.18);
+  --ink:#fbf1ea; --ink-2:#e0cec4; --ink-3:#c2afa4;
+  --accent:#ff8a4c; --accent-ink:#ffb27e; --accent-soft:rgba(255,138,76,.15); --on-accent:#2a0f05;
+  --warn:#ffcf6e; --warn-soft:rgba(255,207,110,.12); --bad:#ff8f9b; --bad-soft:rgba(255,110,130,.12); --good:#a5f0b5; --good-soft:rgba(120,220,150,.12);
+  --scrim:rgba(10,6,7,.6);
+  --shadow:0 0 0 1px rgba(255,215,190,.1),0 28px 70px rgba(6,3,4,.7),0 0 60px rgba(255,120,60,.08);
+  --fx-spot:rgba(255,170,110,.14); --fx-glare:rgba(255,245,230,.55);
+  --fx-card:linear-gradient(155deg,rgba(46,30,32,.9),rgba(24,17,19,.9)); --fx-card-line:rgba(255,215,190,.12); --fx-card-line-hover:rgba(255,178,126,.55);
+  --r1:12px; --r2:18px; --ember-grad:linear-gradient(120deg,#ffb067,#ff7a45 45%,#ff5e7a);
+}
+[data-theme=light]{
+  --fx-ground:#fbf3ec; --fx-fallback:linear-gradient(160deg,#fbf3ec,#f6dccf 60%,#f0c2b6);
+  --fx-chrome:rgba(253,248,244,.72); --fx-blur:22px;
+  --chrome:rgba(253,248,244,.72); --canvas:rgba(251,243,236,0); --raised:rgba(255,251,248,.86); --overlay:#fffaf6;
+  --hover:rgba(180,70,30,.06); --selected:rgba(220,90,40,.12);
+  --line:rgba(90,40,20,.1); --line-2:rgba(90,40,20,.2);
+  --ink:#2a1712; --ink-2:#53392f; --ink-3:#664b42;
+  --accent:#b8461a; --accent-ink:#9c3810; --accent-soft:rgba(212,81,31,.1); --on-accent:#fff7f2;
+  --warn:#8a4a00; --warn-soft:rgba(230,150,40,.16); --bad:#ad2238; --bad-soft:rgba(210,50,80,.1); --good:#1b6e40; --good-soft:rgba(40,150,90,.12);
+  --scrim:rgba(60,25,15,.28);
+  --shadow:0 0 0 1px rgba(90,40,20,.1),0 24px 60px rgba(120,50,20,.18);
+  --fx-spot:rgba(220,90,40,.1); --fx-glare:rgba(255,255,255,.85);
+  --fx-card:linear-gradient(155deg,rgba(255,252,249,.94),rgba(252,242,235,.9)); --fx-card-line:rgba(90,40,20,.12); --fx-card-line-hover:rgba(212,81,31,.5);
+  --r1:12px; --r2:18px; --ember-grad:linear-gradient(120deg,#c9601f,#b8461a 50%,#a8264a);
+}
+.content{background:linear-gradient(180deg,rgba(14,11,12,.45),rgba(14,11,12,.72) 35%,rgba(14,11,12,.82))}
+[data-theme=light] .content{background:linear-gradient(180deg,rgba(251,243,236,.55),rgba(251,243,236,.8) 35%,rgba(251,243,236,.9))}
+.content .page{max-width:1280px}
+
+/* titles: bigger, tighter, resolving out of blur */
+.page-head h1,.idea-head h1{font-size:30px;line-height:36px;font-weight:600;letter-spacing:-.025em}
+.page-head .sub{font-size:14px}
+
+/* pills: ember gradient with a glare, leaning toward the pointer */
+.btn{border-radius:999px}
+.btn.primary{background-color:var(--accent);background-image:var(--ember-grad);border:0;color:var(--on-accent);font-weight:600;padding:0 16px;
+  box-shadow:0 10px 30px rgba(255,110,60,.3),inset 0 1px 0 rgba(255,255,255,.4)}
+.btn.primary:hover{filter:saturate(1.15) brightness(1.04)}
+.btn:not(.primary):not(.ghost){background:rgba(255,235,220,.05);border-color:var(--line-2)}
+[data-theme=light] .btn:not(.primary):not(.ghost){background:rgba(255,255,255,.65)}
+.btn:not(.primary):not(.ghost):hover{border-color:var(--accent-ink)}
+.chip,.seg,.seg button{border-radius:999px}
+
+/* cards: soft and deep, with a border that glows toward the pointer (BorderGlow) */
+.card-row,.note,.fx-kpi{background:var(--fx-card);border-color:var(--fx-card-line);border-radius:var(--r2)}
+.card-row::after,.fx-kpi::after{content:"";position:absolute;inset:0;border-radius:inherit;padding:1px;pointer-events:none;opacity:0;transition:opacity 240ms ease;
+  background:radial-gradient(160px circle at var(--mx,50%) var(--my,50%),var(--accent-ink),transparent 70%);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+.card-row:hover::after,.fx-kpi:hover::after{opacity:1}
+.card-row{position:relative}
+.fx-kpi{padding:16px 18px}
+.fx-kpi .k-value{font-size:32px;line-height:38px;background:var(--ember-grad);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;color:var(--accent)}
+.fx-kpi.warn .k-value{background:var(--ember-grad);-webkit-background-clip:text;background-clip:text}
+.fx-kpi.warn .k-foot::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--warn);margin-right:6px;vertical-align:1px}
+
+.row,.ev-item,.idea-row,.task-row{border-radius:12px}
+.row[aria-selected=true],.row.sel{background:var(--selected)}
+
+/* the gooey pill behind the current place */
+.nav{position:relative}
+.nav a{position:relative;z-index:1;border-radius:12px}
+.nav a[aria-current=page]{background-color:var(--accent);background-image:var(--ember-grad);color:var(--on-accent);font-weight:600}
+.nav a[aria-current=page] svg{color:var(--on-accent)}
+.nav a[aria-current=page] .count{color:var(--on-accent);opacity:.8}
+.ember-goo{position:absolute;inset:0 8px;pointer-events:none;filter:url(#ember-goo);z-index:0}
+.ember-blob{position:absolute;left:0;right:0;height:34px;border-radius:12px;background:var(--ember-grad);box-shadow:0 8px 24px rgba(255,110,60,.35);transition:opacity 200ms}
+.tabs a[aria-selected=true]{border-bottom-color:var(--accent)}
+
+/* brand mark: a warm ember coin */
+.brand .mark{background:var(--ember-grad);border-radius:50%;box-shadow:0 0 18px rgba(255,120,60,.55)}
+
+/* layers */
+.dialog,.palette,.popover,.peek,.notif,.toast{border-radius:18px!important;background:rgba(32,23,26,.9)!important;-webkit-backdrop-filter:blur(24px);backdrop-filter:blur(24px);border:1px solid var(--line-2)}
+[data-theme=light] .dialog,[data-theme=light] .palette,[data-theme=light] .popover,[data-theme=light] .peek,[data-theme=light] .notif,[data-theme=light] .toast{background:rgba(255,250,246,.92)!important}
+.input,select.input,textarea.input,.gsearch input{border-radius:999px;background:rgba(0,0,0,.25)}
+textarea.input{border-radius:14px}
+[data-theme=light] .input,[data-theme=light] .gsearch input{background:rgba(255,255,255,.7)}
+
+/* map: readable links and dots in both modes, one even surface for the four groups */
+.map-svg .qpanel{fill:var(--fx-map-panel,rgba(34,25,28,.92));stroke:var(--line-2)}
+[data-theme=light] .map-svg .qpanel{fill:rgba(255,252,249,.95)}
+.map-svg .ray{stroke:var(--fx-ray,rgba(255,178,126,.42));stroke-width:1.25}
+[data-theme=light] .map-svg .ray{stroke:rgba(184,70,26,.38)}
+.map-svg .node circle{stroke-width:1.75}
+.map-svg .node circle.dot-other{stroke:var(--accent-ink)}
+.map-svg .node circle.dot-repo{fill:var(--accent-ink);stroke:var(--accent-ink)}
+.map-svg .centre{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.5}
+.map-svg .qempty{fill:var(--ink-2)}
+.map-legend{color:var(--ink-2)}
+.map-list .mdot{border-color:var(--accent-ink)}.map-list .mdot.dot-repo{background:var(--accent-ink)}
+
+/* tables: clearer rules and secondary text */
+.table th{color:var(--ink-2)}
+.table th,.table td{border-bottom-color:var(--line-2)}
+.table .d{color:var(--ink-2)}

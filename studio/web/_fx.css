@@ -1,0 +1,54 @@
+/* ==========================================================================================
+   Round 5 shared effect styles. Each variant sets the tokens; these rules give every variant
+   the same working mechanics (background canvas, glass surfaces, spotlight, glare, sparks,
+   metric cards, word reveal) so the three differ in look and motion, not in behaviour.
+   ========================================================================================== */
+.fx-canvas{position:fixed;inset:0;width:100vw;height:100vh;z-index:0;pointer-events:none;display:block}
+.fx-canvas.fx-fallback{background:var(--fx-fallback,var(--canvas))}
+.fx-sparks{position:fixed;inset:0;width:100vw;height:100vh;z-index:9999;pointer-events:none}
+.app{position:relative;z-index:1;background:transparent}
+html,body{background:var(--fx-ground,var(--canvas))}
+
+/* glass surfaces over the live background */
+.side,.topbar,.agent{background:var(--fx-chrome);-webkit-backdrop-filter:blur(var(--fx-blur,18px)) saturate(1.2);backdrop-filter:blur(var(--fx-blur,18px)) saturate(1.2)}
+.content{background:var(--fx-content,transparent)}
+
+/* spotlight: a soft light that follows the pointer across a surface (SpotlightCard) */
+.fx-spot{position:relative;isolation:isolate}
+.fx-spot::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:-1;opacity:0;transition:opacity 220ms ease;
+  background:radial-gradient(240px circle at var(--mx,50%) var(--my,50%),var(--fx-spot,rgba(255,255,255,.08)),transparent 70%)}
+.fx-spot:hover::before{opacity:1}
+
+/* glare: a light streak that sweeps across a button on hover (GlareHover) */
+.fx-glare{position:relative;overflow:hidden;isolation:isolate}
+.fx-glare::after{content:"";position:absolute;inset:-2px;pointer-events:none;transform:translateX(-120%) skewX(-18deg);
+  background:linear-gradient(100deg,transparent 30%,var(--fx-glare,rgba(255,255,255,.35)) 50%,transparent 70%);transition:transform 0s}
+.fx-glare:hover::after{transform:translateX(120%) skewX(-18deg);transition:transform 700ms cubic-bezier(.22,1,.36,1)}
+
+/* tilt: a 3D lean with a glare that follows (TiltedCard) */
+.fx-tilt{transition:transform 260ms cubic-bezier(.22,1,.36,1);transform-style:preserve-3d;will-change:transform}
+.fx-magnet{transition:transform 220ms cubic-bezier(.34,1.56,.64,1)}
+
+/* word-by-word blur reveal (BlurText) */
+.fx-word{display:inline-block;animation:fx-blur-in 640ms cubic-bezier(.22,1,.36,1) both}
+@keyframes fx-blur-in{from{opacity:0;filter:blur(10px);transform:translateY(6px)}to{opacity:1;filter:none;transform:none}}
+
+/* the shadercn-style orb in the brand mark */
+.brand .mark.has-orb{background:transparent;position:relative;overflow:visible}
+.brand .mark.has-orb svg{position:relative;z-index:1;opacity:.0}
+.fx-orb{position:absolute;inset:-5px;width:32px;height:32px;border-radius:50%}
+
+/* key-number cards on Home */
+.fx-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:0 0 24px}
+.fx-kpi{display:flex;flex-direction:column;gap:2px;padding:14px 16px;border-radius:var(--r2);text-decoration:none;color:var(--ink);
+  background:var(--fx-card,var(--raised));border:1px solid var(--fx-card-line,var(--line));position:relative;overflow:hidden;isolation:isolate;
+  transition:transform 260ms cubic-bezier(.22,1,.36,1),border-color 200ms ease}
+.fx-kpi:hover{text-decoration:none;border-color:var(--fx-card-line-hover,var(--line-2))}
+.fx-kpi .k-label{color:var(--ink-2);font-size:12px;font-weight:500}
+.fx-kpi .k-value{font-size:28px;line-height:34px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+.fx-kpi .k-foot{color:var(--ink-3);font-size:12px}
+.fx-kpi.warn .k-value{color:var(--fx-warn-value,var(--warn))}
+
+@media (prefers-reduced-motion: reduce){
+  .fx-word{animation:none}.fx-glare::after{display:none}.fx-tilt,.fx-magnet{transform:none!important}
+}

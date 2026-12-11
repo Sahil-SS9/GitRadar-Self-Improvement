@@ -285,6 +285,12 @@ SETTING_SPECS = {
     "web.timeout": Setting(_is_count, 8, "a whole number, 0 or more"),
     "web.max_searches": Setting(_is_count, 5, "a whole number, 0 or more"),
     "web.limit": Setting(_is_count, 10, "a whole number, 0 or more"),
+    # GitRadar Studio, the local page for working through finds, ideas and the library.
+    "studio.ideas_dir": Setting(_is_text, None, "a folder path", True),
+    "studio.state_path": Setting(_is_text, None, "a file path", True),
+    "studio.score_path": Setting(_is_text, None, "a file path", True),
+    "studio.port": Setting(_is_count, 8823, "a whole number, 0 or more"),
+    "studio.hide_words": Setting(_is_word_list, [], "a list of words"),
     # ── Stage 4b: learning from marks ──
     # Off, and inert: nothing is read, written or reordered until a version is activated.
     "learning.enabled": Setting(_is_flag, False, "true or false"),
@@ -1957,6 +1963,35 @@ def record_outcome(finding, state, note=None, source="local"):
                 event["note"] = note
         atomic_write_json(OUTCOMES_FILE, data)
         return dict(events[key])
+
+
+def withdraw_outcome(finding, state):
+    """Take back the most recent record of (finding, state): an undo, not an edit of history.
+
+    The count drops by one and the event goes when it reaches nothing. Returns the event as it
+    now stands, or None when nothing was left (or nothing was there to take back).
+    """
+    if state not in OUTCOME_STATES:
+        raise ValueError(f"unknown outcome state {state!r}; expected one of {OUTCOME_STATES}")
+    ident = finding_identity(finding)
+    if not ident:
+        raise ValueError("finding identity must be non-empty")
+    key = f"{ident}|{state}"
+    with StateLock():
+        data = load_outcomes()
+        events = data.setdefault("events", {})
+        event = events.get(key)
+        if event is None:
+            return None
+        count = int(event.get("count", 1)) - 1
+        if count <= 0:
+            del events[key]
+            result = None
+        else:
+            event["count"] = count
+            result = dict(event)
+        atomic_write_json(OUTCOMES_FILE, data)
+        return result
 
 
 def read_outcomes(ident=None, state=None):

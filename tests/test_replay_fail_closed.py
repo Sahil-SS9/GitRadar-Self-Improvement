@@ -419,8 +419,11 @@ class ShippedScriptsNeedNoResponseHeaders(unittest.TestCase):
     # One function per script may read headers, and only the headers it needs:
     # the discovery refusal label needs the rate-limit ones, and the MCP client
     # needs the session id the server hands out at initialize. Nothing else does.
+    # The studio is a server: it reads the headers of requests it receives (host, token, type),
+    # in one helper, and makes no outbound call at all.
     ALLOWED = {"gitradar-discover.py": {"_refusal_outcome"},
-               "gitradar-web.py": {"_open_session"}}
+               "gitradar-web.py": {"_open_session"},
+               "gitradar-studio.py": {"_header"}}
 
     def test_no_shipped_script_reads_a_response_header(self):
         from test_gitradar import ROOT

@@ -153,6 +153,13 @@
   "ranking": {
     "pool": 300
   },
+  "studio": {
+    "ideas_dir": "../ideas",
+    "state_path": "../data/studio-state.json",
+    "score_path": "../data/exam-score.json",
+    "port": 8823,
+    "hide_words": []
+  },
   "learning": {
     "enabled": false,
     "record_impressions": false,

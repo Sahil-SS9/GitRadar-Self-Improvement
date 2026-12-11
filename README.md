@@ -229,6 +229,11 @@ The file is checked before the run does anything. An unknown key (the message su
 | `demand.requests.per_day` | `40` | The most requests a day may spend across every demand check, held in the evidence file so two checks cannot both spend the last one. `0` means no cap. |
 | `demand.requests.hn_per_day` | `40` | The same cap for Hacker News, kept in its own pool so a busy GitHub day cannot use it up. `0` means no cap. |
 | `demand.radar_shares_budget` | `false` | Off: the radar writes nothing to the demand file. On: the radar notes each GitHub search it makes there, and a demand check counts them against the same `per_day` cap, so a heavy check day cannot starve the scheduled run. The radar itself is never held back. |
+| `studio.ideas_dir` | not set | Folder of idea briefs, one Markdown file per idea, that GitRadar Studio shows on its Ideas page. Not set: the page has no ideas until you create one. |
+| `studio.state_path` | not set: `studio-state.json` in `paths.data_dir` | The studio's own private file (mode 600): idea order and status, steps, notes, collections, saved searches, idea-check results and the page's preferences. Marks are never kept here; they go through the outcome recorder like `mark`. |
+| `studio.score_path` | not set | A JSON file with the latest exam result (`found`, `out_of`, `bar`, optional `source`), shown as the weekly score. Not set: the score shows as unknown. |
+| `studio.hide_words` | `[]`: see `config/settings.example.json` | Names the studio keeps out of the reasons it shows: a sentence that contains one is dropped. For internal names that appear in library pages. |
+| `studio.port` | `8823` | The loopback port `gitradar-studio.py serve` listens on when `--port` is not given. |
 | `learning.enabled` | `false` | Off: the idea check never reads the learning script and the order is the text ranking, byte for byte. On: if a learned version has been activated the idea check applies it; with none active nothing changes. |
 | `learning.record_impressions` | `false` | Off: nothing is recorded. On: each idea check appends what it showed (the idea, the repos and their order) to a private local file, so a later mark can be tested against the list it came from. |
 | `learning.min_marks` | `100` | How many real, usable marks learning needs before it will train at all. Below it, training refuses and says how many more are needed. Values under 50 are refused. |
@@ -407,6 +412,22 @@ python3 scripts/gitradar-demand.py check --idea "a local memory store for agents
 - The evidence keeps one record per text: the same words from two sources are one record with both links, and people are counted once.
 
 One record per repo, keyed by the lower-cased owner/name: description, topics, stars, language, first and last seen, the sources that know it, and its library pages. Duplicate pages fold into one record listing every page. Each idea note is one record, searchable side by side. The index is built from local files only: no network calls and no model calls.
+
+## GitRadar Studio
+
+One local page for working through GitRadar: today's finds, your ideas, the library, interests and the run history.
+
+```bash
+python3 scripts/gitradar-studio.py serve --settings config/settings.json      # http://127.0.0.1:8823/
+python3 scripts/gitradar-studio.py data --settings config/settings.json       # the page's data as JSON
+```
+
+- **Live, not a copy.** Every page load reads the latest daily run, the run folders, the library pages (`index.library_dir`), the idea briefs (`studio.ideas_dir`) and the settings. A value that is not there shows as unknown, never as zero.
+- **Marks are real.** Marking a find (keys 1 to 4: useful, tried, not for me, already known) writes through the same outcome recorder as `mark`, with source `studio`. Undo takes the record back; changing a mark takes back the old one.
+- **Idea checks are real.** Running a check runs `gitradar-index.py idea-check` in the background with the same settings; its answer becomes the idea's evidence and the latest check. One check runs at a time.
+- **Everything else you arrange** (idea order, status, steps, notes, collections, saved searches) is kept in the studio file (`studio.state_path`, mode 600).
+- **Local only.** The server listens on 127.0.0.1, refuses any other host name, and every read of private data and every write needs the token the page was served with, so another web page open in the same browser cannot use it.
+- The page carries its own fonts (Geist, SIL Open Font License 1.1) and icons (Tabler Icons, MIT); see `studio/assets/`.
 
 ## Learning From Marks
 
