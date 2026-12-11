@@ -9,7 +9,7 @@ that found it - so every expected repo can be traced back to a search a person
 could have typed. Star counts are kept with each answer: half the set is meant to
 be small repositories, the ones a star sort would have buried.
 
-Writes build/s3/practice/ideas.json. Read-only apart from that file.
+Writes bench/practice/ideas.json. Read-only apart from that file.
 """
 
 import json
@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "..", "s3", "practice", "ideas.json")
+OUT = os.path.join(HERE, "practice", "ideas.json")
 USER_AGENT = "GitRadarPractice/1.0"
 
 IDEAS = [

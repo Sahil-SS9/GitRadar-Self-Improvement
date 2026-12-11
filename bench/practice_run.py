@@ -13,7 +13,7 @@ call per row, and the same code path the product uses. Wall time per idea is
 still reported, from the run itself, because a finding that cannot be delivered
 in a minute is not a finding.
 
-  python3 build/tools/s3_practice_run.py --settings <settings.json> [--limit 300]
+  python3 bench/practice_run.py --settings <settings.json> [--limit 300]
 """
 
 import argparse
@@ -27,9 +27,9 @@ from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
-IDEAS = os.path.join(HERE, "..", "s3", "practice", "ideas.json")
-OUT = os.path.join(HERE, "..", "s3", "practice", "results.json")
+ROOT = os.path.abspath(os.path.join(HERE, ".."))
+IDEAS = os.path.join(HERE, "practice", "ideas.json")
+OUT = os.path.join(HERE, "practice", "results.json")
 INDEX = os.path.join(ROOT, "scripts", "gitradar-index.py")
 
 

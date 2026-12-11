@@ -1,5 +1,5 @@
 {
-  "settings": "build/s3/practice/settings.json",
+  "settings": "bench/practice/settings.json",
   "limit": 300,
   "ideas": [
     {

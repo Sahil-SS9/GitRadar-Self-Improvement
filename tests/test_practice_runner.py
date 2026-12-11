@@ -11,7 +11,7 @@ import unittest
 
 from test_gitradar import ROOT
 
-RUNNER = os.path.join(ROOT, "build", "tools", "s3_practice_run.py")
+RUNNER = os.path.join(ROOT, "bench", "practice_run.py")
 
 
 def load_runner():

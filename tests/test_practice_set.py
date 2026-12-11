@@ -12,7 +12,7 @@ import unittest
 
 from test_gitradar import ROOT
 
-PRACTICE = ROOT / "build" / "s3" / "practice" / "ideas.json"
+PRACTICE = ROOT / "bench" / "practice" / "ideas.json"
 SMALL = 200
 
 
