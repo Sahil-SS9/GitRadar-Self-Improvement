@@ -1,38 +1,175 @@
 # GitRadar
 
-Automated GitHub repository discovery with self-tuning thresholds, quality scoring, and classification. Dual-mode: daily lightweight finder + weekly full re-evaluation.
+GitRadar finds GitHub repositories worth your time, keeps what you learn about them, and answers one question about any idea you have: *does this already exist, and is anyone asking for it?*
 
-## Overview
+It runs on your own machine from cron, with the Python standard library only. Its outputs are plain files: JSON, Markdown and SQLite. GitRadar Studio, a local web page, puts all of it in one place: today's finds, your marks, your ideas, the library and the settings.
 
-GitRadar is a two-pipeline system that discovers trending GitHub repositories, filters out noise, scores them for relevance, and classifies them into actionable labels. Designed for developers using any AI agent framework who want to monitor GitHub for:
+## What It Does
 
-- New tools and libraries in their stack
-- Emerging trends in specific topics (MCP, agent frameworks, etc.)
-- High-quality repos worth extracting concepts from
-- Potential product ideas or internal tool inspiration
-
-v4.1 adds dual-mode operation, pushed_at tracking for weekly re-evaluation, trending as a primary source, proper rate limiting, and expanded query templates.
-
-## Features
-
-- **Dual-Mode Pipeline**: Daily mode (dedup'd new-find scan) + Weekly mode (full cache re-evaluation)
-- **pushed_at Tracking**: Cache stores last-pushed timestamps — weekly mode flags repos with new activity
-- **Trending as Primary Source**: Scrapes GitHub Trending (daily + weekly pages) as a primary discovery channel
-- **Smart Discovery**: Queries GitHub Search API + trending scrape with 13 query templates
-- **Self-Tuning Thresholds**: Automatically adjusts star requirements based on signal quality
-- **Noise Filtering**: Removes tutorial repos, awesome lists, dead repos, non-code, and spam-starred repos
-- **Relevance Scoring**: Scores each repo (0-100) based on stars, recency, language/framework match, description quality, license, and topic bonus
-- **Classification**: Labels each repo as ADOPT, EXTRACT, FORK/PRODUCT, PLUGIN/SKILL, INSPIRATION, or NOISE
-- **Rate Limiting**: Proper GitHub Search API 30 req/min throttle — no silent failures
-- **Deduplication**: Avoids processing the same repo multiple times
-- **Quality Metrics**: Tracks signal-to-noise ratio over time
-- **Agent Agnostic**: Outputs JSON compatible with any AI agent system
+| Part | Script | What it does |
+|---|---|---|
+| Daily and weekly radar | `scripts/gitradar-discover.py` | Searches GitHub (search API, trending, the plugin catalogue and extra lanes), filters noise, scores and labels each repo, self-tunes its star threshold, and writes a report, a repo list and a JSON result for each run. |
+| Weekly wrapper | `scripts/gitradar-weekly.sh` | Runs the weekly re-evaluation of everything in the cache. |
+| Idea check index | `scripts/gitradar-index.py` | Keeps a local SQLite index of every repo and note the radar family knows, refreshes it daily, and runs the **idea check**: for one idea, what exists, what is dead, what was not checked and what you already hold. Also records your **marks**. |
+| Meaning and phrases | `scripts/gitradar-meaning.py` | Two small local-model adapters: an embedding service that ranks by meaning, and a chat model that turns an idea into the short phrases authors use. |
+| Extra idea-check lanes | `scripts/gitradar-registries.py`, `scripts/gitradar-web.py`, `scripts/gitradar-judge.py` | Hacker News, crates.io and npm; a local web search service; a decision model that reorders the top rows by whether each already builds the idea. All off by default. |
+| Who is asking | `scripts/gitradar-demand.py` | Recent GitHub issues, discussions and Hacker News posts asking for an idea, with the people counted. |
+| Learning from marks | `scripts/gitradar-learn.py` | Bounded, versioned, reversible reordering learned from your own marks. Off until there are enough of them. |
+| Library clean-up | `scripts/gitradar-library.py` | Planned, approved, reversible batches over a library of repo pages: headers, tags, merging duplicates. |
+| GitRadar Studio | `scripts/gitradar-studio.py` | The local page over all of the above, on 127.0.0.1. Hosted in Hermes Desktop by `studio/desktop/plugin.js`. |
+| Proof tools | `scripts/gitradar-replay.py`, `scripts/gitradar-score.py`, `scripts/upstream-monitor.py` | Record and replay a run's outside calls offline; the standalone stack scorer; a weekly check on seeded repos. |
 
 ## How It Works
 
-GitRadar runs in two modes:
+```mermaid
+flowchart LR
+  subgraph outside["Outside the machine"]
+    GH["GitHub<br/>search, trending, API"]
+    HN["Hacker News, crates.io, npm"]
+    JD["Decision model host<br/>(judge, optional)"]
+  end
 
-### Daily Mode (default, `--mode daily`)
+  subgraph schedule["Scheduled (cron)"]
+    D["gitradar-discover.py<br/>daily and weekly radar"]
+    R["gitradar-index.py refresh<br/>after each daily run"]
+    W["Weekly exam<br/>idea check on known answers"]
+  end
+
+  subgraph files["Files on disk"]
+    RUN[("Run folders<br/>report, repo list, manifest")]
+    DATA[("Data folder<br/>discoveries, cache, thresholds,<br/>marks (outcomes.json)")]
+    LIB[("Library<br/>one Markdown page per repo")]
+    IDX[("Idea index<br/>SQLite FTS5 + vectors")]
+    DEM[("Demand store<br/>SQLite")]
+    IDEAS[("Idea briefs<br/>Markdown")]
+    ST[("Studio file<br/>your arrangement")]
+    SET[("Settings files")]
+  end
+
+  subgraph local["Local services"]
+    EMB["Embedding model<br/>(Unix socket)"]
+    LLM["Chat model<br/>(phrases)"]
+    AG["Your agent<br/>(Hermes API)"]
+  end
+
+  subgraph studio["GitRadar Studio, 127.0.0.1:8823"]
+    SV["gitradar-studio.py<br/>server + JSON API"]
+    PG["The page<br/>(browser or Hermes Desktop)"]
+  end
+
+  GH --> D --> RUN & DATA
+  RUN --> LIB
+  RUN & DATA & LIB & IDEAS --> R --> IDX
+  IC["Idea check<br/>gitradar-index.py idea-check"]
+  IDX --> IC
+  GH --> IC
+  HN -.-> IC
+  JD -.-> IC
+  EMB --> IC
+  LLM --> IC
+  IC --> DEM
+  GH --> DEM
+  W --> IC
+
+  PG <--> SV
+  SV -->|reads live| RUN & DATA & LIB & IDEAS & SET
+  SV -->|marks| DATA
+  SV -->|runs| IC
+  SV -->|merges via gitradar-library.py| LIB
+  SV -->|new briefs| IDEAS
+  SV -->|checked, backed-up edits| SET
+  SV <--> ST
+  SV -->|questions, build tasks| AG
+```
+
+Dotted lines are lanes that are off by default. Everything inside the machine stays there; what leaves is listed under *What leaves the machine* below.
+
+### A day with GitRadar
+
+1. **Morning run.** Cron starts `gitradar-discover.py`. It searches GitHub inside a capped budget, filters and scores what it finds, and writes the run folder: an HTML report, a repo list and a manifest. A refused search is recorded and the run is marked partial, never silently cut short.
+2. **Library and index.** A librarian (your agent, or any process) adds the morning's finds to the library as Markdown pages. Then `gitradar-index.py refresh` brings the idea index up to date, touching only rows that changed and keeping the last good index if a source has gone missing.
+3. **You work through the finds** in GitRadar Studio: open a find, read why it was picked, and mark it useful, tried, not for me or already known. Each mark goes through the radar's own outcome recorder, the same file the `mark` command writes.
+4. **You check an idea.** The idea check searches the index, GitHub (and any lanes you switched on), ranks by meaning and by how many searches agreed, and answers in under a minute: what exists, what is dead, what was not checked, and who is asking for it. In the Studio, that answer becomes the idea's evidence and map.
+5. **Weekly.** The weekly run re-evaluates the cache, and the weekly exam runs the idea check on ideas whose answers are known. Its score is shown in the Studio as the weekly score.
+6. **Learning.** Once there are enough of your marks, the learning step can reorder what the idea check shows. It stays off until then, and every learned version can be rolled back.
+
+### Where everything lives
+
+| What | Where it is set | Written by |
+|---|---|---|
+| Run folders (report, repo list, manifest) | `paths.output_dir` | the radar |
+| Discoveries, cache, thresholds, marks (`outcomes.json`) | `paths.data_dir` | the radar, `mark`, the Studio |
+| Library pages | `index.library_dir` | your librarian; `gitradar-library.py` for clean-ups and merges |
+| Idea index | `index.db_path` | `gitradar-index.py build` / `refresh` |
+| Demand store | `demand.db_path` | `gitradar-demand.py`, the idea check |
+| Idea briefs | `studio.ideas_dir` | you; "New idea" in the Studio |
+| Studio file (order, statuses, steps, notes, collections) | `studio.state_path` | the Studio |
+| Settings | `--settings PATH` (and `studio.radar_settings_path`) | you; the Studio's switches, with a backup each time |
+
+### What leaves the machine
+
+- **GitHub** sees the searches and API lookups, with your token.
+- **Hacker News, crates.io and npm** see the idea's search terms, only if `registries.enabled` is on. No credential is sent.
+- **The judge's host** sees the idea and the top repos' names and descriptions, only if `judge.enabled` is on.
+- **A notes model** sees the find summaries sent to it, only if `enrich.*` is set.
+- Nothing else. The index, the embedding and phrase models, your marks, your ideas and the Studio stay on the machine, and the Studio only answers on 127.0.0.1.
+
+## Quick Start
+
+```bash
+# Clone the repository
+git clone https://github.com/Sahil-SS9/GitRadar-Self-Improvement.git
+cd GitRadar-Self-Improvement
+
+# Ensure you're authenticated to GitHub
+gh auth login
+# Or provide a token directly
+export GITHUB_TOKEN=<your-token>
+
+# Use a settings file (optional but recommended): copy config/settings.example.json, edit it, then
+python3 scripts/gitradar-discover.py --settings config/settings.json
+
+# Run daily discovery (new finds, dedup'd against cache)
+python3 scripts/gitradar-discover.py
+
+# Run weekly re-evaluation (full cache scan with pushed_at tracking)
+python3 scripts/gitradar-discover.py --mode weekly
+# Or use the convenience wrapper
+bash scripts/gitradar-weekly.sh
+
+# Check that nothing runs: DRY_RUN=1 prints one line and stops before any request or write
+DRY_RUN=1 python3 scripts/gitradar-discover.py
+
+# Build the idea index, then check an idea
+python3 scripts/gitradar-index.py build --settings config/settings.json
+python3 scripts/gitradar-index.py idea-check "a local memory store for agents" --settings config/settings.json
+
+# Open GitRadar Studio on http://127.0.0.1:8823/
+python3 scripts/gitradar-studio.py serve --settings config/settings.json
+
+# View the raw results
+cat data/discoveries.json
+```
+
+### Scheduled Usage
+
+Set up two cron jobs for best coverage, and refresh the index after the daily run:
+
+```cron
+# Daily new-find scan, then the index refresh
+30 4 * * * cd /path/to/GitRadar && python3 scripts/gitradar-discover.py --settings config/settings.json && python3 scripts/gitradar-index.py refresh --settings config/settings.json
+
+# Weekly full re-evaluation (Mondays)
+0 6 * * 1 cd /path/to/GitRadar && bash scripts/gitradar-weekly.sh --settings config/settings.json
+```
+
+GitRadar Studio is a small server you start when you want it (`scripts/gitradar-studio.py serve`), or run under your own service manager.
+
+## The Radar
+
+The radar runs in two modes.
+
+### Daily mode (default, `--mode daily`)
 
 Runs as a lightweight new-find scan:
 
@@ -42,7 +179,7 @@ Runs as a lightweight new-find scan:
 4. **Self-Tuning**: Analyzes recent signal quality and moves the star threshold one step at a time (raised on high noise or very low signal, lowered on good signal or low noise).
 5. **Output**: `data/discoveries.json` with full stats + a human-readable summary to stdout.
 
-### Weekly Mode (`--mode weekly`)
+### Weekly mode (`--mode weekly`)
 
 Runs as a full cache re-evaluation:
 
@@ -70,48 +207,6 @@ Top picks:
   ...
 ```
 
-## Quick Start
-
-```bash
-# Clone the repository
-git clone https://github.com/Sahil-SS9/GitRadar-Self-Improvement.git
-cd GitRadar-Self-Improvement
-
-# Ensure you're authenticated to GitHub
-gh auth login
-# Or provide a token directly
-export GITHUB_TOKEN=<your-token>
-
-# Run daily discovery (new finds, dedup'd against cache)
-python3 scripts/gitradar-discover.py
-
-# Run weekly re-evaluation (full cache scan with pushed_at tracking)
-python3 scripts/gitradar-discover.py --mode weekly
-
-# Or use the convenience wrapper
-bash scripts/gitradar-weekly.sh
-
-# Use a settings file (optional): copy config/settings.example.json, edit it, then
-python3 scripts/gitradar-discover.py --settings config/settings.json
-
-# Check that nothing runs: DRY_RUN=1 prints one line and stops before any request or write
-DRY_RUN=1 python3 scripts/gitradar-discover.py
-
-# View results
-cat data/discoveries.json
-```
-
-### Scheduled Usage
-
-Set up two cron jobs for best coverage:
-
-```cron
-# Daily new-find scan
-30 4 * * * cd /path/to/GitRadar && python3 scripts/gitradar-discover.py
-
-# Weekly full re-evaluation (Mondays)
-0 6 * * 1 cd /path/to/GitRadar && bash scripts/gitradar-weekly.sh
-```
 
 ## Configuration
 
@@ -517,6 +612,15 @@ This release joins the community script and the one used in production into a si
 - **Optional model-written "why" line** on the top picks: off unless `enrich.base_url`, `enrich.model` and `enrich.api_key_env` are all set.
 - **Weekly wrapper** stops on errors, honours `DRY_RUN`, and passes extra arguments on. The cron example named a script that does not exist; it now names the right one.
 - **Idea check index** (new): `scripts/gitradar-index.py` builds a local full-text index over library pages, kept lists, radar state, the plugin catalogue and idea notes, and searches repos and notes side by side. See Idea Check Index.
+
+## v5.1.0 Changelog
+
+- **GitRadar Studio**: one local page over the live data - today's finds with real marks, ideas with real idea checks as evidence and a map, the library with full search and reviewed merges, interests and sources that change the real settings (checked, backed up, undoable), new ideas as brief files, Ask agent and Send to build through your own agent, and the weekly score. Dark and light, keyboard-first, loopback only with a per-page token. A Hermes Desktop host adds it to the sidebar.
+- **Library merges a person chose**: `gitradar-library.py plan --transforms merge --keep PAGE.md` settles a duplicate group the tool alone leaves for review.
+- **Undo for marks**: the outcome recorder can take back one record, so changing or clearing a mark is exact.
+- **More idea-check lanes, all off by default**: Hacker News, crates.io and npm (`registries.*`); a decision model that reorders the top rows (`judge.*`); scoped GitHub searches for small, recently pushed repos (`github.scoped_*`).
+- **Phrases**: the phrase model is told to leave out brand names and filler words, so its terms read like a repo's own name and description.
+- **This README**: what each part does, how the parts connect (diagram), where everything lives and what leaves the machine.
 
 ## v5.0.0 Changelog
 
