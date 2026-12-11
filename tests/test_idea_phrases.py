@@ -87,7 +87,7 @@ class PhrasesCase(unittest.TestCase):
         self.run_main()
         self.assertEqual(len(self.chat_calls), 1)
         self.assertEqual(self.chat_calls[0]["temperature"], 0)
-        self.assertIn("keywords", self.chat_calls[0]["messages"][0]["content"])
+        self.assertIn("queries", self.chat_calls[0]["messages"][0]["content"])
 
     def test_more_terms_than_the_caps_keep_the_first_eight_and_four(self):
         self.chat_reply = json.dumps({

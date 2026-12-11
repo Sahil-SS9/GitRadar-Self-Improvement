@@ -53,10 +53,10 @@ class TermTests(unittest.TestCase):
         self.assertEqual(terms["keywords"], ["notes index", "sqlite fts"])
         self.assertEqual(terms["phrases"], ["markdown folder"])
 
-    def test_the_system_prompt_asks_for_both_lists_and_why(self):
+    def test_the_system_prompt_asks_for_kind_subjects_and_queries_and_why(self):
         system = self.module.Phrases.SYSTEM.lower()
-        self.assertIn("keywords", system)
-        self.assertIn("phrases", system)
+        for field in ("kind", "subjects", "queries"):
+            self.assertIn(field, system)
         self.assertIn("every word", system)
 
     def test_a_reply_that_is_only_an_array_still_works_as_phrases(self):

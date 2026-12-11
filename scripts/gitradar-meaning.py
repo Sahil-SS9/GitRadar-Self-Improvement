@@ -89,18 +89,24 @@ class Embedder:
 
 
 class Phrases:
-    """GitHub search terms from the local chat model: author keywords and behaviour phrases."""
+    """GitHub search queries from the local chat model: the kind of project plus its subjects."""
 
-    # The query writer, in the shape measured before it was built: written for someone who knows no
-    # project names, eight short author keywords and four behaviour phrases, no brands and no filler.
-    SYSTEM = ("You write GitHub search queries for a user who has a product idea but does not know any "
-              "project names. GitHub matches every word of a query and does not stem, so short terms "
-              "win. Answer with one JSON object and nothing else: {\"keywords\": [...], \"phrases\": "
-              "[...]}. keywords: 8 queries of 1 to 3 lowercase words, the words a repository author "
-              "would actually put in a name, description or topics field: concrete nouns, file "
-              "formats, protocols, abbreviations, domain words. No brand names. No filler words such "
-              "as tool, app or simple. phrases: 4 queries of 3 to 5 lowercase words describing the "
-              "behaviour, as an author would write it. No marketing.")
+    # The query writer: what KIND of project the idea is, in the words authors use, joined to its
+    # concrete subjects. GitHub matches every word, so a lone word only returns the popular repos
+    # that share it; three to five words of kind plus subject reach the small ones.
+    SYSTEM = ("You write GitHub repository search queries for someone who has a software idea but "
+              "knows no project names. GitHub matches every word of a query against a repo's name, "
+              "description and topics, and does not stem, so a query must use the exact words a "
+              "repo author would write. First decide what KIND of project it is, in the words "
+              "authors use (for example: mcp server, agent skill, claude code plugin, cli, browser "
+              "extension, chrome extension, menu bar app, gnome extension, home assistant "
+              "integration, self-hosted, desktop app, vscode extension, github action, python "
+              "library). Then pick the 2-4 most concrete SUBJECT nouns of the idea (things, file "
+              "formats, devices, data). Answer with one JSON object only: {\"kind\": [up to 2 "
+              "kinds], \"subjects\": [up to 4 subject nouns or two-word nouns], \"queries\": [8 "
+              "queries]}. Every query is 3 to 5 lowercase words: a kind plus one or two subjects, "
+              "or two or three subjects that only this idea would share. Never a single word. No "
+              "brand names, no filler such as tool, app, simple, my, automatically.")
 
     def __init__(self, endpoint, model="", timeout=CHAT_TIMEOUT, opener=None):
         self.endpoint = endpoint
@@ -145,7 +151,8 @@ class Phrases:
 
 PHRASE_CAP = 4
 KEYWORD_CAP = 8
-MAX_ANSWER_TOKENS = 300
+QUERY_CAP = 8
+MAX_ANSWER_TOKENS = 400
 EMPTY_TERMS = {"keywords": (), "phrases": ()}
 
 
@@ -195,6 +202,9 @@ def clean_terms(text):
         if not document:
             document = {"phrases": text.replace("\\n", ",").split(",")}
     taken = set()
+    if isinstance(document.get("queries"), list):
+        # The query writer's shape: whole queries of kind plus subject, never a lone word.
+        return {"keywords": [], "phrases": _terms(document["queries"], 2, 5, QUERY_CAP, taken)}
     return {"keywords": _terms(document.get("keywords"), 1, 3, KEYWORD_CAP, taken),
             "phrases": _terms(document.get("phrases"), 2, 5, PHRASE_CAP, taken)}
 

@@ -304,7 +304,7 @@ The file is checked before the run does anything. An unknown key (the message su
 | `meaning.model` | not set | The embedding model's name, recorded in the index with every vector. A query from a different model or revision is refused rather than mixed; the index then needs a rebuild. |
 | `meaning.revision` | not set | The embedding model's revision, recorded and compared with the query in the same way as the name. |
 | `meaning.timeout` | `5` | Seconds allowed for one embedding call before the answer says meaning search is unavailable. |
-| `phrases.enabled` | `false` | When on, one model call rewrites the idea as a user who knows no project names would need it searched: up to eight keywords of one to three words, the words a repository author puts in a name, description or topics (no brand names, no filler such as tool or app), and four phrases of three to five words describing the behaviour. GitHub searches every one of them instead of being sent the whole description. |
+| `phrases.enabled` | `false` | When on, one model call rewrites the idea as a user who knows no project names would need it searched: the kind of project in an author's words (an MCP server, an agent skill, a CLI, a browser extension, a self-hosted app) joined to the idea's concrete subjects, as up to eight queries of three to five words, never a lone word (no brand names, no filler such as tool or app). GitHub searches every one of them instead of being sent the whole description. |
 | `phrases.endpoint` | `"http://127.0.0.1:8091/v1/chat/completions"` | The local chat endpoint that makes the phrases, OpenAI-style, at temperature 0. When it cannot answer, the idea check uses its own words and says which it used. |
 | `phrases.model` | `"auto"` | The model name sent to that endpoint. `"auto"` lets the local server pick its own. |
 | `web.enabled` | `false` | When on, each search phrase is also sent to the local web search server as `site:github.com <phrase>`, and only repository pages become rows. When off, the lane is not used and writes nothing. |
@@ -615,7 +615,7 @@ This release joins the community script and the one used in production into a si
 
 ## v5.2.0 Changelog
 
-- **Query writer**: the phrase model now writes, for someone who knows no project names, eight short author keywords (the words a repository puts in its name, description or topics; no brands, no filler) and four behaviour phrases: the query shape measured to reach answers the older prompt missed. Twelve searches at most instead of sixteen.
+- **Query writer**: the phrase model now names the kind of project in an author's words (MCP server, agent skill, CLI, browser extension, self-hosted) and joins it to the idea's concrete subjects, as eight queries of three to five words. Lone words, which only ever returned the popular repos sharing that word, are gone. Eight searches instead of sixteen.
 
 ## v5.1.0 Changelog
 

@@ -1473,7 +1473,7 @@ def print_search_results(rows):
 BUSY_WINDOWS = ((4 * 60 + 25, 5 * 60 + 45), (6 * 60 + 10, 6 * 60 + 45), (9 * 60 + 35, 9 * 60 + 50))
 LIVE_SEARCH_CAP = 8          # the word-pair fallback's own cap
 LIVE_ROWS_PER_SEARCH = 100
-MAX_QUERIES = 12            # eight keywords and four phrases, deduped, from one model call
+MAX_QUERIES = 12            # eight queries (or the older eight keywords and four phrases), deduped
 # Every lane's rows go into one pool, and the pool has a ceiling the meaning pass
 # can still rank inside the answer's clock.
 RANK_POOL = 300
