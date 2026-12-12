@@ -113,6 +113,16 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => { const a = e.target.closest('[data-change]'); if (a && CHG[a.dataset.change]) CHG[a.dataset.change](a, e); });
 document.addEventListener('input', e => { const a = e.target.closest('[data-input]'); if (a && INP[a.dataset.input]) INP[a.dataset.input](a, e); });
 document.addEventListener('submit', e => { const f = e.target.closest('[data-submit]'); if (f) { e.preventDefault(); SUB[f.dataset.submit] && SUB[f.dataset.submit](f, e); } });
+/* Inside Hermes Desktop the studio sits in a sandboxed frame that may not open windows, so a link
+   meant for a new tab asks the page around it to open it (the desktop half opens web links only). */
+if (window.parent !== window) {
+  document.addEventListener('click', e => {
+    const a = e.target.closest('a[target="_blank"]');
+    if (!a || !/^https?:/.test(a.href)) return;
+    e.preventDefault();
+    window.parent.postMessage({type: 'gitradar-studio:open', url: a.href}, '*');
+  }, true);
+}
 
 ACT.back = () => goBack();
 ACT.forward = () => history.forward();

@@ -1,0 +1,12 @@
+name: gitradar-studio
+label: GitRadar Studio
+version: 5.2.3
+author: Sahil Saghir
+homepage: https://github.com/Sahil-SS9/GitRadar-Self-Improvement
+description: >
+  A GitRadar row in the Hermes Desktop sidebar that opens GitRadar Studio, the local page for
+  today's GitHub finds, your marks, your ideas and their idea checks, and your repo library.
+  It frames a GitRadar Studio server you run yourself on this machine (127.0.0.1:8823 by default)
+  and holds no data of its own. Desktop-only (desktop/plugin.js); no agent tools, hooks or env vars.
+tags: [desktop, github, research, ideas]
+requires_hermes: ">=1.0.2"

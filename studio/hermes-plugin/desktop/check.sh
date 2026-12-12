@@ -3,7 +3,7 @@
 # its apps/ are copied to a scratch folder (node_modules linked, not copied), this plugin and its test are
 # put beside the desktop's own plugin tests, and the desktop's own test runner loads the plugin through
 # the real runtime loader.
-#   studio/desktop/check.sh /path/to/hermes-agent        (needs its apps/desktop node_modules installed)
+#   studio/hermes-plugin/desktop/check.sh /path/to/hermes-agent        (needs its apps/desktop node_modules installed)
 set -eu
 SRC=${1:?usage: check.sh /path/to/hermes-agent-checkout}
 HERE=$(cd "$(dirname "$0")" && pwd)

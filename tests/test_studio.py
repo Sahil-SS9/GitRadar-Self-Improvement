@@ -6,6 +6,7 @@ marks through the radar's outcome recorder, the arrangement in the studio file. 
 proved with a stand-in command, so no test reaches GitHub or a model.
 """
 
+import http.client
 import io
 import json
 from datetime import date
@@ -376,6 +377,63 @@ class ServerTests(StudioCase):
     def test_reads_of_private_data_need_the_token_too(self):
         status, _ = self.call("GET", "/api/data")
         self.assertEqual(status, 403)
+
+
+class SandboxedPageTests(StudioCase):
+    """Hermes Desktop shows the studio in a sandboxed frame: an opaque origin, whose calls arrive with
+    `Origin: null`. Only the /api/ answers are opened to it; the page, which carries the token, never is."""
+
+    def setUp(self):
+        super().setUp()
+        self.server = self.module.make_server(self.studio, 0, token="tok")
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def ask(self, method, path, headers=None, host=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            connection.request(method, path, headers={"Host": host or f"127.0.0.1:{self.port}", **(headers or {})})
+            answer = connection.getresponse()
+            answer.read()
+            return answer.status, {k.lower(): v for k, v in answer.getheaders()}
+        finally:
+            connection.close()
+
+    def test_the_pre_flight_for_an_api_call_is_answered(self):
+        status, headers = self.ask("OPTIONS", "/api/mark", {"Origin": "null", "Access-Control-Request-Method": "POST"})
+        self.assertEqual(status, 204)
+        self.assertEqual(headers["access-control-allow-origin"], "null")
+        self.assertIn("X-GitRadar-Studio", headers["access-control-allow-headers"])
+
+    def test_an_api_answer_is_readable_by_the_sandboxed_page(self):
+        status, headers = self.ask("GET", "/api/marks", {"Origin": "null", "X-GitRadar-Studio": "tok"})
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["access-control-allow-origin"], "null")
+
+    def test_the_page_that_carries_the_token_is_never_opened(self):
+        status, headers = self.ask("GET", "/", {"Origin": "null"})
+        self.assertEqual(status, 200)
+        self.assertNotIn("access-control-allow-origin", headers)
+        status, _ = self.ask("OPTIONS", "/", {"Origin": "null"})
+        self.assertEqual(status, 404)
+
+    def test_a_private_read_still_needs_the_token(self):
+        status, _ = self.ask("GET", "/api/marks", {"Origin": "null"})
+        self.assertEqual(status, 403)
+
+    def test_no_other_origin_is_opened(self):
+        for origin in ("https://example.com", "http://127.0.0.1:9999"):
+            with self.subTest(origin=origin):
+                _, headers = self.ask("GET", "/api/health", {"Origin": origin})
+                self.assertNotIn("access-control-allow-origin", headers)
+                status, _ = self.ask("OPTIONS", "/api/mark", {"Origin": origin})
+                self.assertEqual(status, 404)
+
+    def test_a_pre_flight_for_another_host_name_is_refused(self):
+        status, _ = self.ask("OPTIONS", "/api/mark", {"Origin": "null"}, host="attacker.example")
+        self.assertEqual(status, 421)
 
 
 class MarkdownTests(unittest.TestCase):

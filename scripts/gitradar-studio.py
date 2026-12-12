@@ -1213,6 +1213,15 @@ class Handler(BaseHTTPRequestHandler):
         """A header of the request this server received (the studio makes no outbound call)."""
         return self.headers.get(name)
 
+    def _sandboxed_api(self, path):
+        """A request from the studio page shown in a sandboxed frame (Hermes Desktop's SandboxedFrame).
+
+        A sandboxed page has an opaque origin, so its calls back to this server are cross-origin and
+        carry `Origin: null`. Only the /api/ answers are opened to that origin; the page itself never
+        is, so the per-page token stays where it was: a sandboxed page anywhere else can reach /api/,
+        but every read of private data and every write still needs that token, which it cannot learn."""
+        return path.startswith("/api/") and self._header("Origin") == "null"
+
     def _host_ok(self):
         host = (self._header("Host") or "").lower()
         return host in {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
@@ -1225,6 +1234,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        if getattr(self, "_cors", False):
+            self.send_header("Access-Control-Allow-Origin", "null")
+            self.send_header("Vary", "Origin")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -1250,6 +1262,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._json(421, {"error": "wrong host"})
         path = urlsplit(self.path).path
+        self._cors = self._sandboxed_api(path)
         try:
             if method == "GET" and path in ("/", "/index.html"):
                 page = build_page(self.studio.data(), self.studio.state(), self.token)
@@ -1332,6 +1345,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         self._handle("PUT")
+
+    def do_OPTIONS(self):
+        """The pre-flight a sandboxed studio page sends before a call that carries the token."""
+        path = urlsplit(self.path).path
+        if not self._host_ok():
+            return self._json(421, {"error": "wrong host"})
+        if not self._sandboxed_api(path):
+            return self._json(404, {"error": "not found"})
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "null")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-GitRadar-Studio")
+        self.send_header("Access-Control-Max-Age", "600")
+        self.send_header("Vary", "Origin")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
 
 def make_server(studio, port, token=None, checks=None, agent=None):

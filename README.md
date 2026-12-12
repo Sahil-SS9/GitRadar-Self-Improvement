@@ -154,8 +154,7 @@ A ready-made example is in `config/crontab.example`. Run the Studio when you wan
 
 ### In Hermes Desktop
 
-Copy `studio/desktop/plugin.js` to `~/.hermes/desktop-plugins/gitradar-studio/plugin.js` and restart Hermes Desktop. A **GitRadar** row appears in the sidebar and opens the Studio, which must be running on `127.0.0.1:8823`. See [docs/studio.md](docs/studio.md).
-
+Install the GitRadar Studio add-on with `hermes plugins install gitradar-studio` and restart Hermes Desktop. A **GitRadar** row appears in the sidebar and opens the Studio, which must be running on `127.0.0.1:8823`. Until the add-on is in the plugin catalog, copy `studio/hermes-plugin/desktop/plugin.js` to `~/.hermes/desktop-plugins/gitradar-studio/plugin.js` instead. See [docs/studio.md](docs/studio.md).
 ## Your data stays on your machine
 
 GitHub sees the searches, with your token. Hacker News, crates.io, npm, a decision model or a notes model see only what you send them, and only if you switch those lanes on. The index, the models, your marks, your ideas and the Studio stay local, and the Studio only answers on 127.0.0.1 with a per-page token.
@@ -167,7 +166,7 @@ GitHub sees the searches, with your token. Hacker News, crates.io, npm, a decisi
 | [docs/architecture.md](docs/architecture.md) | How the parts connect, a day with GitRadar, where every file lives, what leaves the machine |
 | [docs/radar.md](docs/radar.md) | Daily and weekly modes, query templates, self-tuning rules, output files and their format |
 | [docs/idea-check.md](docs/idea-check.md) | The idea index, the idea check, the query writer, who is asking, learning from marks |
-| [docs/studio.md](docs/studio.md) | GitRadar Studio and the Hermes Desktop host |
+| [docs/studio.md](docs/studio.md) | GitRadar Studio and the Hermes Desktop add-on |
 | [docs/library.md](docs/library.md) | Library clean-up: plan, approve, apply, undo |
 | [docs/settings.md](docs/settings.md) | Every setting, its default and what it does |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each release |
@@ -176,7 +175,7 @@ GitHub sees the searches, with your token. Hacker News, crates.io, npm, a decisi
 
 ```text
 scripts/    the radar, idea index and check, demand, learning, library, Studio server, replay tools
-studio/     the Studio page (web/), its fonts and icons (assets/), the Hermes Desktop host (desktop/)
+studio/     the Studio page (web/), its fonts and icons (assets/), the Hermes Desktop add-on (hermes-plugin/)
 config/     settings.example.json, stack.json, crontab.example, the thresholds schema
 docs/       the guides linked above
 bench/      a small practice set for measuring the idea check against your own settings

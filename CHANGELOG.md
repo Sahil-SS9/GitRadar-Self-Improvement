@@ -1,5 +1,13 @@
 # Changelog
 
+## v5.2.3
+
+- **GitRadar Studio as a Hermes Desktop add-on** (`studio/hermes-plugin/`, catalog name `gitradar-studio`): a plugin manifest and README beside the desktop half, which moves from `studio/desktop/` to `studio/hermes-plugin/desktop/`. It passes `hermes plugins validate`.
+- **Inside the Desktop SDK surface only:** the page now shows the studio in the SDK's `SandboxedFrame` (opaque origin, scripts and forms only) instead of a raw iframe, keeps its one setting in `ctx.storage` (`studioUrl`) instead of the renderer's localStorage, and opens links through `ctx.os.openExternal`.
+- **Server:** the `/api/` answers, and only those, are opened to a sandboxed page (`Origin: null`), with a pre-flight for the token header. The page, which carries the token, is never opened, and every private read and every change still needs the token.
+- **Studio page:** inside a frame, a link meant for a new tab asks the page around it to open it, since a sandbox cannot open windows.
+- **Tests:** the studio is driven inside a real sandboxed frame in headless Chrome (a mark reaches the server, a link is handed up), the server's opening is pinned to `/api/` and `Origin: null`, and the add-on's own test covers the frame posture and the link checks.
+
 ## v5.2.2
 
 - **Fix: GitRadar Studio's Home page on a new install.** Before the library had been refreshed even once, Home stopped with "This page could not be shown". It now says there has been no library refresh yet, and a skipped refresh is named as skipped instead of "0 repos added".
