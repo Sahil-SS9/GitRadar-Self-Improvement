@@ -11,6 +11,12 @@ GitRadar is a personal research radar for developers. Every day it searches GitH
 
 It runs on your own machine, from cron, using only the Python standard library. Everything it keeps is a plain file you can read: JSON, Markdown and SQLite. **GitRadar Studio**, a local web page, puts it all in one place, and it can sit inside [Hermes Desktop](https://github.com/NousResearch/hermes-agent) as a sidebar page.
 
+## Watch the 60-second demo
+
+[![GitRadar in 60 seconds: the daily radar, a live idea check and GitRadar Studio inside Hermes Desktop](docs/demo-poster.jpg)](https://github.com/Sahil-SS9/GitRadar-Self-Improvement/releases/download/v5.2.2/gitradar-demo-720p.mp4)
+
+Click the picture to play it (720p, 15 MB). A 1080p copy is attached to the [v5.2.2 release](https://github.com/Sahil-SS9/GitRadar-Self-Improvement/releases/tag/v5.2.2). Everything in it is the real app running on real data.
+
 ## At a glance
 
 | You want to... | GitRadar gives you | Run |

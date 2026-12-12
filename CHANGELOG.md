@@ -1,5 +1,11 @@
 # Changelog
 
+## v5.2.2
+
+- **Fix: GitRadar Studio's Home page on a new install.** Before the library had been refreshed even once, Home stopped with "This page could not be shown". It now says there has been no library refresh yet, and a skipped refresh is named as skipped instead of "0 repos added".
+- **Page tests in a real browser** (`tests/test_studio_page.py`): every Studio page is opened in headless Chrome, with and without a library refresh, and must draw without that error. Chrome is driven over its DevTools pipe, so the tests need nothing outside the standard library; with no Chrome on the machine they are skipped and say why.
+- **Demo film**: a 60-second demo is linked from the README and attached to the release.
+
 ## v5.2.1
 
 - **Documentation**: the README is now a short front page (what GitRadar is, how it works with an architecture diagram, and a quick start); the detailed guides live in [docs/](docs/architecture.md) and the release notes in this file. The idea-check practice set moved from `build/` to `bench/`.
