@@ -871,18 +871,24 @@ def build_from_catalogue(repos, catalog_path, warnings, stats):
     if not catalog_path:
         return
     if not os.path.isfile(catalog_path):
+        stats["catalogue_state"] = "absent"
         warnings.append("index.catalog_path does not exist; skipped")
         return
     data = read_json_file(catalog_path, warnings)
     if data is None:
+        stats["catalogue_state"] = "unreadable"
         return
     if not isinstance(data, dict):
+        stats["catalogue_state"] = "unreadable"
         warnings.append(f"{catalog_path} is not a JSON object; skipped")
         return
     entries = data.get("entries")
     if not isinstance(entries, list):
+        stats["catalogue_state"] = "unreadable"
         warnings.append(f"{catalog_path} has no entries list; skipped")
         return
+    # Set after the shape checks, so "loaded" always means the entries were read.
+    stats["catalogue_state"] = "loaded"
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -1241,7 +1247,8 @@ def finalize_descriptions(repos):
 def collect_sources(settings, settings_dir):
     """Every source, read into records and notes. Used by build and by refresh."""
     warnings = []
-    stats = {"pages_read": 0, "pages_skipped": 0, "lists_read": 0, "state_files_read": 0, "catalogue_entries": 0}
+    stats = {"pages_read": 0, "pages_skipped": 0, "lists_read": 0, "state_files_read": 0,
+             "catalogue_entries": 0, "catalogue_state": "off"}
     repos = {}
     notes = []
     build_from_library(repos, settings["index.library_dir"], warnings, stats)
@@ -1259,7 +1266,11 @@ def collect_sources(settings, settings_dir):
 # missing than a real change, so it is refused unless asked for.
 SHRINK_SHARE = 0.05
 SHRINK_FLOOR = 50
-REQUIRED_SOURCES = ("index.library_dir", "index.radar_lists_dir", "index.radar_state_dir", "index.catalog_path")
+# The plugin catalogue is an enrichment, not a source of record: hermes update
+# deletes the cache it is read from on purpose (plugin_catalog.invalidate_live_cache_for_home),
+# so its absence must not refuse an otherwise complete refresh. It is named in
+# the summary as skipped instead.
+REQUIRED_SOURCES = ("index.library_dir", "index.radar_lists_dir", "index.radar_state_dir")
 
 
 def run_refresh(settings, settings_dir, allow_shrink=False):
@@ -1377,7 +1388,7 @@ def run_refresh(settings, settings_dir, allow_shrink=False):
         "added": len(added), "changed": len(changed), "removed": len(removed), "kept": kept,
         "embedded": len(to_embed), "model_changed": model_changed, "repos": len(repos),
         "notes": len(notes), "warnings": warnings, "pages_read": stats["pages_read"],
-        "catalogue_entries": stats["catalogue_entries"],
+        "catalogue_entries": stats["catalogue_entries"], "catalogue_state": stats["catalogue_state"],
     }
 
 
@@ -2676,9 +2687,18 @@ def main(argv):
             print(f"gitradar-index.py: {error}", file=sys.stderr)
             return 2
         seconds = time.monotonic() - started
+        # A skipped catalogue has to be visible in the one line the daily job
+        # posts: a bare count cannot tell "cache gone" from "empty cache", and
+        # hermes update deletes that cache on purpose.
+        catalogue = {
+            "loaded": f", catalogue {summary['catalogue_entries']} entries",
+            "absent": ", catalogue skipped, cache absent",
+            "unreadable": ", catalogue skipped, file unreadable",
+        }.get(summary["catalogue_state"], "")
         print(f"refresh: {summary['added']} new, {summary['changed']} changed, "
               f"{summary['removed']} gone, {summary['kept']} kept, {summary['embedded']} embedded"
-              + (", model changed so everything was re-embedded" if summary["model_changed"] else ""))
+              + (", model changed so everything was re-embedded" if summary["model_changed"] else "")
+              + catalogue)
         for warning in summary["warnings"]:
             print(f"  warning: {warning}", file=sys.stderr)
         print(f"index: {db_path} ({summary['repos']} repos, {summary['notes']} notes, "

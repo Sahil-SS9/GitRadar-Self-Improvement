@@ -21,6 +21,18 @@ from test_gitradar import ROOT, load_module
 INDEX = "scripts/gitradar-index.py"
 
 
+# Two repos only the catalogue knows, so a cache-absent refresh has something
+# real to drop and a present one has something real to add back.
+CATALOGUE = {
+    "entries": [
+        {"name": "catalogue-one", "repo": "https://github.com/acme/catalogue-one",
+         "description": "Only the catalogue knows this repo."},
+        {"name": "catalogue-two", "repo": "https://github.com/acme/catalogue-two",
+         "description": "Also catalogue only."},
+    ]
+}
+
+
 class CountingEmbedder:
     def __init__(self, model="fake-embed", revision="rev-1", fail_on=None):
         self.model, self.revision = model, revision
@@ -50,7 +62,7 @@ class RefreshCase(unittest.TestCase):
         for folder in (self.library, self.lists, self.state):
             os.makedirs(folder)
         with open(self.catalog, "w", encoding="utf-8") as handle:
-            json.dump({"plugins": []}, handle)
+            json.dump({"entries": []}, handle)
         self.settings = os.path.join(self.folder, "settings.json")
         with open(ROOT / "config" / "settings.example.json", encoding="utf-8") as handle:
             settings = json.load(handle)
@@ -213,12 +225,100 @@ class RefreshSafetyTests(RefreshCase):
         self.assertIn("last good index kept", err)
         self.assertEqual(self.rows(), self.before)
 
-    def test_a_missing_catalogue_is_refused_and_the_index_kept(self):
+    def write_catalogue(self):
+        with open(self.catalog, "w", encoding="utf-8") as handle:
+            json.dump(CATALOGUE, handle)
+
+    def repo_row(self, key):
+        conn = sqlite3.connect(os.path.join(self.folder, "index.sqlite"))
+        try:
+            return conn.execute("SELECT full_name, description, sources FROM repos "
+                                "WHERE full_name = ?", (key,)).fetchone()
+        finally:
+            conn.close()
+
+    def test_each_required_source_still_refuses_when_it_vanishes(self):
+        # Demoting the catalogue must not weaken the guard on the real sources.
+        for attribute, key in (("library", "index.library_dir"),
+                               ("lists", "index.radar_lists_dir"),
+                               ("state", "index.radar_state_dir")):
+            folder = getattr(self, attribute)
+            shutil.rmtree(folder)
+            code, out, err = self.run_refresh()
+            self.assertEqual(code, 2, f"{key}: " + out + err)
+            self.assertIn(key, err)
+            self.assertIn("last good index kept", err)
+            self.assertEqual(self.rows(), self.before, key)
+            os.makedirs(folder)
+
+    def test_a_missing_catalogue_no_longer_refuses_the_refresh(self):
+        # hermes update deletes the plugin-catalog cache on purpose, so the
+        # catalogue is an optional enrichment: a refresh whose real sources are
+        # all present must go through, and it must say the catalogue was skipped
+        # rather than leaving a bare zero that reads the same as an empty cache.
         os.remove(self.catalog)
         code, out, err = self.run_refresh()
-        self.assertEqual(code, 2, out + err)
-        self.assertIn("index.catalog_path", err)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("index.catalog_path does not exist; skipped", err)
+        self.assertIn("catalogue skipped, cache absent", out)
         self.assertEqual(self.rows(), self.before)
+
+    def test_a_loaded_catalogue_is_counted_in_the_summary(self):
+        code, out, err = self.run_refresh()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("catalogue 0 entries", out)
+        self.write_catalogue()
+        code, out, err = self.run_refresh()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"catalogue {len(CATALOGUE['entries'])} entries", out)
+        row = self.repo_row("acme/catalogue-one")
+        self.assertIsNotNone(row)
+        self.assertEqual(row[1], "Only the catalogue knows this repo.")
+        self.assertEqual(json.loads(row[2]), ["catalog"])
+
+    def test_an_unreadable_catalogue_is_named_as_skipped(self):
+        # A half-written cache must not read as "loaded, zero entries": the one
+        # line has to say the catalogue was skipped.
+        with open(self.catalog, "w", encoding="utf-8") as handle:
+            handle.write('["not", "an", "object"]')
+        code, out, err = self.run_refresh()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("is not a JSON object; skipped", err)
+        self.assertIn("catalogue skipped, file unreadable", out)
+        self.assertEqual(self.rows(), self.before)
+
+    def test_a_catalogue_that_is_not_configured_is_not_mentioned(self):
+        settings = json.load(open(self.settings, encoding="utf-8"))
+        settings["index"].pop("catalog_path")
+        json.dump(settings, open(self.settings, "w", encoding="utf-8"))
+        code, out, err = self.run_refresh()
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("catalogue", out)
+        self.assertEqual(self.rows(), self.before)
+
+    def test_a_catalogue_that_goes_away_drops_its_own_rows_and_can_be_restored(self):
+        # The catalogue's rows are few next to the library's, so the shrink guard
+        # lets them go; the rows that come back prove the drop was the catalogue's
+        # and nothing else moved.
+        self.write_catalogue()
+        code, out, err = self.run_refresh()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(len(self.rows()), len(self.before) + len(CATALOGUE["entries"]))
+        os.remove(self.catalog)
+        self.embedder.texts.clear()
+        code, out, err = self.run_refresh()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("catalogue skipped, cache absent", out)
+        self.assertIn(f"{len(CATALOGUE['entries'])} gone", out)
+        self.assertEqual(self.rows(), self.before)
+        self.assertIsNone(self.repo_row("acme/catalogue-one"))
+        self.write_catalogue()
+        code, out, err = self.run_refresh()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"catalogue {len(CATALOGUE['entries'])} entries", out)
+        row = self.repo_row("acme/catalogue-one")
+        self.assertIsNotNone(row)
+        self.assertEqual(row[1], "Only the catalogue knows this repo.")
 
     def test_a_mass_removal_is_refused_and_the_index_kept(self):
         for number in range(55):

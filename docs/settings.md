@@ -54,7 +54,7 @@ The file is checked before the run does anything. An unknown key (the message su
 | `index.library_dir` | not set | Folder of library pages, one markdown file per repo, that the index reads. |
 | `index.radar_lists_dir` | not set | Folder of the radar's dated kept-list folders that the index reads. |
 | `index.radar_state_dir` | not set | Folder of the radar's state files (its cache and discoveries results) that the index reads. |
-| `index.catalog_path` | not set | The plugin catalogue JSON file that the index reads. |
+| `index.catalog_path` | not set | The plugin catalogue JSON file that the index reads. Optional enrichment, not a required source: `hermes update` deletes the plugin-catalog cache on purpose, so a refresh with the cache absent still runs and its one line says `catalogue skipped, cache absent`. |
 | `index.note_paths` | no paths by default: see `config/settings.example.json` for the shape | Files, folders or glob patterns of idea notes that the index reads. Relative paths and `~` resolve from the settings file's folder, like every other path setting. |
 | `meaning.enabled` | `false` | When on, the index build stores a meaning vector per repo and the idea check searches by meaning as well as by words. When off, the index holds no vectors and the idea check behaves exactly as before. |
 | `meaning.socket` | not set: see `config/settings.example.json` | The Unix socket of the local embedding service that makes the vectors. Relative paths resolve from the settings file's folder. |
